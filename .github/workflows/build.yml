@@ -1,4 +1,4 @@
-﻿name: Build unsigned IPA
+name: Build unsigned IPA
 
 on:
   push:
@@ -125,6 +125,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO
 
       - name: Run UI smoke tests
+        if: ${{ !contains(github.event.head_commit.message, '[skip-ui]') }}
         timeout-minutes: 30
         run: |
           DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/^ *//' | cut -d'(' -f1 | xargs)
