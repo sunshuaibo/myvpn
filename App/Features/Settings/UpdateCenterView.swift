@@ -77,8 +77,6 @@ struct UpdateCenterView: View {
             Label("更新与补丁", systemImage: "arrow.down.app")
                 .font(Theme.Typography.captionStrong)
                 .foregroundStyle(Theme.textSecondary)
-        } footer: {
-            Text("更新与补丁由软件开发者提供；机场订阅只负责节点。配置补丁仅应用白名单字段并校验 SHA-256；IPA 仍需签名和系统安装。")
         }
         .listRowBackground(Theme.surface)
         .listRowSeparatorTint(Theme.divider)
