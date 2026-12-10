@@ -179,6 +179,26 @@ final class TunnelManager: ObservableObject {
         manager?.connection.stopVPNTunnel()
     }
 
+    /// 删除系统 VPN 配置，并清空 TunnelManager 的内存状态。
+    func removeVPNConfiguration() async {
+        userInitiatedDisconnect = true
+        manager?.connection.stopVPNTunnel()
+
+        if let managers = try? await NETunnelProviderManager.loadAllFromPreferences() {
+            for item in managers where isOurs(item) {
+                try? await item.removeFromPreferences()
+            }
+        }
+        manager = nil
+        rawStatus = .invalid
+        phase = .notConfigured
+        lastError = nil
+        stopReasonHint = nil
+        tunnelTrace = []
+        stopStatsPolling()
+        userInitiatedDisconnect = false
+    }
+
     func toggle() async {
         switch phase {
         case .connected, .connecting, .reconnecting:

@@ -233,6 +233,33 @@ public final class ConfigStore: ObservableObject {
 
     // MARK: - 持久化
 
+    /// 清除本客户端在 App Group 中的全部个人数据，但保留内置规则集。
+    public func clearAllData() {
+        let keys = [
+            AppGroup.Key.nodes,
+            AppGroup.Key.subscription,
+            AppGroup.Key.settings,
+            AppGroup.Key.selectedNodeID,
+            AppGroup.Key.traffic,
+            AppGroup.Key.lastStopReason,
+            AppGroup.Key.activeConfig,
+            AppGroup.Key.tunnelTrace,
+            AppGroup.Key.updateServer,
+            AppGroup.Key.updateChannel,
+            "vpn.tunnelPhase",
+            "vpn.lastAppliedPatch",
+        ]
+        for key in keys {
+            defaults.removeObject(forKey: key)
+        }
+        defaults.synchronize()
+
+        nodes = []
+        settings = AppSettings()
+        subscription = SubscriptionInfo()
+        selectedNodeID = nil
+    }
+
     private func persistNodes() {
         persist(nodes, key: AppGroup.Key.nodes)
     }

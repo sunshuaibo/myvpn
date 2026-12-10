@@ -13,6 +13,8 @@ struct SettingsView: View {
     @State private var importMessage: String?
     @State private var dohDraft = ""
     @State private var localDNSDraft = ""
+    @State private var showClearDataAlert = false
+    @State private var isClearing = false
 
     var body: some View {
         NavigationStack {
@@ -22,6 +24,7 @@ struct SettingsView: View {
                 autoConnectSection
                 dataSection
                 UpdateCenterView()
+                clearDataSection
                 aboutSection
             }
             .scrollContentBackground(.hidden)
@@ -228,6 +231,44 @@ struct SettingsView: View {
     }
 
     // MARK: - 关于
+
+    private var clearDataSection: some View {
+        Section {
+            Button {
+                showClearDataAlert = true
+            } label: {
+                HStack(spacing: Theme.Spacing.sm) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 24)
+                    Text(isClearing ? "正在清除…" : "清除本地数据")
+                        .font(Theme.Typography.body)
+                    Spacer()
+                }
+                .foregroundStyle(Theme.danger)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isClearing)
+        } header: {
+            sectionHeader("本地数据", systemImage: "trash")
+        }
+        .listRowBackground(Theme.surface)
+        .listRowSeparatorTint(Theme.divider)
+        .alert("清除本地数据？", isPresented: $showClearDataAlert) {
+            Button("取消", role: .cancel) {}
+            Button("清除", role: .destructive) {
+                isClearing = true
+                Task { @MainActor in
+                    await tunnel.removeVPNConfiguration()
+                    store.clearAllData()
+                    isClearing = false
+                }
+            }
+        } message: {
+            Text("将删除订阅、节点、设置、诊断日志和系统 VPN 配置，且无法恢复。")
+        }
+    }
 
     private var aboutSection: some View {
         Section {
