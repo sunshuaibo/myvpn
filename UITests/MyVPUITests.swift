@@ -66,7 +66,7 @@ final class MyVPUITests: XCTestCase {
 
         // 首页可见并截图。
         app.tabBars.buttons["首页"].tap()
-        XCTAssertTrue(app.staticTexts["我的 VPN"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["MyVPN"].waitForExistence(timeout: 5))
         attachScreenshot(named: "home")
     }
 
