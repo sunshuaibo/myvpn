@@ -67,7 +67,8 @@ public enum ClashConfigParser {
         let reality = value("reality-opts") as? [String: Any]
         let wsPath = string(ws?["path"])
         let wsHeaders = ws?["headers"] as? [String: Any]
-        let wsHost = string(wsHeaders?["Host"]) ?? string(wsHeaders?["host"])        let grpcService = string(grpc?["grpc-service-name"])
+        let wsHost = string(wsHeaders?["Host"]) ?? string(wsHeaders?["host"])
+        let grpcService = string(grpc?["grpc-service-name"])
 
         var node: ProxyNode?
         switch type {
