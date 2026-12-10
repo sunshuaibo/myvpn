@@ -78,8 +78,35 @@ final class SingBoxConfigBuilderTests: XCTestCase {
         XCTAssertNil(proxy["transport"])
     }
 
-    // MARK: - 分流模式
+    // MARK: - 其他协议
 
+    func testVMessOutbound() throws {
+        let node = ProxyNode(
+            name: "vmess",
+            proto: .vmess,
+            server: "5.6.7.8",
+            port: 443,
+            uuid: "b831381d-6324-4d53-ad4f-8cda48b30811",
+            network: "ws",
+            tlsEnabled: true,
+            sni: "vm.example.com",
+            alterId: 0,
+            vmessSecurity: "auto",
+            path: "/ws",
+            host: "vm.example.com"
+        )
+        let config = try build(node, .rule)
+        let outbounds = try XCTUnwrap(config["outbounds"] as? [[String: Any]])
+        let proxy = try XCTUnwrap(outbounds.first { $0["tag"] as? String == "proxy" })
+        XCTAssertEqual(proxy["type"] as? String, "vmess")
+        XCTAssertEqual(proxy["security"] as? String, "auto")
+        XCTAssertEqual(proxy["alter_id"] as? Int, 0)
+        let transport = try XCTUnwrap(proxy["transport"] as? [String: Any])
+        XCTAssertEqual(transport["type"] as? String, "ws")
+        XCTAssertEqual(transport["path"] as? String, "/ws")
+    }
+
+    // MARK: - 分流模式
     func testRuleModeUsesBuiltInDomainSuffixesWithoutRemoteRuleSets() throws {
         let config = try build(makeVLESSReality(), .rule)
         let route = try XCTUnwrap(config["route"] as? [String: Any])

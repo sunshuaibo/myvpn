@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var localDNSDraft = ""
     @State private var showClearDataAlert = false
     @State private var isClearing = false
+    @AppStorage("app.language") private var appLanguage = "system"
 
     var body: some View {
         NavigationStack {
@@ -22,6 +23,7 @@ struct SettingsView: View {
                 routingSection
                 dnsSection
                 autoConnectSection
+                languageSection
                 dataSection
                 UpdateCenterView()
                 clearDataSection
@@ -65,10 +67,10 @@ struct SettingsView: View {
                             size: 36
                         )
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(mode.displayName)
+                            Text(LocalizedStringKey(mode.displayName))
                                 .font(Theme.Typography.bodyStrong)
                                 .foregroundStyle(Theme.textPrimary)
-                            Text(mode.detail)
+                            Text(LocalizedStringKey(mode.detail))
                                 .font(Theme.Typography.footnote)
                                 .foregroundStyle(Theme.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -195,6 +197,20 @@ struct SettingsView: View {
 
     // MARK: - 数据
 
+    private var languageSection: some View {
+        Section {
+            Picker("语言", selection: $appLanguage) {
+                Text("跟随系统").tag("system")
+                Text("简体中文").tag("zh-Hans")
+                Text("English").tag("en")
+            }
+        } header: {
+            sectionHeader("语言", systemImage: "globe")
+        }
+        .listRowBackground(Theme.surface)
+        .listRowSeparatorTint(Theme.divider)
+    }
+
     private var dataSection: some View {
         Section {
             settingToggle(
@@ -287,7 +303,7 @@ struct SettingsView: View {
     // MARK: - 分区组件
 
     private func sectionHeader(_ title: String, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
+        Label(LocalizedStringKey(title), systemImage: systemImage)
             .font(Theme.Typography.captionStrong)
             .foregroundStyle(Theme.textSecondary)
     }
@@ -295,10 +311,10 @@ struct SettingsView: View {
     private func settingToggle(title: String, detail: String, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title)
+                Text(LocalizedStringKey(title))
                     .font(Theme.Typography.body)
                     .foregroundStyle(Theme.textPrimary)
-                Text(detail)
+                Text(LocalizedStringKey(detail))
                     .font(Theme.Typography.footnote)
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -313,7 +329,7 @@ struct SettingsView: View {
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Theme.accent)
                 .frame(width: 24)
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(Theme.Typography.body)
                 .foregroundStyle(Theme.textPrimary)
             Spacer()

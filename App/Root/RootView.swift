@@ -12,7 +12,16 @@ private enum RootTab: Int {
 struct RootView: View {
     @EnvironmentObject private var store: ConfigStore
     @EnvironmentObject private var tunnel: TunnelManager
+    @AppStorage("app.language") private var appLanguage = "system"
     @State private var selection: RootTab = .home
+
+    private var selectedLocale: Locale {
+        switch appLanguage {
+        case "en": return Locale(identifier: "en")
+        case "zh-Hans": return Locale(identifier: "zh-Hans")
+        default: return Locale.current
+        }
+    }
 
     var body: some View {
         TabView(selection: $selection) {
@@ -34,6 +43,7 @@ struct RootView: View {
         }
         .tint(Theme.accent)
         .background(Theme.background.ignoresSafeArea())
+        .environment(\.locale, selectedLocale)
         .onAppear(perform: configureAppearance)
         .task {
             await refreshSubscriptionIfNeeded()
@@ -41,8 +51,11 @@ struct RootView: View {
         }
     }
 
-    /// iOS 16 使用 UIKit 外观保证 TabBar / NavigationBar 不会回退成浅色。
+    /// iOS 16–18 使用 UIKit 外观保证 TabBar / NavigationBar 不回退成浅色。
+    /// iOS 26+ 必须保留系统默认外观，才能使用原生 Liquid Glass。
     private func configureAppearance() {
+        if #available(iOS 26.0, *) { return }
+
         let tabAppearance = UITabBarAppearance()
         tabAppearance.configureWithOpaqueBackground()
         tabAppearance.backgroundColor = UIColor(Theme.background)

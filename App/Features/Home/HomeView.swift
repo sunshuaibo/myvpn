@@ -7,6 +7,15 @@ struct HomeView: View {
 
     @State private var showNodePicker = false
     @State private var isTraceExpanded = false
+    @AppStorage("app.language") private var appLanguage = "system"
+
+    private var usesEnglish: Bool {
+        switch appLanguage {
+        case "en": return true
+        case "zh-Hans": return false
+        default: return Locale.current.language.languageCode?.identifier == "en"
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -84,6 +93,27 @@ struct HomeView: View {
             }
 
             Spacer(minLength: Theme.Spacing.xs)
+
+            Button {
+                appLanguage = usesEnglish ? "zh-Hans" : "en"
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(usesEnglish ? "中" : "EN")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .foregroundStyle(Theme.textSecondary)
+                .frame(height: 28)
+                .padding(.horizontal, 8)
+                .glassButtonBackground(
+                    Capsule(),
+                    fallback: Theme.surfaceRaised.opacity(0.72)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("切换语言")
+
             StatusPill(title: tunnel.phase.title, color: statusColor)
         }
     }

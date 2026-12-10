@@ -92,7 +92,7 @@ struct StatusPill: View {
                     .fill(color)
                     .frame(width: 7, height: 7)
             }
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
         }
@@ -121,7 +121,7 @@ struct TagBadge: View {
                 Image(systemName: systemImage)
                     .font(.system(size: 9, weight: .semibold))
             }
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.system(size: 11, weight: .medium))
                 .lineLimit(1)
         }
@@ -139,7 +139,7 @@ struct FilterChip: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(isSelected ? Theme.accent : Theme.textSecondary)
                 .padding(.horizontal, 14)
@@ -202,7 +202,7 @@ struct SecondaryButtonStyle: ButtonStyle {
 
 struct AppSearchField: View {
     @Binding var text: String
-    var placeholder = "搜索节点名称或地址"
+    var placeholder: LocalizedStringKey = "搜索节点名称或地址"
 
     var body: some View {
         HStack(spacing: Theme.Spacing.xs) {
@@ -256,10 +256,10 @@ struct EmptyStateView<Actions: View>: View {
             IconTile(systemName: systemName, tint: Theme.textSecondary, size: 62)
 
             VStack(spacing: Theme.Spacing.xs) {
-                Text(title)
+                Text(LocalizedStringKey(title))
                     .font(Theme.Typography.title)
                     .foregroundStyle(Theme.textPrimary)
-                Text(message)
+                Text(LocalizedStringKey(message))
                     .font(Theme.Typography.caption)
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)
@@ -302,7 +302,7 @@ struct InlineNotice: View {
                 .foregroundStyle(tint)
                 .padding(.top, 1)
 
-            Text(text)
+            Text(LocalizedStringKey(text))
                 .font(Theme.Typography.footnote)
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -338,7 +338,7 @@ struct AppToast: View {
     let text: String
 
     var body: some View {
-        Text(text)
+        Text(LocalizedStringKey(text))
             .font(Theme.Typography.captionStrong)
             .foregroundStyle(Theme.textPrimary)
             .multilineTextAlignment(.center)
@@ -357,7 +357,7 @@ struct KeyValueRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.md) {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(Theme.Typography.caption)
                 .foregroundStyle(Theme.textSecondary)
             Spacer(minLength: Theme.Spacing.sm)

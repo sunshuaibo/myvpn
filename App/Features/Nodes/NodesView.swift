@@ -87,6 +87,9 @@ struct NodesView: View {
                     .accessibilityLabel("更多节点操作")
                 }
             }
+            .task {
+                await FreeNodesService.refresh(into: store)
+            }
             .sheet(isPresented: $showEditor, onDismiss: { editingNode = nil }) {
                 NodeEditorView(node: editingNode)
             }
@@ -167,17 +170,19 @@ struct NodesView: View {
                         } label: {
                             Label("设为当前节点", systemImage: "checkmark.circle")
                         }
-                        Button {
-                            editingNode = node
-                            showEditor = true
-                        } label: {
-                            Label("编辑节点", systemImage: "pencil")
-                        }
-                        Divider()
-                        Button(role: .destructive) {
-                            store.delete(id: node.id)
-                        } label: {
-                            Label("删除节点", systemImage: "trash")
+                        if !node.isFree {
+                            Button {
+                                editingNode = node
+                                showEditor = true
+                            } label: {
+                                Label("编辑节点", systemImage: "pencil")
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                store.delete(id: node.id)
+                            } label: {
+                                Label("删除节点", systemImage: "trash")
+                            }
                         }
                     }
                     .listRowInsets(EdgeInsets(
@@ -189,18 +194,20 @@ struct NodesView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button(role: .destructive) {
-                            store.delete(id: node.id)
-                        } label: {
-                            Label("删除", systemImage: "trash")
+                        if !node.isFree {
+                            Button(role: .destructive) {
+                                store.delete(id: node.id)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                            Button {
+                                editingNode = node
+                                showEditor = true
+                            } label: {
+                                Label("编辑", systemImage: "pencil")
+                            }
+                            .tint(Theme.download)
                         }
-                        Button {
-                            editingNode = node
-                            showEditor = true
-                        } label: {
-                            Label("编辑", systemImage: "pencil")
-                        }
-                        .tint(Theme.download)
                     }
             }
         }
@@ -236,7 +243,9 @@ struct NodesView: View {
                     .truncationMode(.middle)
                 HStack(spacing: 6) {
                     TagBadge(node.proto.displayName, color: protocolColor)
-                    if let sourceName = node.sourceName, !sourceName.isEmpty {
+                    if node.isFree {
+                        TagBadge("平台免费", color: Theme.accent)
+                    } else if let sourceName = node.sourceName, !sourceName.isEmpty {
                         TagBadge(sourceName, color: Theme.textTertiary)
                     }
                 }
@@ -330,6 +339,7 @@ struct NodesView: View {
     private func color(for proto: ProxyProtocol) -> Color {
         switch proto {
         case .vless: return Theme.accent
+        case .vmess: return Theme.accent
         case .hysteria2: return Theme.warning
         case .trojan: return Theme.download
         case .shadowsocks: return Theme.upload
@@ -339,6 +349,7 @@ struct NodesView: View {
     private func abbreviation(for proto: ProxyProtocol) -> String {
         switch proto {
         case .vless: return "VL"
+        case .vmess: return "VM"
         case .hysteria2: return "H2"
         case .trojan: return "TR"
         case .shadowsocks: return "SS"

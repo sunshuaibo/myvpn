@@ -45,7 +45,7 @@ struct NodeEditorView: View {
                             .disabled(pasteLink.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 } footer: {
-                    Text("支持 vless:// / trojan:// / hysteria2:// / ss://")
+                    Text("支持 vless:// / vmess:// / trojan:// / hysteria2:// / ss://")
                 }
 
                 Section("基本信息") {
@@ -71,7 +71,7 @@ struct NodeEditorView: View {
                 protocolSection
 
                 Section("TLS") {
-                    if draft.proto == .vless || draft.proto == .trojan {
+                    if draft.proto == .vless || draft.proto == .vmess || draft.proto == .trojan {
                         Toggle("启用 TLS", isOn: $draft.tlsEnabled)
                     }
                     TextField("SNI（可为空）", text: Binding(
@@ -108,7 +108,7 @@ struct NodeEditorView: View {
                     Toggle("允许不安全证书", isOn: $draft.allowInsecure)
                 }
 
-                if draft.proto == .vless || draft.proto == .trojan {
+                if draft.proto == .vless || draft.proto == .vmess || draft.proto == .trojan {
                     Section("传输") {
                         Picker("传输方式", selection: Binding(
                             get: { draft.network ?? "tcp" },
@@ -199,6 +199,32 @@ struct NodeEditorView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             }
+        case .vmess:
+            Section("VMess") {
+                TextField("UUID", text: Binding(
+                    get: { draft.uuid ?? "" },
+                    set: { draft.uuid = $0.isEmpty ? nil : $0 }
+                ))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                HStack {
+                    Text("alterId")
+                    Spacer()
+                    TextField("0", value: Binding(
+                        get: { draft.alterId ?? 0 },
+                        set: { draft.alterId = $0 }
+                    ), format: .number)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 80)
+                }
+                TextField("加密方式（auto / aes-128-gcm / chacha20-poly1305 / none）", text: Binding(
+                    get: { draft.vmessSecurity ?? "auto" },
+                    set: { draft.vmessSecurity = $0.isEmpty ? nil : $0 }
+                ))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            }
         case .trojan, .hysteria2:
             Section(draft.proto.displayName) {
                 TextField("密码", text: Binding(
@@ -275,6 +301,7 @@ struct NodeEditorView: View {
     private func missingFieldHint(for node: ProxyNode) -> String {
         switch node.proto {
         case .vless: return "请填写 UUID"
+        case .vmess: return "请填写 UUID"
         case .trojan, .hysteria2: return "请填写密码"
         case .shadowsocks: return "请填写加密方式和密码"
         }

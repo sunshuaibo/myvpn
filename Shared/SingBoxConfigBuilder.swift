@@ -258,6 +258,8 @@ public enum SingBoxConfigBuilder {
         switch node.proto {
         case .vless:
             return try makeVLESS(node)
+        case .vmess:
+            return try makeVMess(node)
         case .trojan:
             return try makeTrojan(node)
         case .hysteria2:
@@ -287,6 +289,29 @@ public enum SingBoxConfigBuilder {
         if let tls = makeTLS(node) {
             outbound["tls"] = tls
         }
+        if let transport = makeTransport(node, network: network) {
+            outbound["transport"] = transport
+        }
+        return outbound
+    }
+
+    private static func makeVMess(_ node: ProxyNode) throws -> [String: Any] {
+        guard let uuid = node.uuid, !uuid.isEmpty else {
+            throw SingBoxConfigError.invalidNode("VMess 缺少 UUID")
+        }
+        var outbound: [String: Any] = [
+            "type": "vmess",
+            "tag": "proxy",
+            "server": node.server,
+            "server_port": node.port,
+            "uuid": uuid,
+            "security": node.vmessSecurity ?? "auto",
+            "alter_id": node.alterId ?? 0,
+        ]
+        if let tls = makeTLS(node) {
+            outbound["tls"] = tls
+        }
+        let network = (node.network ?? "tcp").lowercased()
         if let transport = makeTransport(node, network: network) {
             outbound["transport"] = transport
         }

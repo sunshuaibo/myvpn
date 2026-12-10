@@ -13,6 +13,11 @@ public enum LinkParser {
         var nodes: [ProxyNode] = []
         var failed: [String] = []
 
+        if ClashConfigParser.looksLikeClash(blob) {
+            let clash = ClashConfigParser.parse(blob)
+            if !clash.nodes.isEmpty { return clash }
+        }
+
         let text = expandBase64IfNeeded(blob)
         let lines = text
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -45,6 +50,11 @@ public enum LinkParser {
         let scheme = line[line.startIndex..<schemeEnd.lowerBound].lowercased()
         var rest = String(line[schemeEnd.upperBound...])
         guard !rest.isEmpty else { return nil }
+
+        // VMess 是 vmess://base64(JSON)，不是 userinfo@host 形式
+        if scheme == "vmess" {
+            return buildVMess(rest, raw: line)
+        }
 
         // 1. fragment -> 备注
         var remark: String?
@@ -96,6 +106,46 @@ public enum LinkParser {
     }
 
     // MARK: - 各协议构造
+
+    private static func buildVMess(_ payload: String, raw: String) -> ProxyNode? {
+        let encoded = payload.split(separator: "#", maxSplits: 1).first.map(String.init) ?? payload
+        guard let json = base64Decode(encoded),
+              let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let server = stringValue(object["add"]), !server.isEmpty,
+              let port = intValue(object["port"]), port > 0, port <= 65535,
+              let uuid = stringValue(object["id"]), !uuid.isEmpty else {
+            return nil
+        }
+        let name = stringValue(object["ps"]).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "\(server):\(port)"
+        let network = (stringValue(object["net"]) ?? "tcp").lowercased()
+        let tls = (stringValue(object["tls"]) ?? "").lowercased()
+        let host = stringValue(object["host"])
+        let path = stringValue(object["path"])
+        var node = ProxyNode(
+            name: name,
+            proto: .vmess,
+            server: server,
+            port: port,
+            uuid: uuid,
+            network: network,
+            tlsEnabled: tls == "tls" || tls == "true",
+            password: nil
+        )
+        node.alterId = intValue(object["aid"]) ?? 0
+        node.vmessSecurity = stringValue(object["scy"]) ?? stringValue(object["security"]) ?? "auto"
+        node.sni = stringValue(object["sni"]) ?? stringValue(object["peer"])
+        node.fingerprint = stringValue(object["fp"])
+        node.host = host
+        node.path = path
+        if network == "grpc" {
+            node.serviceName = path
+        }
+        node.allowInsecure = boolValue(object["allowInsecure"]) ?? boolValue(object["allowinsecure"]) ?? false
+        node.rawLink = raw
+        return node
+    }
 
     private static func buildVLESS(userinfo: String, host: String, port: Int,
                                    query: [String: String], remark: String?,
@@ -214,6 +264,28 @@ public enum LinkParser {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func stringValue(_ value: Any?) -> String? {
+        if let value = value as? String { return value }
+        if let value = value as? NSNumber { return value.stringValue }
+        return nil
+    }
+
+    private static func intValue(_ value: Any?) -> Int? {
+        if let value = value as? Int { return value }
+        if let value = value as? NSNumber { return value.intValue }
+        if let value = value as? String { return Int(value) }
+        return nil
+    }
+
+    private static func boolValue(_ value: Any?) -> Bool? {
+        if let value = value as? Bool { return value }
+        if let value = value as? NSNumber { return value.boolValue }
+        if let value = value as? String {
+            return ["1", "true", "yes"].contains(value.lowercased())
+        }
+        return nil
     }
 
     static func percentDecode(_ string: String) -> String {

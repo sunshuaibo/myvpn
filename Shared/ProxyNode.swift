@@ -3,6 +3,7 @@ import Foundation
 /// 支持的代理协议。后续新增协议时在此处扩展，并在 SingBoxConfigBuilder 中补充 outbound 生成。
 public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable, Sendable {
     case vless
+    case vmess
     case hysteria2
     case trojan
     case shadowsocks
@@ -12,6 +13,7 @@ public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable, Sendable
     public var displayName: String {
         switch self {
         case .vless: return "VLESS"
+        case .vmess: return "VMess"
         case .hysteria2: return "Hysteria2"
         case .trojan: return "Trojan"
         case .shadowsocks: return "Shadowsocks"
@@ -21,7 +23,7 @@ public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable, Sendable
     /// 默认端口
     public var defaultPort: Int {
         switch self {
-        case .vless, .trojan, .hysteria2: return 443
+        case .vless, .vmess, .trojan, .hysteria2: return 443
         case .shadowsocks: return 8388
         }
     }
@@ -57,6 +59,9 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
     // Trojan / Hysteria2 / Shadowsocks
     public var password: String?
     public var method: String?
+    /// VMess alterId 与加密方式
+    public var alterId: Int?
+    public var vmessSecurity: String?
     /// Hysteria2 混淆
     public var obfs: String?
     public var obfsPassword: String?
@@ -70,6 +75,8 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
     public var remark: String?
     public var rawLink: String?
     public var sourceName: String?
+    /// 平台下发的免费节点，不允许编辑或删除
+    public var isFree: Bool
 
     public init(
         id: UUID = UUID(),
@@ -90,6 +97,8 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         shortID: String? = nil,
         password: String? = nil,
         method: String? = nil,
+        alterId: Int? = nil,
+        vmessSecurity: String? = nil,
         obfs: String? = nil,
         obfsPassword: String? = nil,
         path: String? = nil,
@@ -97,7 +106,8 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         serviceName: String? = nil,
         remark: String? = nil,
         rawLink: String? = nil,
-        sourceName: String? = nil
+        sourceName: String? = nil,
+        isFree: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -117,6 +127,8 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         self.shortID = shortID
         self.password = password
         self.method = method
+        self.alterId = alterId
+        self.vmessSecurity = vmessSecurity
         self.obfs = obfs
         self.obfsPassword = obfsPassword
         self.path = path
@@ -125,6 +137,7 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         self.remark = remark
         self.rawLink = rawLink
         self.sourceName = sourceName
+        self.isFree = isFree
     }
 
     /// 容错解码：旧版本 JSON 缺字段时不整体失败
@@ -148,6 +161,8 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         shortID = try? c.decodeIfPresent(String.self, forKey: .shortID)
         password = try? c.decodeIfPresent(String.self, forKey: .password)
         method = try? c.decodeIfPresent(String.self, forKey: .method)
+        alterId = try? c.decodeIfPresent(Int.self, forKey: .alterId)
+        vmessSecurity = try? c.decodeIfPresent(String.self, forKey: .vmessSecurity)
         obfs = try? c.decodeIfPresent(String.self, forKey: .obfs)
         obfsPassword = try? c.decodeIfPresent(String.self, forKey: .obfsPassword)
         path = try? c.decodeIfPresent(String.self, forKey: .path)
@@ -156,6 +171,7 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         remark = try? c.decodeIfPresent(String.self, forKey: .remark)
         rawLink = try? c.decodeIfPresent(String.self, forKey: .rawLink)
         sourceName = try? c.decodeIfPresent(String.self, forKey: .sourceName)
+        isFree = (try? c.decodeIfPresent(Bool.self, forKey: .isFree)) ?? false
     }
 
     /// 列表里展示的标题
@@ -174,6 +190,7 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         guard !server.isEmpty, port > 0, port <= 65535 else { return false }
         switch proto {
         case .vless: return !(uuid ?? "").isEmpty
+        case .vmess: return !(uuid ?? "").isEmpty
         case .trojan, .hysteria2: return !(password ?? "").isEmpty
         case .shadowsocks: return !(password ?? "").isEmpty && !(method ?? "").isEmpty
         }

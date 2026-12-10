@@ -116,7 +116,27 @@ public final class ConfigStore: ObservableObject {
         persistNodes()
     }
 
+    /// 用平台免费节点替换旧列表；保留用户已有节点与当前选择。
+    public func replacePlatformNodes(with newNodes: [ProxyNode]) {
+        let previousSelection = selectedNodeID
+        nodes.removeAll { $0.isFree }
+        var tagged = newNodes
+        for index in tagged.indices {
+            tagged[index].isFree = true
+            tagged[index].sourceName = "平台免费"
+        }
+        nodes.append(contentsOf: tagged)
+        if let previousSelection, nodes.contains(where: { $0.id == previousSelection }) {
+            selectedNodeID = previousSelection
+        } else if selectedNodeID == nil {
+            selectedNodeID = nodes.first?.id
+        }
+        persistSelection()
+        persistNodes()
+    }
+
     public func delete(id: UUID) {
+        guard !(nodes.first(where: { $0.id == id })?.isFree ?? false) else { return }
         nodes.removeAll { $0.id == id }
         if selectedNodeID == id {
             selectedNodeID = nodes.first?.id
