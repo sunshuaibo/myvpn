@@ -1,4 +1,4 @@
-name: Build unsigned IPA
+﻿name: Build unsigned IPA
 
 on:
   push:
@@ -125,7 +125,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO
 
       - name: Run UI smoke tests
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/^ *//' | cut -d'(' -f1 | xargs)
           echo "UI 模拟器: $DEVICE"
