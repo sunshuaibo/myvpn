@@ -67,8 +67,7 @@ public enum ClashConfigParser {
         let reality = value("reality-opts") as? [String: Any]
         let wsPath = string(ws?["path"])
         let wsHeaders = ws?["headers"] as? [String: Any]
-        let wsHost = string(wsHeaders?["Host"]) ?? string(wsHeaders?["host"])
-        let grpcService = string(grpc?["grpc-service-name"])
+        let wsHost = string(wsHeaders?["Host"]) ?? string(wsHeaders?["host"])        let grpcService = string(grpc?["grpc-service-name"])
 
         var node: ProxyNode?
         switch type {
@@ -102,9 +101,9 @@ public enum ClashConfigParser {
             guard let password = string(value("password")), !password.isEmpty else { return nil }
             node = ProxyNode(
                 name: name, proto: .trojan, server: server, port: port,
-                network: network, tlsEnabled: true, password: password,
+                network: network, tlsEnabled: true,
                 sni: sni, fingerprint: string(value("client-fingerprint")),
-                allowInsecure: insecure,
+                allowInsecure: insecure, password: password,
                 path: wsPath, host: wsHost, serviceName: grpcService,
                 remark: name, sourceName: "Clash"
             )
@@ -120,8 +119,8 @@ public enum ClashConfigParser {
             guard let password = string(value("password", "auth")), !password.isEmpty else { return nil }
             node = ProxyNode(
                 name: name, proto: .hysteria2, server: server, port: port,
-                tlsEnabled: true, password: password,
-                sni: sni, allowInsecure: insecure,
+                tlsEnabled: true,
+                sni: sni, allowInsecure: insecure, password: password,
                 obfs: string(value("obfs")),
                 obfsPassword: string(value("obfs-password")),
                 remark: name, sourceName: "Clash"
