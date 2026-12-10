@@ -1,0 +1,218 @@
+﻿name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  SINGBOX_VERSION: v1.14.8
+  SCHEME: MyVPN
+  PROJECT: MyVPN.xcodeproj
+
+jobs:
+  # 合并成单个 job：macOS runner 排队成本很高，拆成两个 job 要排两次队，
+  # 实测出现过 "job was not acquired by Runner" 的超时失败。
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          ls /Applications | grep -i Xcode || true
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app
+          else
+            sudo xcode-select -s /Applications/Xcode.app
+          fi
+          xcodebuild -version
+
+      # 快速失败：Shared 层不依赖 Libbox，几十秒就能暴露语法/类型错误
+      - name: Typecheck Shared layer
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun swiftc -typecheck -target arm64-apple-ios16.0 -sdk "$SDK" Shared/*.swift
+          echo "Shared 层类型检查通过"
+
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Restore Libbox cache
+        id: libbox-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: Frameworks/Libbox.xcframework
+          key: libbox-${{ env.SINGBOX_VERSION }}-ios-${{ runner.os }}-${{ runner.arch }}
+
+      # 官方 release 不含 Libbox.xcframework，这里用 sing-box 源码现场编译
+      - name: Build Libbox.xcframework
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
+        run: |
+          chmod +x scripts/build-libbox.sh
+          SINGBOX_VERSION=${{ env.SINGBOX_VERSION }} ./scripts/build-libbox.sh
+
+      # 立刻保存，避免后续步骤失败导致这段 10 分钟的编译白做
+      - name: Save Libbox cache
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: Frameworks/Libbox.xcframework
+          key: libbox-${{ env.SINGBOX_VERSION }}-ios-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Verify framework
+        run: |
+          test -d Frameworks/Libbox.xcframework || (echo "Libbox.xcframework 缺失" && exit 1)
+          echo "=== 目录树 ==="
+          find Frameworks/Libbox.xcframework -maxdepth 4 | sort
+          echo "=== xcframework Info.plist ==="
+          cat Frameworks/Libbox.xcframework/Info.plist
+          echo "=== framework 内 Info.plist 是否存在 ==="
+          find Frameworks/Libbox.xcframework -name "Info.plist" | sort
+          BIN=Frameworks/Libbox.xcframework/ios-arm64/Libbox.framework/Versions/A/Libbox
+          echo "=== 库类型 ==="
+          file "$BIN"
+          echo "=== 导出符号（抽样）==="
+          nm -gU "$BIN" 2>/dev/null | grep -E "_Libbox(NewCommandServer|Setup|GetTunnelFileDescriptor)$" || echo "!! 未找到关键导出符号"
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Validate app transport and version
+        run: |
+          ATS=$(/usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" App/Info.plist)
+          test "$ATS" = "true" || (echo "ATS 例外缺失，HTTP 订阅会被拦截" && exit 1)
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" App/Info.plist)
+          echo "ATS=$ATS VERSION=$VERSION"
+
+      - name: Debug link configuration
+        run: |
+          echo "=== pbxproj 中的 Libbox 引用 ==="
+          grep -n "Libbox" MyVPN.xcodeproj/project.pbxproj | head -20 || true
+          echo
+          echo "=== 构建设置 ==="
+          xcodebuild -project MyVPN.xcodeproj -target MyVPNTunnel \
+            -showBuildSettings -configuration Release 2>/dev/null \
+            | grep -E "^\s+(ARCHS|OTHER_LDFLAGS|FRAMEWORK_SEARCH_PATHS|LIBRARY_SEARCH_PATHS|VALID_ARCHS|EXCLUDED_ARCHS)" || true
+          echo
+          echo "=== Libbox 切片 ==="
+          find Frameworks/Libbox.xcframework -name "Libbox" -type f -exec sh -c 'echo "$1"; lipo -info "$1"' _ {} \;
+
+      - name: Run unit tests
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/^ *//' | cut -d'(' -f1 | xargs)
+          echo "模拟器: $DEVICE"
+          xcodebuild test \
+            -project MyVPN.xcodeproj \
+            -scheme MyVPNTests \
+            -destination "platform=iOS Simulator,name=$DEVICE" \
+            -derivedDataPath build-tests \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Run UI smoke tests
+        timeout-minutes: 15
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/^ *//' | cut -d'(' -f1 | xargs)
+          echo "UI 模拟器: $DEVICE"
+          set -o pipefail
+          xcodebuild test \
+            -project MyVPN.xcodeproj \
+            -scheme MyVPUITests \
+            -destination "platform=iOS Simulator,name=$DEVICE" \
+            -derivedDataPath build-uitests \
+            -resultBundlePath build-uitests/MyVPUITests.xcresult \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 300 \
+            -maximum-test-execution-time-allowance 360 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Upload UI test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-test-results
+          path: build-uitests/MyVPUITests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Build (unsigned)
+        run: |
+          set -o pipefail
+          # -Wl,-v 强制 ld 输出完整符号解析信息：默认 Xcode 会把
+          # "symbol(s) not found" 的具体符号名吞掉
+          set +e
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            OTHER_LDFLAGS='$(inherited) -ObjC -Wl,-v' \
+            build 2>&1 | tee build-out.log
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            echo "::group::链接诊断"
+            grep -iE "undefined|symbol|referenced from|Libbox\.framework|Ld " build-out.log | head -80 || true
+            echo "::endgroup::"
+            exit 1
+          fi
+
+      - name: Upload build output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-output-log
+          path: build-out.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/MyVPN.app"
+          test -d "$APP_PATH" || (echo "找不到 .app 产物" && exit 1)
+          rm -rf Payload MyVPN-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          # 未签名包：保留扩展与 entitlements 文件，由安装方重新签名
+          zip -qry MyVPN-unsigned.ipa Payload
+          ls -lh MyVPN-unsigned.ipa
+          unzip -l MyVPN-unsigned.ipa | head -n 30
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyVPN-unsigned-ipa
+          path: MyVPN-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build/Logs
+            **/*.xcactivitylog
+          if-no-files-found: ignore
+          retention-days: 7

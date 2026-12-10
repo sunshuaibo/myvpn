@@ -1,0 +1,140 @@
+﻿name: MyVPN
+options:
+  bundleIdPrefix: com.myvpn.client
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+  groupSortPosition: top
+  defaultConfig: Release
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    DEVELOPMENT_TEAM: YOUR_TEAM_ID
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_BITCODE: NO
+    SWIFT_STRICT_CONCURRENCY: minimal
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "1.0.9"
+    CURRENT_PROJECT_VERSION: "10"
+    CLANG_ENABLE_MODULES: YES
+
+targets:
+  MyVPN:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+          - RuleSets
+      - path: App/RuleSets
+        buildPhase: resources
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.myvpn.client
+        PRODUCT_NAME: MyVPN
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/App.entitlements
+    dependencies:
+      - target: MyVPNTunnel
+        embed: true
+        codeSign: true
+      - sdk: NetworkExtension.framework
+      - sdk: Network.framework
+      - sdk: AVFoundation.framework
+
+  MyVPNTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Tunnel
+        excludes:
+          - Info.plist
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.myvpn.client.tunnel
+        PRODUCT_NAME: MyVPNTunnel
+        INFOPLIST_FILE: Tunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/Tunnel.entitlements
+        SKIP_INSTALL: YES
+        # gomobile 产物用 ObjC class/category 注册，静态链接需要 -ObjC；
+        # sing-box 的 DNS 解析器依赖 libresolv 的 res_9_* 符号
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -ObjC
+          - -lresolv
+    dependencies:
+      # Libbox 是静态库（ar archive），只需要 link，不 embed
+      - framework: Frameworks/Libbox.xcframework
+        embed: false
+        link: true
+      - sdk: NetworkExtension.framework
+      - sdk: Network.framework
+      # sing-box 内部引用 UIApplication/UIDevice/UIBackgroundTask
+      - sdk: UIKit.framework
+
+  # 单元测试：只编译 Shared + Tests，不依赖 Libbox，可在模拟器上快速跑
+  MyVPNTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.myvpn.client.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+    dependencies:
+      - sdk: Network.framework
+
+  # 真实启动 App 的 UI 冒烟测试，不建立 VPN 连接
+  MyVPUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.myvpn.client.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+    dependencies:
+      - target: MyVPN
+
+schemes:
+  MyVPN:
+    build:
+      targets:
+        MyVPN: all
+        MyVPNTunnel: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+  MyVPNTests:
+    build:
+      targets:
+        MyVPNTests: all
+    test:
+      config: Debug
+      targets:
+        - MyVPNTests
+
+  MyVPUITests:
+    build:
+      targets:
+        MyVPN: all
+        MyVPNTunnel: all
+        MyVPUITests: all
+    test:
+      config: Debug
+      targets:
+        - MyVPUITests

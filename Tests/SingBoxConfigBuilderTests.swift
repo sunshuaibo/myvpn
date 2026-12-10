@@ -1,0 +1,291 @@
+import XCTest
+
+/// 校验生成的 sing-box 配置结构、核心 schema 与当前内置分流行为。
+/// 断言直接对应构建器实际输出，防止后续改动破坏协议字段或离线规则。
+final class SingBoxConfigBuilderTests: XCTestCase {
+
+    private func makeVLESSReality() -> ProxyNode {
+        ProxyNode(
+            name: "test",
+            proto: .vless,
+            server: "1.2.3.4",
+            port: 443,
+            uuid: "b831381d-6324-4d53-ad4f-8cda48b30811",
+            flow: "xtls-rprx-vision",
+            encryption: "none",
+            network: "tcp",
+            tlsEnabled: true,
+            sni: "www.microsoft.com",
+            fingerprint: "chrome",
+            realityEnabled: true,
+            publicKey: "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+            shortID: "0123456789abcdef"
+        )
+    }
+
+    private func options(
+        ipv6: Bool = false,
+        bypassPrivateNetwork: Bool = true
+    ) -> AdvancedOptions {
+        AdvancedOptions(
+            dohURL: "https://1.1.1.1/dns-query",
+            localDNS: "223.5.5.5",
+            enableIPv6: ipv6,
+            bypassPrivateNetwork: bypassPrivateNetwork
+        )
+    }
+
+    private func build(_ node: ProxyNode,
+                       _ mode: RoutingMode,
+                       _ opts: AdvancedOptions? = nil,
+                       ruleSetDirectory: URL? = nil) throws -> [String: Any] {
+        let json = try SingBoxConfigBuilder.build(
+            node: node,
+            mode: mode,
+            options: opts ?? options(),
+            ruleSetDirectory: ruleSetDirectory
+        )
+        let data = try XCTUnwrap(json.data(using: .utf8))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    // MARK: - VLESS + Reality
+
+    func testVLESSRealityOutbound() throws {
+        let config = try build(makeVLESSReality(), .rule)
+        let outbounds = try XCTUnwrap(config["outbounds"] as? [[String: Any]])
+        let proxy = try XCTUnwrap(outbounds.first { $0["tag"] as? String == "proxy" })
+
+        XCTAssertEqual(proxy["type"] as? String, "vless")
+        XCTAssertEqual(proxy["server"] as? String, "1.2.3.4")
+        XCTAssertEqual(proxy["server_port"] as? Int, 443)
+        XCTAssertEqual(proxy["uuid"] as? String, "b831381d-6324-4d53-ad4f-8cda48b30811")
+        XCTAssertEqual(proxy["flow"] as? String, "xtls-rprx-vision")
+
+        let tls = try XCTUnwrap(proxy["tls"] as? [String: Any])
+        XCTAssertEqual(tls["enabled"] as? Bool, true)
+        XCTAssertEqual(tls["server_name"] as? String, "www.microsoft.com")
+
+        let utls = try XCTUnwrap(tls["utls"] as? [String: Any])
+        XCTAssertEqual(utls["fingerprint"] as? String, "chrome")
+
+        let reality = try XCTUnwrap(tls["reality"] as? [String: Any])
+        XCTAssertEqual(reality["enabled"] as? Bool, true)
+        XCTAssertEqual(reality["public_key"] as? String, "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0")
+        XCTAssertEqual(reality["short_id"] as? String, "0123456789abcdef")
+
+        // transport 在 tcp 下不应出现
+        XCTAssertNil(proxy["transport"])
+    }
+
+    // MARK: - 分流模式
+
+    func testRuleModeUsesBuiltInDomainSuffixesWithoutRemoteRuleSets() throws {
+        let config = try build(makeVLESSReality(), .rule)
+        let route = try XCTUnwrap(config["route"] as? [String: Any])
+        XCTAssertEqual(route["final"] as? String, "proxy")
+        XCTAssertNil(route["rule_set"], "规则模式只使用内置域名后缀，不下载远程 rule_set")
+
+        let rules = try XCTUnwrap(route["rules"] as? [[String: Any]])
+        let actions = rules.compactMap { $0["action"] as? String }
+        XCTAssertTrue(actions.contains("sniff"))
+        XCTAssertTrue(actions.contains("hijack-dns"))
+        XCTAssertTrue(rules.allSatisfy { $0["rule_set"] == nil })
+
+        let domainRule = try XCTUnwrap(rules.first { $0["domain_suffix"] != nil })
+        XCTAssertEqual(domainRule["outbound"] as? String, "direct")
+        let routeSuffixes = try XCTUnwrap(domainRule["domain_suffix"] as? [String])
+        XCTAssertEqual(routeSuffixes, SingBoxConfigBuilder.chinaDomainSuffixes)
+        XCTAssertTrue(routeSuffixes.contains("qq.com"))
+        XCTAssertTrue(routeSuffixes.contains("baidu.com"))
+        XCTAssertTrue(routeSuffixes.contains("gov.cn"))
+        XCTAssertTrue(routeSuffixes.contains("cn"))
+
+        let dns = try XCTUnwrap(config["dns"] as? [String: Any])
+        let dnsRules = try XCTUnwrap(dns["rules"] as? [[String: Any]])
+        let dnsDomainRule = try XCTUnwrap(dnsRules.first { $0["domain_suffix"] != nil })
+        XCTAssertEqual(dnsDomainRule["server"] as? String, "dns-direct")
+        XCTAssertEqual(
+            dnsDomainRule["domain_suffix"] as? [String],
+            SingBoxConfigBuilder.chinaDomainSuffixes
+        )
+
+        let serialized = try JSONSerialization.data(withJSONObject: config)
+        let json = try XCTUnwrap(String(data: serialized, encoding: .utf8))
+        XCTAssertFalse(json.contains("geosite-cn"))
+        XCTAssertFalse(json.contains("geoip-cn"))
+        XCTAssertFalse(json.contains("raw.githubusercontent.com"))
+    }
+
+    func testRuleModeUsesBundledRuleSetsWhenInstalled() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ruleset-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for name in [RuleSetInstaller.geositeCN, RuleSetInstaller.geoipCN] {
+            try Data([0x01]).write(to: directory.appendingPathComponent("\(name).srs"))
+        }
+
+        let config = try build(makeVLESSReality(), .rule, ruleSetDirectory: directory)
+        let route = try XCTUnwrap(config["route"] as? [String: Any])
+        let ruleSets = try XCTUnwrap(route["rule_set"] as? [[String: Any]])
+        XCTAssertEqual(ruleSets.count, 2)
+        XCTAssertTrue(ruleSets.allSatisfy { $0["type"] as? String == "local" })
+        XCTAssertTrue(ruleSets.allSatisfy { $0["format"] as? String == "binary" })
+
+        let rules = try XCTUnwrap(route["rules"] as? [[String: Any]])
+        XCTAssertEqual(rules.filter { $0["rule_set"] != nil }.count, 2)
+
+        let dns = try XCTUnwrap(config["dns"] as? [String: Any])
+        let dnsRules = try XCTUnwrap(dns["rules"] as? [[String: Any]])
+        XCTAssertTrue(dnsRules.contains { ($0["rule_set"] as? [String]) == [RuleSetInstaller.geositeCN] })
+    }
+
+    func testPrivateNetworkUsesDirectRulesAndExcludedCIDRs() throws {
+        let config = try build(makeVLESSReality(), .rule, options(ipv6: true))
+        let route = try XCTUnwrap(config["route"] as? [String: Any])
+        let rules = try XCTUnwrap(route["rules"] as? [[String: Any]])
+        let privateRule = try XCTUnwrap(rules.first { ($0["ip_is_private"] as? Bool) == true })
+        XCTAssertEqual(privateRule["outbound"] as? String, "direct")
+
+        let inbounds = try XCTUnwrap(config["inbounds"] as? [[String: Any]])
+        let tun = try XCTUnwrap(inbounds.first)
+        let excluded = try XCTUnwrap(tun["route_exclude_address"] as? [String])
+        for cidr in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7", "fe80::/10"] {
+            XCTAssertTrue(excluded.contains(cidr), "私有网段排除列表缺少 \(cidr)")
+        }
+
+        let dns = try XCTUnwrap(config["dns"] as? [String: Any])
+        let dnsRules = try XCTUnwrap(dns["rules"] as? [[String: Any]])
+        let privateDNSRule = try XCTUnwrap(dnsRules.first { ($0["ip_is_private"] as? Bool) == true })
+        XCTAssertEqual(privateDNSRule["server"] as? String, "dns-direct")
+    }
+
+    func testPrivateNetworkBypassCanBeDisabled() throws {
+        let config = try build(
+            makeVLESSReality(),
+            .rule,
+            options(bypassPrivateNetwork: false)
+        )
+        let route = try XCTUnwrap(config["route"] as? [String: Any])
+        let rules = try XCTUnwrap(route["rules"] as? [[String: Any]])
+        XCTAssertFalse(rules.contains { ($0["ip_is_private"] as? Bool) == true })
+
+        let inbounds = try XCTUnwrap(config["inbounds"] as? [[String: Any]])
+        let tun = try XCTUnwrap(inbounds.first)
+        XCTAssertNil(tun["route_exclude_address"])
+
+        let dns = try XCTUnwrap(config["dns"] as? [String: Any])
+        let dnsRules = try XCTUnwrap(dns["rules"] as? [[String: Any]])
+        XCTAssertFalse(dnsRules.contains { ($0["ip_is_private"] as? Bool) == true })
+    }
+
+    func testGlobalModeHasNoRuleSets() throws {
+        let config = try build(makeVLESSReality(), .global)
+        let route = try XCTUnwrap(config["route"] as? [String: Any])
+        XCTAssertEqual(route["final"] as? String, "proxy")
+        XCTAssertNil(route["rule_set"], "全局模式不需要 rule-set")
+    }
+
+    func testDirectModeFinalIsDirect() throws {
+        let config = try build(makeVLESSReality(), .direct)
+        let route = try XCTUnwrap(config["route"] as? [String: Any])
+        XCTAssertEqual(route["final"] as? String, "direct")
+    }
+
+    // MARK: - DNS
+
+    func testDoHConfiguration() throws {
+        let config = try build(makeVLESSReality(), .rule)
+        let dns = try XCTUnwrap(config["dns"] as? [String: Any])
+        let servers = try XCTUnwrap(dns["servers"] as? [[String: Any]])
+
+        let remote = try XCTUnwrap(servers.first { $0["tag"] as? String == "dns-remote" })
+        XCTAssertEqual(remote["type"] as? String, "https")
+        XCTAssertEqual(remote["server"] as? String, "1.1.1.1")
+        XCTAssertEqual(remote["path"] as? String, "/dns-query")
+        XCTAssertEqual(remote["detour"] as? String, "proxy")
+
+        let direct = try XCTUnwrap(servers.first { $0["tag"] as? String == "dns-direct" })
+        XCTAssertEqual(direct["server"] as? String, "223.5.5.5")
+        // 1.12+ 不允许 detour 到空的 direct 出站
+        XCTAssertNil(direct["detour"])
+
+        XCTAssertEqual(dns["final"] as? String, "dns-remote")
+        XCTAssertEqual(dns["strategy"] as? String, "ipv4_only")
+        // 1.14 已弃用，不应出现
+        XCTAssertNil(dns["independent_cache"])
+    }
+
+    func testIPv6EnablesPreferIPv4AndV6Address() throws {
+        let config = try build(makeVLESSReality(), .rule, options(ipv6: true))
+        let dns = try XCTUnwrap(config["dns"] as? [String: Any])
+        XCTAssertEqual(dns["strategy"] as? String, "prefer_ipv4")
+
+        let inbounds = try XCTUnwrap(config["inbounds"] as? [[String: Any]])
+        let tun = try XCTUnwrap(inbounds.first)
+        let addresses = try XCTUnwrap(tun["address"] as? [String])
+        XCTAssertTrue(addresses.contains { $0.contains(":") }, "应包含 IPv6 地址")
+    }
+
+    func testIPv4OnlyHasNoV6Address() throws {
+        let config = try build(makeVLESSReality(), .rule, options(ipv6: false))
+        let inbounds = try XCTUnwrap(config["inbounds"] as? [[String: Any]])
+        let tun = try XCTUnwrap(inbounds.first)
+        let addresses = try XCTUnwrap(tun["address"] as? [String])
+        XCTAssertFalse(addresses.contains { $0.contains(":") })
+    }
+
+    // MARK: - 其他协议出站
+
+    func testHysteria2Outbound() throws {
+        var node = ProxyNode(name: "h", proto: .hysteria2, server: "1.2.3.4", port: 8443,
+                             tlsEnabled: true, sni: "example.com", password: "pw")
+        node.obfs = "salamander"
+        node.obfsPassword = "xyz"
+
+        let config = try build(node, .global)
+        let outbounds = try XCTUnwrap(config["outbounds"] as? [[String: Any]])
+        let proxy = try XCTUnwrap(outbounds.first { $0["tag"] as? String == "proxy" })
+
+        XCTAssertEqual(proxy["type"] as? String, "hysteria2")
+        XCTAssertEqual(proxy["password"] as? String, "pw")
+        let obfs = try XCTUnwrap(proxy["obfs"] as? [String: Any])
+        XCTAssertEqual(obfs["type"] as? String, "salamander")
+        XCTAssertEqual(obfs["password"] as? String, "xyz")
+    }
+
+    func testTrojanOutbound() throws {
+        let node = ProxyNode(name: "t", proto: .trojan, server: "1.2.3.4", port: 443,
+                             tlsEnabled: true, sni: "e.com", password: "pw")
+        let config = try build(node, .global)
+        let outbounds = try XCTUnwrap(config["outbounds"] as? [[String: Any]])
+        let proxy = try XCTUnwrap(outbounds.first { $0["tag"] as? String == "proxy" })
+        XCTAssertEqual(proxy["type"] as? String, "trojan")
+        XCTAssertNotNil(proxy["tls"])
+    }
+
+    func testShadowsocksOutbound() throws {
+        let node = ProxyNode(name: "s", proto: .shadowsocks, server: "1.2.3.4", port: 8388,
+                             tlsEnabled: false, password: "pw", method: "aes-256-gcm")
+        let config = try build(node, .global)
+        let outbounds = try XCTUnwrap(config["outbounds"] as? [[String: Any]])
+        let proxy = try XCTUnwrap(outbounds.first { $0["tag"] as? String == "proxy" })
+        XCTAssertEqual(proxy["type"] as? String, "shadowsocks")
+        XCTAssertEqual(proxy["method"] as? String, "aes-256-gcm")
+        XCTAssertNil(proxy["tls"])
+    }
+
+    // MARK: - 非法输入
+
+    func testInvalidNodeThrows() {
+        let node = ProxyNode(name: "bad", proto: .vless, server: "1.2.3.4", port: 443)
+        XCTAssertThrowsError(try SingBoxConfigBuilder.build(node: node, mode: .rule, options: options()))
+    }
+
+    func testEmptyServerThrows() {
+        let node = ProxyNode(name: "bad", proto: .shadowsocks, server: "", port: 8388,
+                             tlsEnabled: false, password: "p", method: "aes-256-gcm")
+        XCTAssertThrowsError(try SingBoxConfigBuilder.build(node: node, mode: .rule, options: options()))
+    }
+}

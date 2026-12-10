@@ -1,0 +1,427 @@
+import Combine
+import Foundation
+import NetworkExtension
+
+/// 连接状态机。负责 NETunnelProviderManager 的建立、配置下发、状态与流量采集。
+@MainActor
+final class TunnelManager: ObservableObject {
+
+    /// VPN 状态的中文描述
+    enum Phase {
+        case notConfigured
+        case disconnected
+        case connecting
+        case connected
+        case disconnecting
+        case reconnecting
+
+        var title: String {
+            switch self {
+            case .notConfigured: return "未配置"
+            case .disconnected: return "未连接"
+            case .connecting: return "连接中"
+            case .connected: return "已连接"
+            case .disconnecting: return "断开中"
+            case .reconnecting: return "重连中"
+            }
+        }
+
+        var isBusy: Bool {
+            switch self {
+            case .connecting, .disconnecting, .reconnecting: return true
+            default: return false
+            }
+        }
+
+        var isConnected: Bool {
+            if case .connected = self { return true }
+            return false
+        }
+
+        /// 是否处于「本来应该建立/保持连接」的阶段，用于判断异常断开。
+        var wasActive: Bool {
+            switch self {
+            case .connecting, .connected, .reconnecting: return true
+            default: return false
+            }
+        }
+    }
+
+    @Published private(set) var phase: Phase = .notConfigured
+    @Published private(set) var rawStatus: NEVPNStatus = .invalid
+    @Published private(set) var lastError: String?
+    @Published private(set) var stopReasonHint: String?
+    @Published private(set) var counters = TrafficCounters()
+    @Published private(set) var upRate: Double = 0
+    @Published private(set) var downRate: Double = 0
+    @Published private(set) var samples: [SpeedSample] = []
+    /// 扩展返回的诊断日志（连接失败时在首页展示）
+    @Published private(set) var tunnelTrace: [String] = []
+
+    /// 曲线上的一个采样点
+    struct SpeedSample: Identifiable {
+        let id = UUID()
+        let up: Double
+        let down: Double
+        let time: Date
+    }
+
+    /// deinit 是非隔离上下文，只能安全访问 let + Sendable 的成员，
+    /// 因此把需要清理的对象放进这个容器。
+    private final class CleanupBag: @unchecked Sendable {
+        var observer: NSObjectProtocol?
+        var task: Task<Void, Never>?
+    }
+
+    private var manager: NETunnelProviderManager?
+    private let bag = CleanupBag()
+    private var previousCounters: TrafficCounters?
+    private let store: ConfigStore
+    private var userInitiatedDisconnect = false
+
+    /// App Group 是否真的可用；轻松签等工具漏签 entitlements 时会变成 false。
+    var appGroupAvailable: Bool {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.identifier) != nil
+    }
+
+    /// 主 App 里是否嵌入了隧道扩展。
+    var extensionPresent: Bool {
+        guard let plugins = Bundle.main.builtInPlugInsURL else { return false }
+        let path = plugins.appendingPathComponent("MyVPNTunnel.appex").path
+        return FileManager.default.fileExists(atPath: path)
+    }
+
+    init(store: ConfigStore = .shared) {
+        self.store = store
+        bag.observer = NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let connection = notification.object as? NEVPNConnection else { return }
+            Task { @MainActor in
+                self?.apply(status: connection.status)
+            }
+        }
+        Task { await bootstrap() }
+    }
+
+    deinit {
+        if let observer = bag.observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        bag.task?.cancel()
+    }
+
+    // MARK: - 初始化
+
+    func bootstrap() async {
+        do {
+            let managers = try await NETunnelProviderManager.loadAllFromPreferences()
+            if let existing = managers.first(where: { isOurs($0) }) {
+                manager = existing
+                apply(status: existing.connection.status)
+            } else {
+                phase = .disconnected
+            }
+        } catch {
+            lastError = "读取 VPN 配置失败：\(error.localizedDescription)"
+            phase = .disconnected
+        }
+        if let reason = AppGroup.defaults.string(forKey: AppGroup.Key.lastStopReason),
+           !reason.isEmpty {
+            stopReasonHint = reason
+            AppGroup.defaults.removeObject(forKey: AppGroup.Key.lastStopReason)
+        }
+    }
+
+    private func isOurs(_ manager: NETunnelProviderManager) -> Bool {
+        guard let proto = manager.protocolConfiguration as? NETunnelProviderProtocol else { return false }
+        return proto.providerBundleIdentifier == BundleIDs.tunnelExtension
+    }
+
+    // MARK: - 连接
+
+    func connect() async {
+        guard let node = store.selectedNode else {
+            lastError = "请先在「节点」页添加并选择一个节点"
+            return
+        }
+        guard node.isValid else {
+            lastError = "当前节点的配置不完整，请检查地址、端口和凭据"
+            return
+        }
+
+        let settings = store.settings
+        do {
+            let json = try SingBoxConfigBuilder.build(
+                node: node,
+                mode: settings.routingMode,
+                options: settings.advanced
+            )
+            // 扩展优先从这个键读取，保证 App 被杀掉后仍能正确拉起
+            AppGroup.defaults.set(json, forKey: AppGroup.Key.activeConfig)
+            stopReasonHint = nil
+            lastError = nil
+            userInitiatedDisconnect = false
+
+            let manager = try await prepareManager(node: node, mode: settings.routingMode, config: json, settings: settings)
+            try manager.connection.startVPNTunnel(options: ["configContent": json as NSObject])
+            startStatsPolling()
+        } catch {
+            lastError = error.localizedDescription
+            Log.error("连接失败: \(error.localizedDescription)")
+        }
+    }
+
+    func disconnect() {
+        userInitiatedDisconnect = true
+        manager?.connection.stopVPNTunnel()
+    }
+
+    func toggle() async {
+        switch phase {
+        case .connected, .connecting, .reconnecting:
+            disconnect()
+        default:
+            await connect()
+        }
+    }
+
+    // MARK: - 配置写入系统
+
+    private func prepareManager(node: ProxyNode,
+                                mode: RoutingMode,
+                                config: String,
+                                settings: AppSettings) async throws -> NETunnelProviderManager {
+        let manager: NETunnelProviderManager
+        if let existing = self.manager, isOurs(existing) {
+            manager = existing
+        } else {
+            let all = try await NETunnelProviderManager.loadAllFromPreferences()
+            if let existing = all.first(where: { isOurs($0) }) {
+                manager = existing
+            } else {
+                manager = NETunnelProviderManager()
+            }
+        }
+
+        let proto = NETunnelProviderProtocol()
+        proto.providerBundleIdentifier = BundleIDs.tunnelExtension
+        proto.serverAddress = node.endpoint
+        proto.username = node.displayName
+        proto.providerConfiguration = ["configContent": config]
+        proto.disconnectOnSleep = false
+        // iOS 16 起可排除本地网络，避免局域网访问被劫持
+        proto.excludeLocalNetworks = settings.advanced.bypassPrivateNetwork
+
+        manager.protocolConfiguration = proto
+        manager.localizedDescription = "MyVPN · \(node.displayName)"
+        manager.isEnabled = true
+
+        // 自动连接策略
+        let onDemand = settings.autoConnectOnLaunch || settings.autoConnectWifiOnly
+        manager.isOnDemandEnabled = onDemand
+        if onDemand {
+            let rule: NEOnDemandRule
+            if settings.autoConnectWifiOnly {
+                let wifiRule = NEOnDemandRuleConnect()
+                wifiRule.interfaceTypeMatch = .wiFi
+                rule = wifiRule
+            } else {
+                let anyRule = NEOnDemandRuleConnect()
+                anyRule.interfaceTypeMatch = .any
+                rule = anyRule
+            }
+            manager.onDemandRules = [rule]
+        } else {
+            manager.onDemandRules = []
+        }
+
+        try await manager.saveToPreferences()
+        try await manager.loadFromPreferences()
+        self.manager = manager
+        return manager
+    }
+
+    /// 设置变更后同步到已保存的系统配置（例如切换分流模式）。
+    /// 已连接时只热重载 sing-box 配置，不调用 saveToPreferences，
+    /// 避免 iOS 重启隧道导致用户看到断线。
+    func syncPreferences() async {
+        guard let node = store.selectedNode else { return }
+        let settings = store.settings
+        do {
+            let json = try SingBoxConfigBuilder.build(
+                node: node,
+                mode: settings.routingMode,
+                options: settings.advanced
+            )
+            AppGroup.defaults.set(json, forKey: AppGroup.Key.activeConfig)
+            guard let manager, isOurs(manager) else { return }
+
+            let status = manager.connection.status
+            let isConnected = status == .connected || status == .reasserting
+
+            if !isConnected, let proto = manager.protocolConfiguration as? NETunnelProviderProtocol {
+                proto.providerConfiguration = ["configContent": json]
+                proto.serverAddress = node.endpoint
+                proto.username = node.displayName
+                manager.protocolConfiguration = proto
+                try await manager.saveToPreferences()
+            }
+
+            // 已连接时热重载，不断开 VPN 隧道
+            if isConnected,
+               let session = manager.connection as? NETunnelProviderSession,
+               let payload = "reload".data(using: .utf8) {
+                try? session.sendProviderMessage(payload) { [weak self] response in
+                    guard let response,
+                          let text = String(data: response, encoding: .utf8),
+                          !text.isEmpty else { return }
+                    Task { @MainActor in
+                        self?.lastError = "分流配置热重载失败：\(text)"
+                    }
+                }
+            }
+        } catch {
+            Log.error("同步配置失败: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - 状态
+
+    private func apply(status: NEVPNStatus) {
+        let previous = phase
+        rawStatus = status
+        reloadTrace()
+        switch status {
+        case .invalid:
+            phase = .notConfigured
+        case .disconnected:
+            phase = .disconnected
+            stopStatsPolling()
+            if previous.wasActive, !userInitiatedDisconnect {
+                captureLastDisconnectError(hadTrace: !tunnelTrace.isEmpty)
+            }
+            userInitiatedDisconnect = false
+        case .connecting:
+            phase = .connecting
+        case .connected:
+            phase = .connected
+            startStatsPolling()
+        case .reasserting:
+            phase = .reconnecting
+        case .disconnecting:
+            phase = .disconnecting
+        @unknown default:
+            phase = .disconnected
+        }
+    }
+
+    /// 读取系统级断开原因。扩展崩溃或签名不完整时，扩展不会留下日志，
+    /// 这里是唯一能拿到 iOS 给出的具体原因的地方。
+    private func captureLastDisconnectError(hadTrace: Bool) {
+        guard let connection = manager?.connection else {
+            lastError = "VPN 配置不存在，请重新保存节点后再连接。"
+            return
+        }
+        connection.fetchLastDisconnectError { [weak self] error in
+            Task { @MainActor in
+                guard let self else { return }
+                if let error {
+                    let nsError = error as NSError
+                    self.lastError = "隧道断开：\(error.localizedDescription)（\(nsError.domain) \(nsError.code)）"
+                } else if !hadTrace {
+                    self.lastError = "隧道扩展没有启动：没有系统断开原因，也没有扩展日志。请确认签名时勾选 PlugIns，并保留 App Group。"
+                } else {
+                    self.lastError = "隧道已断开，扩展日志已保留，可在下方查看。"
+                }
+            }
+        }
+    }
+
+    // MARK: - 流量
+
+    private func startStatsPolling() {
+        guard bag.task == nil else { return }
+        bag.task = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.pollStats()
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    private func stopStatsPolling() {
+        bag.task?.cancel()
+        bag.task = nil
+        upRate = 0
+        downRate = 0
+        samples.removeAll()
+    }
+
+    private func pollStats() async {
+        guard let session = manager?.connection as? NETunnelProviderSession else {
+            if let cached = TrafficStats.load() { ingest(counters: cached) }
+            return
+        }
+        guard let command = "stats".data(using: .utf8) else { return }
+        do {
+            let data = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
+                do {
+                    try session.sendProviderMessage(command) { response in
+                        continuation.resume(returning: response)
+                    }
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+            guard let data, let decoded = try? JSONDecoder().decode(TrafficCounters.self, from: data) else {
+                if let cached = TrafficStats.load() { ingest(counters: cached) }
+                return
+            }
+            ingest(counters: decoded)
+        } catch {
+            if let cached = TrafficStats.load() { ingest(counters: cached) }
+        }
+    }
+
+    private func ingest(counters: TrafficCounters) {
+        let rates = counters.rate(comparedTo: previousCounters)
+        previousCounters = counters
+        self.counters = counters
+        upRate = rates.up
+        downRate = rates.down
+
+        samples.append(SpeedSample(up: rates.up, down: rates.down, time: counters.timestamp))
+        if samples.count > 60 {
+            samples.removeFirst(samples.count - 60)
+        }
+    }
+
+    /// 读取扩展写入的诊断日志
+    func reloadTrace() {
+        let lines = AppGroup.defaults.stringArray(forKey: AppGroup.Key.tunnelTrace) ?? []
+        if lines != tunnelTrace {
+            tunnelTrace = lines
+        }
+    }
+
+    // MARK: - 展示辅助
+
+    var totalReceivedText: String {
+        TrafficStats.format(Double(counters.received))
+    }
+
+    var totalSentText: String {
+        TrafficStats.format(Double(counters.sent))
+    }
+
+    func clearError() {
+        lastError = nil
+    }
+
+    func clearStopHint() {
+        stopReasonHint = nil
+    }
+}

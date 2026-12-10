@@ -1,0 +1,16 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- NetworkExtension 个人 VPN 权限，必须由付费开发者账号的 App ID 开启 -->
+	<key>com.apple.developer.networking.networkextension</key>
+	<array>
+		<string>packet-tunnel-provider</string>
+	</array>
+	<!-- 主 App 与隧道扩展共享配置 -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.c11aa6035dd707a8.1</string>
+	</array>
+</dict>
+</plist>

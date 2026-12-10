@@ -1,0 +1,48 @@
+# macOS
+.DS_Store
+**/.DS_Store
+
+# Xcode 生成物
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+*.ipa
+*.dSYM
+*.dSYM.zip
+*.xcarchive
+*.hmap
+
+# XcodeGen 输出
+MyVPN.xcodeproj
+
+# 二进制框架：由 CI 或本地脚本构建，不入库
+Frameworks/Libbox.xcframework/
+Frameworks/*.zip
+Libraries/
+
+# 凭据与本地配置
+Config/Secrets.xcconfig
+*.p12
+*.mobileprovision
+*.cer
+*.key
+
+# 研究/临时目录
+_research/
+*.log
+.probe
+
+# 构建产物
+dist/
+
+# 构建产物
+dist/
+
+# 私有后台/运维源码，不入库
+_backend-private/
+
+# 线上只读检查与临时文件
+_verify/
+

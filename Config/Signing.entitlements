@@ -1,0 +1,16 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 主 App 与隧道扩展都必须具备：NetworkExtension Packet Tunnel -->
+	<key>com.apple.developer.networking.networkextension</key>
+	<array>
+		<string>packet-tunnel-provider</string>
+	</array>
+	<!-- 主 App 与扩展共享配置、节点和诊断日志 -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.c11aa6035dd707a8.1</string>
+	</array>
+</dict>
+</plist>

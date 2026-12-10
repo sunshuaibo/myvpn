@@ -1,0 +1,75 @@
+import XCTest
+
+/// 单次启动的 UI 冒烟测试。
+/// 不连接 VPN；节点由 MYVPN_UITEST_SEED 注入，避免键盘输入与二次启动导致 CI 抖动。
+@MainActor
+final class MyVPUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchArguments = ["-uiTesting"]
+    }
+
+    override func tearDown() async throws {
+        app = nil
+        try await super.tearDown()
+    }
+
+    func testAppSmoke() {
+        app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["首页"].waitForExistence(timeout: 20))
+
+        for title in ["首页", "节点", "订阅", "设置"] {
+            XCTAssertTrue(app.tabBars.buttons[title].exists, "缺少底部标签：\(title)")
+        }
+
+        // 节点选择、左滑删除，然后从空态按钮直接打开编辑器（避开 SwiftUI 导航栏 Menu 的 AX 缺陷）。
+        app.tabBars.buttons["节点"].tap()
+        let node = app.staticTexts["UI 测试节点"]
+        XCTAssertTrue(node.waitForExistence(timeout: 8))
+        node.tap()
+        XCTAssertTrue(app.staticTexts["已选"].waitForExistence(timeout: 3))
+        attachScreenshot(named: "nodes-with-node")
+        node.swipeLeft()
+        if app.buttons["删除"].waitForExistence(timeout: 2) {
+            app.buttons["删除"].tap()
+        }
+        XCTAssertTrue(app.staticTexts["还没有节点"].waitForExistence(timeout: 8))
+
+        app.buttons["手动添加节点"].tap()
+        XCTAssertTrue(app.navigationBars["添加节点"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["名称"].exists)
+        XCTAssertTrue(app.textFields["服务器地址"].exists)
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.staticTexts["还没有节点"].waitForExistence(timeout: 5))
+
+        // 订阅页。
+        app.tabBars.buttons["订阅"].tap()
+        XCTAssertTrue(app.staticTexts["订阅地址"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["立即刷新订阅"].exists)
+        XCTAssertTrue(app.buttons["保存地址"].exists)
+
+        // 设置页与分流模式。
+        app.tabBars.buttons["设置"].tap()
+        XCTAssertTrue(app.staticTexts["分流模式"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["域名解析与网络"].exists)
+        app.staticTexts["全局"].tap()
+        app.staticTexts["规则"].tap()
+
+        // 首页可见并截图。
+        app.tabBars.buttons["首页"].tap()
+        XCTAssertTrue(app.staticTexts["我的 VPN"].waitForExistence(timeout: 5))
+        attachScreenshot(named: "home")
+    }
+
+    private func attachScreenshot(named name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
