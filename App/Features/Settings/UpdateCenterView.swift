@@ -27,11 +27,6 @@ struct UpdateCenterView: View {
 
     var body: some View {
         Section {
-            Text("更新服务由软件开发者维护，与机场订阅地址相互独立，无需填写。")
-                .font(Theme.Typography.footnote)
-                .foregroundStyle(Theme.textTertiary)
-                .padding(.vertical, Theme.Spacing.xxs)
-
             Picker("更新通道", selection: $channel) {
                 Text("稳定版").tag("stable")
                 Text("测试版").tag("beta")

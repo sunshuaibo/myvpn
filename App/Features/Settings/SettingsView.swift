@@ -20,8 +20,8 @@ struct SettingsView: View {
                 routingSection
                 dnsSection
                 autoConnectSection
-                UpdateCenterView()
                 dataSection
+                UpdateCenterView()
                 aboutSection
             }
             .scrollContentBackground(.hidden)
