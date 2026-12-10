@@ -84,7 +84,7 @@ struct HomeView: View {
             IconTile(systemName: "shield.lefthalf.filled", size: 40)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("我的 VPN")
+                Text("MyVPN")
                     .font(Theme.Typography.brand)
                     .foregroundStyle(Theme.textPrimary)
                 Text("私有连接，本地管理")

@@ -1,8 +1,8 @@
-# MyVPN for iOS
+﻿# MyVPN for iOS
 
 SwiftUI 原生 iOS VPN 客户端，基于 sing-box 官方 **Libbox.xcframework**，主 App + NetworkExtension Packet Tunnel 双进程架构。
 
-最低系统：**iOS 16**。当前版本：**1.0.9**。
+最低系统：**iOS 16**。当前版本：**1.0.13**。
 
 ## 功能
 
