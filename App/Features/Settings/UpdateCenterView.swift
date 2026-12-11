@@ -41,6 +41,13 @@ struct UpdateCenterView: View {
             }
             .disabled(isChecking || isApplying)
 
+            if let url = URL(string: ServiceEndpoint.releasesPage) {
+                Link(destination: url) {
+                    Label("GitHub Releases", systemImage: "arrow.up.right.square")
+                        .font(Theme.Typography.captionStrong)
+                }
+            }
+
             if let latest {
                 VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                     HStack {

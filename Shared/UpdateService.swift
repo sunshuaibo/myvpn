@@ -54,7 +54,11 @@ public enum UpdateService {
     public static func fetchLatest(server: String,
                                    channel: String = "stable",
                                    currentVersion: String) async throws -> PatchMetadata {
-        let base = try normalizedBase(server)
+        let trimmed = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isGitHubReleaseEndpoint(trimmed) {
+            return try await fetchGitHubRelease(trimmed)
+        }
+        let base = try normalizedBase(trimmed)
         guard var components = URLComponents(string: base + "/api/patches/latest") else {
             throw UpdateServiceError.invalidServer
         }
@@ -70,6 +74,53 @@ public enum UpdateService {
             throw UpdateServiceError.httpStatus(http.statusCode)
         }
         return try parseMetadata(data)
+    }
+
+    public static func isGitHubReleaseEndpoint(_ value: String) -> Bool {
+        guard let url = URL(string: value), let host = url.host?.lowercased() else { return false }
+        return host == "api.github.com" || (host == "github.com" && url.path.contains("/releases"))
+    }
+
+    private static func fetchGitHubRelease(_ endpoint: String) async throws -> PatchMetadata {
+        guard let url = URL(string: endpoint) else { throw UpdateServiceError.invalidServer }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("MyVPN-iOS", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw UpdateServiceError.httpStatus(http.statusCode)
+        }
+        return try parseGitHubRelease(data)
+    }
+
+    /// 解析 GitHub `/releases/latest` 响应，并优先选择 IPA 资产。
+    public static func parseGitHubRelease(_ data: Data) throws -> PatchMetadata {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tag = root["tag_name"] as? String, !tag.isEmpty else {
+            throw UpdateServiceError.invalidResponse("不是 GitHub Release")
+        }
+        let assets = (root["assets"] as? [[String: Any]]) ?? []
+        let asset = assets.first(where: {
+            ($0["name"] as? String)?.lowercased().hasSuffix(".ipa") == true
+        }) ?? assets.first
+        guard let asset,
+              let download = asset["browser_download_url"] as? String,
+              !download.isEmpty else {
+            throw UpdateServiceError.invalidResponse("Release 中没有可下载资产")
+        }
+        let digest = (asset["digest"] as? String ?? "")
+            .replacingOccurrences(of: "sha256:", with: "")
+            .lowercased()
+        return PatchMetadata(
+            version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag,
+            url: download,
+            sha256: digest,
+            size: asset["size"] as? Int,
+            notes: (root["body"] as? String) ?? (root["name"] as? String) ?? "",
+            channel: "stable",
+            kind: "ipa",
+            minAppVersion: nil
+        )
     }
 
     /// 同时兼容服务端直接返回补丁对象和 { patch: {...} } 包装。

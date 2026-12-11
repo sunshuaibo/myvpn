@@ -53,6 +53,28 @@ final class UpdateServiceTests: XCTestCase {
         XCTAssertTrue(metadata.isConfig)
     }
 
+    func testParseGitHubRelease() throws {
+        let json = #"""
+        {
+          "tag_name": "v1.0.14",
+          "name": "MyVPN 1.0.14",
+          "body": "修复内容",
+          "assets": [
+            {"name":"notes.txt","browser_download_url":"https://example.com/notes.txt","size":12,"digest":null},
+            {"name":"MyVPN-1.0.14-unsigned.ipa","browser_download_url":"https://github.com/example/releases/download/v1.0.14/MyVPN.ipa","size":12345,"digest":"sha256:abcdef"}
+          ]
+        }
+        """#
+        let metadata = try UpdateService.parseGitHubRelease(Data(json.utf8))
+        XCTAssertEqual(metadata.version, "1.0.14")
+        XCTAssertEqual(metadata.url, "https://github.com/example/releases/download/v1.0.14/MyVPN.ipa")
+        XCTAssertEqual(metadata.sha256, "abcdef")
+        XCTAssertEqual(metadata.size, 12345)
+        XCTAssertEqual(metadata.notes, "修复内容")
+        XCTAssertEqual(metadata.kind, "ipa")
+        XCTAssertFalse(metadata.isConfig)
+    }
+
     func testMetadataRejectsMissingFields() {
         XCTAssertThrowsError(try UpdateService.parseMetadata(Data(#"{"version":"1.0.1"}"#.utf8)))
         XCTAssertThrowsError(try UpdateService.parseMetadata(Data(#"{"url":"/x"}"#.utf8)))

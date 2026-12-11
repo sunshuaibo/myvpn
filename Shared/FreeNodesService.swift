@@ -4,7 +4,7 @@ import Foundation
 public enum FreeNodesService {
 
     public static var endpoint: String {
-        ServiceEndpoint.defaultUpdateServer.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        ServiceEndpoint.backendBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             + "/api/free-nodes"
     }
 

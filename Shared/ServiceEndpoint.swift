@@ -6,8 +6,14 @@ import Foundation
 /// App 内预置开发者更新地址，普通用户只需要填写自己的订阅链接。
 public enum ServiceEndpoint {
 
-    /// 本软件默认的更新通道。用户仍可在设置中改到其它自建更新服务。
-    public static let defaultUpdateServer = "https://vpn.sunshuaibo.online/vpn"
+    /// 自有后台，仅用于平台免费节点等客户端服务。
+    public static let backendBase = "https://vpn.sunshuaibo.online/vpn"
+
+    /// 软件更新走 GitHub Releases，避免依赖后台补丁接口。
+    public static let defaultUpdateServer = "https://api.github.com/repos/sunshuaibo/myvpn/releases/latest"
+
+    /// 详情页，设置里作为只读入口展示。
+    public static let releasesPage = "https://github.com/sunshuaibo/myvpn/releases"
 
     /// 规范化更新服务根地址：补 HTTPS、去尾部斜杠、去掉误填的 `/api`。
     public static func normalizedBase(_ raw: String) -> String? {
