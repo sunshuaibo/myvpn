@@ -9,6 +9,9 @@ public enum ServiceEndpoint {
     /// 自有后台，仅用于平台免费节点等客户端服务。
     public static let backendBase = "https://vpn.sunshuaibo.online/vpn"
 
+    /// 平台免费节点接口所用的后台根地址。
+    public static let freeNodesBase = backendBase
+
     /// 软件更新走 GitHub Releases，避免依赖后台补丁接口。
     public static let defaultUpdateServer = "https://api.github.com/repos/sunshuaibo/myvpn/releases/latest"
 

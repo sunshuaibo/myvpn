@@ -8,8 +8,11 @@ final class ServiceEndpointTests: XCTestCase {
         XCTAssertNil(ServiceEndpoint.normalizedBase("ftp://vpn.example.com/vpn"))
     }
 
-    func testDefaultUpdateServerIsDeveloperEndpoint() {
-        XCTAssertEqual(ServiceEndpoint.normalizedBase(ServiceEndpoint.defaultUpdateServer),
+    func testDefaultUpdateServerIsGitHubReleaseAPI() {
+        XCTAssertEqual(ServiceEndpoint.defaultUpdateServer,
+                       "https://api.github.com/repos/sunshuaibo/myvpn/releases/latest")
+        XCTAssertTrue(ServiceEndpoint.defaultUpdateServer.hasPrefix("https://"))
+        XCTAssertEqual(ServiceEndpoint.freeNodesBase,
                        "https://vpn.sunshuaibo.online/vpn")
     }
 }
