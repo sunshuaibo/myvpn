@@ -129,3 +129,13 @@
 "已保存" = "Saved";
 "刷新诊断日志" = "Refresh Diagnostics";
 "导入" = "Import";
+
+"尚未选择节点" = "No node selected";
+"轻点选择或添加节点" = "Tap to select or add a node";
+"待测" = "Untested";
+"从未更新" = "Never updated";
+"局域网与私有网段直连" = "Bypass Local & Private Networks";
+"规则模式" = "Rule Mode";
+"全局模式" = "Global Mode";
+"直连模式" = "Direct Mode";
+"显示 %lld / %lld 个节点" = "Showing %lld / %lld nodes";

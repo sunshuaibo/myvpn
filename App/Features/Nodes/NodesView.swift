@@ -5,6 +5,7 @@ import UIKit
 struct NodesView: View {
     @EnvironmentObject private var store: ConfigStore
     @EnvironmentObject private var tunnel: TunnelManager
+    @Environment(\.locale) private var locale
 
     @State private var editingNode: ProxyNode?
     @State private var showEditor = false
@@ -50,7 +51,7 @@ struct NodesView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
-            .navigationTitle("节点")
+            .navigationTitle(appLocalized("节点", locale: locale))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -254,7 +255,7 @@ struct NodesView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(alignment: .trailing, spacing: Theme.Spacing.xs) {
-                Text(latency.text)
+                Text(LocalizedStringKey(latency.text))
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(latency.color)
                     .frame(minWidth: 58)

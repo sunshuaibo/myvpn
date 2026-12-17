@@ -131,6 +131,7 @@ final class QRScannerController: UIViewController, AVCaptureMetadataOutputObject
 /// 带遮罩、扫描框和关闭按钮的扫码页。
 struct QRScannerSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     let onCode: (String) -> Void
 
     var body: some View {
@@ -169,7 +170,7 @@ struct QRScannerSheet: View {
                 }
                 .allowsHitTesting(false)
             }
-            .navigationTitle("扫描订阅二维码")
+            .navigationTitle(appLocalized("扫描订阅二维码", locale: locale))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

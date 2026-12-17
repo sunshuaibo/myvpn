@@ -5,6 +5,7 @@ import UIKit
 struct SettingsView: View {
     @EnvironmentObject private var store: ConfigStore
     @EnvironmentObject private var tunnel: TunnelManager
+    @Environment(\.locale) private var locale
 
     @State private var showExport = false
     @State private var showImport = false
@@ -32,7 +33,7 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .appScreenBackground()
             .keyboardDismissable()
-            .navigationTitle("设置")
+            .navigationTitle(appLocalized("设置", locale: locale))
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 dohDraft = store.settings.advanced.dohURL
@@ -168,7 +169,7 @@ struct SettingsView: View {
         Section {
             settingToggle(
                 title: "启动时自动连接",
-                detail: "允许系统按按需规则恢复 VPN",
+                detail: "允许系统按需规则恢复 VPN",
                 isOn: Binding(
                     get: { store.settings.autoConnectOnLaunch },
                     set: { value in
@@ -290,7 +291,7 @@ struct SettingsView: View {
         Section {
             KeyValueRow(title: "版本", value: Bundle.main.appVersion)
             KeyValueRow(title: "隧道内核", value: "sing-box Libbox")
-            KeyValueRow(title: "节点数量", value: "\(store.nodes.count) 个")
+            KeyValueRow(title: "节点数量", value: appNodeCount(store.nodes.count, locale: locale))
         } header: {
             sectionHeader("关于", systemImage: "info.circle")
         } footer: {
@@ -369,7 +370,7 @@ struct SettingsView: View {
                     .padding(Theme.Spacing.md)
             }
             .appScreenBackground()
-            .navigationTitle(title)
+            .navigationTitle(appLocalized(title, locale: locale))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -421,7 +422,7 @@ struct SettingsView: View {
                 .padding(Theme.Spacing.md)
             }
             .appScreenBackground()
-            .navigationTitle("导入配置")
+            .navigationTitle(appLocalized("导入配置", locale: locale))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

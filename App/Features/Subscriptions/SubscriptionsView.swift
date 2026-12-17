@@ -5,6 +5,7 @@ import UIKit
 struct SubscriptionsView: View {
     @EnvironmentObject private var store: ConfigStore
     @EnvironmentObject private var tunnel: TunnelManager
+    @Environment(\.locale) private var locale
 
     @State private var urlText = ""
     @State private var showScanner = false
@@ -57,7 +58,7 @@ struct SubscriptionsView: View {
             }
             .appScreenBackground()
             .keyboardDismissable()
-            .navigationTitle("订阅")
+            .navigationTitle(appLocalized("订阅", locale: locale))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -170,7 +171,7 @@ struct SubscriptionsView: View {
                 HStack(spacing: Theme.Spacing.sm) {
                     IconTile(systemName: "arrow.triangle.2.circlepath", size: 42)
                     VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-                        Text(store.subscription.profileTitle ?? "节点订阅")
+                        Text(store.subscription.profileTitle ?? appLocalized("节点订阅", locale: locale))
                             .font(Theme.Typography.headline)
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
@@ -183,10 +184,11 @@ struct SubscriptionsView: View {
 
                 KeyValueRow(
                     title: "上次更新",
-                    value: store.subscription.lastUpdated.map { dateFormatter.string(from: $0) } ?? "从未更新"
+                    value: store.subscription.lastUpdated.map { dateFormatter.string(from: $0) }
+                        ?? appLocalized("从未更新", locale: locale)
                 )
                 Divider().overlay(Theme.divider)
-                KeyValueRow(title: "订阅节点", value: "\(store.subscription.nodeCount) 个")
+                KeyValueRow(title: "订阅节点", value: appNodeCount(store.subscription.nodeCount, locale: locale))
                 Divider().overlay(Theme.divider)
 
                 Toggle(isOn: Binding(

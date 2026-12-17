@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var store: ConfigStore
     @EnvironmentObject private var tunnel: TunnelManager
+    @Environment(\.locale) private var locale
 
     @State private var showNodePicker = false
     @State private var isTraceExpanded = false
@@ -156,15 +157,26 @@ struct HomeView: View {
                     )
 
                     VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-                        Text(store.selectedNode?.displayName ?? "尚未选择节点")
-                            .font(Theme.Typography.bodyStrong)
-                            .foregroundStyle(Theme.textPrimary)
-                            .lineLimit(1)
-                        Text(store.selectedNode.map { "\($0.proto.displayName) · \($0.endpoint)" } ?? "轻点选择或添加节点")
-                            .font(Theme.Typography.footnote)
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        if let selected = store.selectedNode {
+                            Text(selected.displayName)
+                                .font(Theme.Typography.bodyStrong)
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+                            Text("\(selected.proto.displayName) · \(selected.endpoint)")
+                                .font(Theme.Typography.footnote)
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        } else {
+                            Text("尚未选择节点")
+                                .font(Theme.Typography.bodyStrong)
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+                            Text("轻点选择或添加节点")
+                                .font(Theme.Typography.footnote)
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                        }
                     }
 
                     Spacer(minLength: Theme.Spacing.xs)
@@ -376,7 +388,7 @@ private struct NodePickerSheet: View {
                 }
             }
             .appScreenBackground()
-            .navigationTitle("选择节点")
+            .navigationTitle(appLocalized("选择节点", locale: locale))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

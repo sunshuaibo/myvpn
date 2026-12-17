@@ -5,6 +5,7 @@ import SwiftUI
 struct NodeEditorView: View {
     @EnvironmentObject private var store: ConfigStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
 
     @State private var draft: ProxyNode
     @State private var pasteLink = ""
@@ -150,7 +151,7 @@ struct NodeEditorView: View {
             .listRowBackground(Theme.surface)
             .listRowSeparatorTint(Theme.divider)
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(isNew ? "添加节点" : "编辑节点")
+            .navigationTitle(appLocalized(isNew ? "添加节点" : "编辑节点", locale: locale))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
