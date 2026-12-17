@@ -332,6 +332,7 @@ private struct NodePickerSheet: View {
     @EnvironmentObject private var store: ConfigStore
     @EnvironmentObject private var tunnel: TunnelManager
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
 
     var body: some View {
         NavigationStack {
