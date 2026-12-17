@@ -95,34 +95,3 @@ xcodebuild test -scheme MyVPUITests
 ```
 
 CI 会跑类型检查、单元测试、UI 测试、Release 构建和未签名 IPA 打包。相关说明在 [docs/TESTING.md](docs/TESTING.md)。
-
-## 代码结构
-
-```text
-App/                 主 App（SwiftUI）
-  DesignSystem/      主题、玻璃组件、按钮
-  Features/          首页、节点、订阅、设置
-  Root/              四栏 Tab
-  TunnelManager.swift
-Tunnel/              NEPacketTunnelProvider + Libbox 桥接
-Shared/              App 与扩展共享的模型、配置生成、更新服务
-Tests/               单元测试
-UITests/             XCUITest 冒烟测试
-Config/              entitlements
-scripts/             Libbox 构建、证书配置
-docs/                架构、测试、签名说明
-project.yml          XcodeGen 工程定义
-```
-
-App 负责界面、节点和订阅存储，通过 `NETunnelProviderProtocol` 把配置交给扩展。扩展启动 Libbox CommandServer，由 sing-box 建 TUN、DNS 和分流规则。细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
-
-## 其他说明
-
-- 节点、订阅和设置只保存在本机 App Group。
-- 订阅地址属于机场，更新检查属于开发者，两者互不影响。
-- 客户端更新走 GitHub Releases；后台服务端源码不在本仓库。
-- 延迟测试会绑定物理网卡直连目标节点，连接 VPN 时也不会走当前隧道。
-
-## License
-
-只用于个人学习和自有网络环境。使用前请遵守所在地法律法规及服务提供商条款。
