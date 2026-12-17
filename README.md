@@ -1,8 +1,32 @@
-# MyVPN for iOS
+# MyVPN
 
-SwiftUI 原生 iOS VPN 客户端，基于 sing-box 官方 **Libbox.xcframework**，主 App + NetworkExtension Packet Tunnel 双进程架构。
+[![Latest Release](https://img.shields.io/github/v/release/sunshuaibo/myvpn?style=for-the-badge&label=Latest)](https://github.com/sunshuaibo/myvpn/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/sunshuaibo/myvpn/total?style=for-the-badge&label=Downloads)](https://github.com/sunshuaibo/myvpn/releases)
+[![Stars](https://img.shields.io/github/stars/sunshuaibo/myvpn?style=for-the-badge&label=Stars)](https://github.com/sunshuaibo/myvpn/stargazers)
+
+SwiftUI 原生 iOS VPN 客户端，基于 sing-box 官方 **Libbox.xcframework**，主 App + NetworkExtension Packet Tunnel 双进程架构。Android arm64 APK 同步发布。
 
 最低系统：**iOS 16**。当前版本：**1.0.15**。
+
+> A native iOS VPN client built with SwiftUI and sing-box, supporting VLESS Reality, Hysteria2, Trojan, Shadowsocks and Clash subscriptions. Android APK is published alongside iOS releases.
+
+## 下载
+
+- [iOS 最新安装包](https://github.com/sunshuaibo/myvpn/releases/latest) — 未签名 IPA，需使用带 NetworkExtension / App Group 的证书重签
+- [Android 最新安装包](https://github.com/sunshuaibo/myvpn/releases/latest) — arm64 APK，直接安装
+- 只保留最新版本的安装包，旧版本会从 Release 中移除
+
+## 下载量
+
+<!-- DOWNLOAD_STATS_START -->
+| 平台 | 最新安装包 | 下载量 |
+|---|---|---:|
+| iOS | [MyVPN-1.0.15-unsigned.ipa](https://github.com/sunshuaibo/myvpn/releases/download/v1.0.15/MyVPN-1.0.15-unsigned.ipa) | 2 |
+| Android | [MyVPN-1.0.20-android-arm64.apk](https://github.com/sunshuaibo/myvpn/releases/download/v1.0.15/MyVPN-1.0.20-android-arm64.apk) | 0 |
+| 当前版本合计 | — | 2 |
+<!-- DOWNLOAD_STATS_END -->
+
+> 下载量由 GitHub Actions 每 6 小时自动从 Releases 读取并更新。
 
 ## 界面预览
 
