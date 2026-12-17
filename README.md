@@ -1,5 +1,9 @@
 # MyVPN
 
+[![Latest Release](https://img.shields.io/github/v/release/sunshuaibo/myvpn?style=for-the-badge&label=Latest)](https://github.com/sunshuaibo/myvpn/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/sunshuaibo/myvpn/total?style=for-the-badge&label=Downloads)](https://github.com/sunshuaibo/myvpn/releases)
+[![Stars](https://img.shields.io/github/stars/sunshuaibo/myvpn?style=for-the-badge&label=Stars)](https://github.com/sunshuaibo/myvpn/stargazers)
+
 一个用 SwiftUI 写的 iOS VPN 客户端，内核用 sing-box 的 Libbox。iOS 端走 NetworkExtension，Android 端是独立的 Kotlin/Compose 实现，Arm64 APK 会一起放在 Release。
 
 最低 iOS 16，当前 iOS 版本 1.0.15。
@@ -27,11 +31,11 @@
 下载量（GitHub Actions 每 6 小时更新）：
 
 <!-- DOWNLOAD_STATS_START -->
-| 平台 | 最新安装包 | 下载量 |
+| 平台 | 当前版本 | 下载量 |
 |---|---|---:|
-| iOS | [MyVPN-1.0.15-unsigned.ipa](https://github.com/sunshuaibo/myvpn/releases/download/v1.0.15/MyVPN-1.0.15-unsigned.ipa) | 5 |
-| Android | [MyVPN-1.0.20-android-arm64.apk](https://github.com/sunshuaibo/myvpn/releases/download/v1.0.15/MyVPN-1.0.20-android-arm64.apk) | 1 |
-| 当前版本合计 | — | 6 |
+| iOS | 1.0.15 | 2 |
+| Android | 1.0.20 | 0 |
+| 合计 | — | 2 |
 <!-- DOWNLOAD_STATS_END -->
 
 ## 功能
