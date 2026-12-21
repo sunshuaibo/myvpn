@@ -33,9 +33,9 @@
 <!-- DOWNLOAD_STATS_START -->
 | 平台 | 最新安装包 | 下载量 |
 |---|---|---:|
-| iOS | [MyVPN-1.0.15-unsigned.ipa](https://github.com/sunshuaibo/myvpn/releases/download/v1.0.15/MyVPN-1.0.15-unsigned.ipa) | 19 |
+| iOS | [MyVPN-1.0.15-unsigned.ipa](https://github.com/sunshuaibo/myvpn/releases/download/v1.0.15/MyVPN-1.0.15-unsigned.ipa) | 20 |
 | Android | [MyVPN-1.0.20-android-arm64.apk](https://github.com/sunshuaibo/myvpn/releases/download/v1.0.15/MyVPN-1.0.20-android-arm64.apk) | 3 |
-| 当前版本合计 | — | 22 |
+| 当前版本合计 | — | 23 |
 <!-- DOWNLOAD_STATS_END -->
 
 ## 功能
