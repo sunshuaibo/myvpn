@@ -44,7 +44,17 @@ struct RootView: View {
         .tint(Theme.accent)
         .background(Theme.background.ignoresSafeArea())
         .environment(\.locale, selectedLocale)
-        .onAppear(perform: configureAppearance)
+        .onAppear {
+            configureAppearance()
+            if tunnel.phase.isConnected { DomainStatsService.shared.start() }
+        }
+        .onReceive(tunnel.$phase) { phase in
+            if phase.isConnected {
+                DomainStatsService.shared.start()
+            } else {
+                DomainStatsService.shared.stop()
+            }
+        }
         .task {
             await refreshSubscriptionIfNeeded()
             await tunnel.bootstrap()

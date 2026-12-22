@@ -94,6 +94,10 @@ public enum SingBoxConfigBuilder {
 
         root["experimental"] = [
             "cache_file": ["enabled": true],
+            "clash_api": [
+                "external_controller": "127.0.0.1:19090",
+                "secret": "myvpn-local",
+            ],
         ]
 
         let data = try JSONSerialization.data(
