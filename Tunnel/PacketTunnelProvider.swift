@@ -15,6 +15,8 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var trafficTimer: DispatchSourceTimer?
     private var nodeGateTimer: DispatchSourceTimer?
     private var nodeGateInterval: TimeInterval = 5
+    private var vpnHeartbeatTimer: DispatchSourceTimer?
+    private var lastVpnHeartbeatAt: TimeInterval = 0
     private let stateQueue = DispatchQueue(label: "com.myvpn.client.tunnel.state")
     private var lastCounters: TrafficCounters?
     private var isStopping = false
@@ -105,7 +107,9 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         startTrafficSampling()
         startNodeGate()
+        startVpnHeartbeat()
         DomainStatsService.shared.start()
+        DeviceHeartbeat.send(vpnConnected: true)
         trace("6/6 流量采样已启动")
 
         AppGroup.defaults.set("", forKey: AppGroup.Key.lastStopReason)
@@ -116,6 +120,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         isStopping = true
         stopTrafficSampling()
         stopNodeGate()
+        stopVpnHeartbeat()
         DomainStatsService.shared.stop()
 
         try? commandServer?.closeService()
@@ -134,6 +139,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         commandServer?.pause()
         stopTrafficSampling()
         stopNodeGate()
+        stopVpnHeartbeat()
         DomainStatsService.shared.stop()
     }
 
@@ -141,7 +147,9 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         commandServer?.wake()
         startTrafficSampling()
         startNodeGate()
+        startVpnHeartbeat()
         DomainStatsService.shared.start()
+        DeviceHeartbeat.send(vpnConnected: true)
     }
 
     // MARK: - App 通信
@@ -234,6 +242,21 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
             guard let self, let data,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            DeviceHeartbeat.configure(from: root)
+            if ForceUpdatePolicy.isRequired() {
+                self.stateQueue.async {
+                    guard !self.isStopping else { return }
+                    self.isStopping = true
+                    let minimum = ForceUpdatePolicy.minimumVersion
+                    let content = UNMutableNotificationContent()
+                    content.title = "MyVPN 需要更新"
+                    content.body = minimum.isEmpty ? "当前版本已停止支持，请更新后连接" : "当前版本低于最低支持版本 \(minimum)"
+                    content.sound = .default
+                    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "force.update", content: content, trigger: nil))
+                    self.cancelTunnelWithError(NSError(domain: "com.myvpn.client", code: 1002, userInfo: [NSLocalizedDescriptionKey: "需要更新到 \(minimum)"]))
+                }
+                return
+            }
             if let seconds = root["nodeCheckIntervalSeconds"] as? NSNumber {
                 let value = min(max(seconds.doubleValue, 3), 3600)
                 if value != self.nodeGateInterval {
@@ -246,6 +269,9 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
                 ($0["kind"] as? String) == "node_disabled" && ($0["nodeKey"] as? String) == key
             }) else { return }
             let reason = item["body"] as? String ?? "节点已停用，请切换其他节点"
+            if let announcementId = (item["id"] as? NSNumber)?.intValue {
+                DeviceHeartbeat.ack(announcementId: announcementId)
+            }
             self.stateQueue.async {
                 guard !self.isStopping else { return }
                 self.isStopping = true
@@ -263,6 +289,34 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
                 ))
             }
         }.resume()
+    }
+
+    private func startVpnHeartbeat() {
+        stateQueue.async { [weak self] in
+            guard let self else { return }
+            self.vpnHeartbeatTimer?.cancel()
+            let timer = DispatchSource.makeTimerSource(queue: self.stateQueue)
+            timer.schedule(deadline: .now() + 1, repeating: 5)
+            timer.setEventHandler { [weak self] in
+                guard let self, !self.isStopping else { return }
+                let now = Date().timeIntervalSince1970
+                let interval = max(5, AppGroup.defaults.integer(forKey: "vpn.vpnHeartbeatIntervalSeconds") == 0
+                    ? 15 : AppGroup.defaults.integer(forKey: "vpn.vpnHeartbeatIntervalSeconds"))
+                if now - self.lastVpnHeartbeatAt >= Double(interval) {
+                    self.lastVpnHeartbeatAt = now
+                    DeviceHeartbeat.send(vpnConnected: true)
+                }
+            }
+            self.vpnHeartbeatTimer = timer
+            timer.resume()
+        }
+    }
+
+    private func stopVpnHeartbeat() {
+        stateQueue.async { [weak self] in
+            self?.vpnHeartbeatTimer?.cancel()
+            self?.vpnHeartbeatTimer = nil
+        }
     }
 
     // MARK: - 流量采样

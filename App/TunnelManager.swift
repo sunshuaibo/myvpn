@@ -143,6 +143,11 @@ final class TunnelManager: ObservableObject {
     // MARK: - 连接
 
     func connect() async {
+        if ForceUpdatePolicy.isRequired() {
+            lastError = "当前版本已停止支持，请先更新"
+            SystemNotificationManager.shared.notifyUpdate(version: ForceUpdatePolicy.minimumVersion)
+            return
+        }
         guard let node = store.selectedNode else {
             lastError = "请先在「节点」页添加并选择一个节点"
             return
@@ -155,6 +160,7 @@ final class TunnelManager: ObservableObject {
         let settings = store.settings
         do {
             AppGroup.defaults.set("\(node.server):\(node.port)", forKey: AppGroup.Key.activeNodeKey)
+            AppGroup.defaults.set(node.name, forKey: AppGroup.Key.activeNodeName)
             let json = try SingBoxConfigBuilder.build(
                 node: node,
                 mode: settings.routingMode,
@@ -178,6 +184,7 @@ final class TunnelManager: ObservableObject {
 
     func disconnect() {
         AppGroup.defaults.removeObject(forKey: AppGroup.Key.activeNodeKey)
+        AppGroup.defaults.removeObject(forKey: AppGroup.Key.activeNodeName)
         userInitiatedDisconnect = true
         manager?.connection.stopVPNTunnel()
     }
@@ -275,6 +282,7 @@ final class TunnelManager: ObservableObject {
         let settings = store.settings
         do {
             AppGroup.defaults.set("\(node.server):\(node.port)", forKey: AppGroup.Key.activeNodeKey)
+            AppGroup.defaults.set(node.name, forKey: AppGroup.Key.activeNodeName)
             let json = try SingBoxConfigBuilder.build(
                 node: node,
                 mode: settings.routingMode,

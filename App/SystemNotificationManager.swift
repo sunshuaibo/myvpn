@@ -68,12 +68,15 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
         }
     }
 
+    func refreshConfig() { pollAnnouncements() }
+
     func pollAnnouncements(completion: (() -> Void)? = nil) {
         guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/active") else { completion?(); return }
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
             guard let self, let data,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let items = root["items"] as? [[String: Any]] else { completion?(); return }
+            DeviceHeartbeat.configure(from: root)
             let last = AppGroup.defaults.integer(forKey: self.lastAnnouncementKey)
             var newest = last
             var fresh: [[String: Any]] = []
@@ -89,6 +92,7 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
                 let title = item["title"] as? String ?? "MyVPN 公告"
                 let body = item["body"] as? String ?? ""
                 self.post(id: "announcement.\(id)", title: title, body: body)
+                DeviceHeartbeat.ack(announcementId: id)
             }
             if newest > last { AppGroup.defaults.set(newest, forKey: self.lastAnnouncementKey) }
             completion?()

@@ -1,0 +1,117 @@
+import Foundation
+
+/// 匿名设备心跳：区分 App 软件在线和 VPN 连接在线，配置由后台下发。
+enum DeviceHeartbeat {
+    private static let deviceKey = "vpn.deviceID"
+    private static let lastVpnKey = "vpn.lastVpnHeartbeatAt"
+    private static var appTimerRunning = false
+
+    static func deviceID() -> String {
+        if let existing = AppGroup.defaults.string(forKey: deviceKey), !existing.isEmpty { return existing }
+        let id = UUID().uuidString
+        AppGroup.defaults.set(id, forKey: deviceKey)
+        return id
+    }
+
+    static func configure(from root: [String: Any]) {
+        func value(_ key: String, _ fallback: Int) -> Int {
+            let number = (root[key] as? NSNumber)?.intValue ?? fallback
+            return number
+        }
+        AppGroup.defaults.set(value("appHeartbeatIntervalSeconds", 30), forKey: "vpn.appHeartbeatIntervalSeconds")
+        AppGroup.defaults.set(value("vpnHeartbeatIntervalSeconds", 15), forKey: "vpn.vpnHeartbeatIntervalSeconds")
+        if let force = root["forceUpdate"] as? [String: Any],
+           let ios = force["ios"] as? [String: Any] {
+            AppGroup.defaults.set((ios["enabled"] as? Bool) ?? false, forKey: "vpn.forceIosUpdateEnabled")
+            AppGroup.defaults.set((ios["minimumVersion"] as? String) ?? "", forKey: "vpn.forceIosMinVersion")
+        }
+    }
+
+    static func startAppHeartbeat() {
+        guard !appTimerRunning else { return }
+        appTimerRunning = true
+        send(appForeground: true, vpnConnected: false)
+        scheduleAppTick()
+    }
+
+    static func stopAppHeartbeat() {
+        appTimerRunning = false
+    }
+
+    private static func scheduleAppTick() {
+        guard appTimerRunning else { return }
+        let seconds = max(15, AppGroup.defaults.integer(forKey: "vpn.appHeartbeatIntervalSeconds"))
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(seconds)) {
+            guard appTimerRunning else { return }
+            send(appForeground: true, vpnConnected: false)
+            scheduleAppTick()
+        }
+    }
+
+    static func send(appForeground: Bool = false, vpnConnected: Bool = false) {
+        guard let url = URL(string: ServiceEndpoint.backendBase + "/api/telemetry/device") else { return }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        var payload: [String: Any] = [
+            "deviceId": deviceID(),
+            "platform": "ios",
+            "appVersion": version,
+            "appForeground": appForeground,
+            "vpnConnected": vpnConnected,
+        ]
+        if vpnConnected {
+            if let key = AppGroup.defaults.string(forKey: AppGroup.Key.activeNodeKey) {
+                payload["nodeKey"] = key
+            }
+            if let name = AppGroup.defaults.string(forKey: AppGroup.Key.activeNodeName) {
+                payload["nodeName"] = name
+            }
+            let now = Date().timeIntervalSince1970
+            let previous = AppGroup.defaults.double(forKey: lastVpnKey)
+            if previous > 0 { payload["sessionSeconds"] = max(0, Int(now - previous)) }
+            AppGroup.defaults.set(now, forKey: lastVpnKey)
+        }
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        URLSession.shared.dataTask(with: request).resume()
+    }
+
+    static func ack(announcementId: Int) {
+        guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/\(announcementId)/receipt") else { return }
+        let payload = ["deviceId": deviceID()]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var request = URLRequest(url: url, timeoutInterval: 6)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        URLSession.shared.dataTask(with: request).resume()
+    }
+}
+
+
+enum ForceUpdatePolicy {
+    static var minimumVersion: String {
+        AppGroup.defaults.string(forKey: "vpn.forceIosMinVersion") ?? ""
+    }
+
+    static func isRequired() -> Bool {
+        guard AppGroup.defaults.bool(forKey: "vpn.forceIosUpdateEnabled") else { return false }
+        let minimum = minimumVersion
+        if minimum.isEmpty { return true }
+        let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        return compare(current, minimum) < 0
+    }
+
+    private static func compare(_ left: String, _ right: String) -> Int {
+        let a = left.split(separator: ".").map { Int($0) ?? 0 }
+        let b = right.split(separator: ".").map { Int($0) ?? 0 }
+        for index in 0..<max(a.count, b.count) {
+            let x = index < a.count ? a[index] : 0
+            let y = index < b.count ? b[index] : 0
+            if x != y { return x < y ? -1 : 1 }
+        }
+        return 0
+    }
+}

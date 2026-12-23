@@ -32,6 +32,7 @@ public enum AppGroup {
         public static let updateServer = "vpn.updateServer"
         public static let updateChannel = "vpn.updateChannel"
         public static let activeNodeKey = "vpn.activeNodeKey"
+        public static let activeNodeName = "vpn.activeNodeName"
     }
 }
 

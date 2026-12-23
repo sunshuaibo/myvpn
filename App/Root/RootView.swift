@@ -15,6 +15,7 @@ struct RootView: View {
     @AppStorage("app.language") private var appLanguage = "system"
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection: RootTab = .home
+    @State private var forceUpdateRequired = false
 
     private var selectedLocale: Locale {
         switch appLanguage {
@@ -51,9 +52,36 @@ struct RootView: View {
             await tunnel.bootstrap()
             SystemNotificationManager.shared.start()
             BackgroundRefreshManager.shared.schedule()
+            DeviceHeartbeat.send()
+        }
+        .task {
+            while !Task.isCancelled {
+                SystemNotificationManager.shared.refreshConfig()
+                let required = ForceUpdatePolicy.isRequired()
+                if required {
+                    if tunnel.phase.isConnected { tunnel.disconnect() }
+                    if !forceUpdateRequired {
+                        let minimum = ForceUpdatePolicy.minimumVersion
+                        SystemNotificationManager.shared.notifyUpdate(version: minimum.isEmpty ? "最新" : minimum)
+                    }
+                    forceUpdateRequired = true
+                } else {
+                    forceUpdateRequired = false
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
+        .fullScreenCover(isPresented: $forceUpdateRequired) {
+            ForceUpdateView(minimumVersion: ForceUpdatePolicy.minimumVersion)
+                .interactiveDismissDisabled()
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .background { BackgroundRefreshManager.shared.schedule() }
+            if phase == .active {
+                DeviceHeartbeat.startAppHeartbeat()
+            } else {
+                DeviceHeartbeat.stopAppHeartbeat()
+                if phase == .background { BackgroundRefreshManager.shared.schedule() }
+            }
         }
     }
 
