@@ -186,12 +186,23 @@ final class TunnelManager: ObservableObject {
         AppGroup.defaults.removeObject(forKey: AppGroup.Key.activeNodeKey)
         AppGroup.defaults.removeObject(forKey: AppGroup.Key.activeNodeName)
         userInitiatedDisconnect = true
-        manager?.connection.stopVPNTunnel()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.disableOnDemandIfNeeded()
+            self.manager?.connection.stopVPNTunnel()
+        }
+    }
+
+    private func disableOnDemandIfNeeded() async {
+        guard let manager, manager.isOnDemandEnabled else { return }
+        manager.isOnDemandEnabled = false
+        try? await manager.saveToPreferences()
     }
 
     /// 删除系统 VPN 配置，并清空 TunnelManager 的内存状态。
     func removeVPNConfiguration() async {
         userInitiatedDisconnect = true
+        await disableOnDemandIfNeeded()
         manager?.connection.stopVPNTunnel()
 
         if let managers = try? await NETunnelProviderManager.loadAllFromPreferences() {
@@ -332,6 +343,10 @@ final class TunnelManager: ObservableObject {
         case .disconnected:
             phase = .disconnected
             stopStatsPolling()
+            if AppGroup.defaults.bool(forKey: AppGroup.Key.suppressOnDemand) {
+                AppGroup.defaults.set(false, forKey: AppGroup.Key.suppressOnDemand)
+                Task { [weak self] in await self?.disableOnDemandIfNeeded() }
+            }
             if previous.wasActive {
                 SystemNotificationManager.shared.notifyVPNDisconnected()
                 if !userInitiatedDisconnect {

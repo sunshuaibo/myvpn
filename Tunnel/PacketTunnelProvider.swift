@@ -253,7 +253,8 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
                     content.body = minimum.isEmpty ? "当前版本已停止支持，请更新后连接" : "当前版本低于最低支持版本 \(minimum)"
                     content.sound = .default
                     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "force.update", content: content, trigger: nil))
-                    self.cancelTunnelWithError(NSError(domain: "com.myvpn.client", code: 1002, userInfo: [NSLocalizedDescriptionKey: "需要更新到 \(minimum)"]))
+                    AppGroup.defaults.set(true, forKey: AppGroup.Key.suppressOnDemand)
+                self.cancelTunnelWithError(NSError(domain: "com.myvpn.client", code: 1002, userInfo: [NSLocalizedDescriptionKey: "需要更新到 \(minimum)"]))
                 }
                 return
             }
@@ -283,6 +284,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
                 UNUserNotificationCenter.current().add(UNNotificationRequest(
                     identifier: "node.disabled", content: content, trigger: nil
                 ))
+                AppGroup.defaults.set(true, forKey: AppGroup.Key.suppressOnDemand)
                 self.cancelTunnelWithError(NSError(
                     domain: "com.myvpn.client", code: 1001,
                     userInfo: [NSLocalizedDescriptionKey: reason]
