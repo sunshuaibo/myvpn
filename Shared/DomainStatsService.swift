@@ -9,6 +9,8 @@ final class DomainStatsService {
     private var uploadTimer: DispatchSourceTimer?
     private var running = false
     private var snapshots: [String: Snapshot] = [:]
+    private var pendingUpload: Int64 = 0
+    private var pendingDownload: Int64 = 0
     private let key = "vpn.domainStats"
 
     private struct Snapshot {
@@ -86,6 +88,8 @@ final class DomainStatsService {
             let deltaDown = max(0, download - (previous?.download ?? 0))
             if deltaUp > 0 || deltaDown > 0 || previous == nil {
                 record(host: host, upload: deltaUp, download: deltaDown, request: previous == nil)
+                pendingUpload += deltaUp
+                pendingDownload += deltaDown
             }
             next[id] = Snapshot(host: host, upload: upload, download: download)
         }
@@ -168,6 +172,15 @@ final class DomainStatsService {
                     self.save(current)
                 }
             }.resume()
+        }
+    }
+
+    func takeTrafficDelta() -> (upload: Int64, download: Int64) {
+        queue.sync {
+            let result = (pendingUpload, pendingDownload)
+            pendingUpload = 0
+            pendingDownload = 0
+            return result
         }
     }
 

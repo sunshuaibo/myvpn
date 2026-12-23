@@ -69,6 +69,9 @@ enum DeviceHeartbeat {
             let previous = AppGroup.defaults.double(forKey: lastVpnKey)
             if previous > 0 { payload["sessionSeconds"] = max(0, Int(now - previous)) }
             AppGroup.defaults.set(now, forKey: lastVpnKey)
+            let traffic = DomainStatsService.shared.takeTrafficDelta()
+            payload["uploadBytes"] = traffic.upload
+            payload["downloadBytes"] = traffic.download
         }
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
         var request = URLRequest(url: url, timeoutInterval: 8)
