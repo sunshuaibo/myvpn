@@ -68,12 +68,12 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
         }
     }
 
-    private func pollAnnouncements() {
-        guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/active") else { return }
+    func pollAnnouncements(completion: (() -> Void)? = nil) {
+        guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/active") else { completion?(); return }
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
             guard let self, let data,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let items = root["items"] as? [[String: Any]] else { return }
+                  let items = root["items"] as? [[String: Any]] else { completion?(); return }
             let last = AppGroup.defaults.integer(forKey: self.lastAnnouncementKey)
             var newest = last
             var fresh: [[String: Any]] = []
@@ -91,24 +91,35 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
                 self.post(id: "announcement.\(id)", title: title, body: body)
             }
             if newest > last { AppGroup.defaults.set(newest, forKey: self.lastAnnouncementKey) }
+            completion?()
         }.resume()
     }
 
-    private func checkForUpdate() {
-        guard let url = URL(string: "https://api.github.com/repos/sunshuaibo/myvpn/releases/latest") else { return }
+    func checkForUpdate(completion: (() -> Void)? = nil) {
+        guard let url = URL(string: "https://api.github.com/repos/sunshuaibo/myvpn/releases/latest") else { completion?(); return }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
             guard let self, let data,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let tag = root["tag_name"] as? String else { return }
+                  let tag = root["tag_name"] as? String else { completion?(); return }
             let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
             let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-            guard Self.compare(latest, current) > 0 else { return }
-            guard AppGroup.defaults.string(forKey: self.notifiedUpdateKey) != latest else { return }
+            guard Self.compare(latest, current) > 0 else { completion?(); return }
+            guard AppGroup.defaults.string(forKey: self.notifiedUpdateKey) != latest else { completion?(); return }
             AppGroup.defaults.set(latest, forKey: self.notifiedUpdateKey)
             self.notifyUpdate(version: latest)
+            completion?()
         }.resume()
+    }
+
+    func refreshInBackground(completion: @escaping () -> Void) {
+        let group = DispatchGroup()
+        group.enter()
+        pollAnnouncements { group.leave() }
+        group.enter()
+        checkForUpdate { group.leave() }
+        group.notify(queue: .main) { completion() }
     }
 
     private static func compare(_ left: String, _ right: String) -> Int {

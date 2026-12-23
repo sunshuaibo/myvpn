@@ -8,6 +8,7 @@ struct MyVPNApp: App {
 
     init() {
         let store = ConfigStore.shared
+        BackgroundRefreshManager.shared.register()
         RuleSetInstaller.installIfNeeded()
         Self.prepareUITestDataIfNeeded(store: store)
         _store = StateObject(wrappedValue: store)

@@ -13,6 +13,7 @@ struct RootView: View {
     @EnvironmentObject private var store: ConfigStore
     @EnvironmentObject private var tunnel: TunnelManager
     @AppStorage("app.language") private var appLanguage = "system"
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selection: RootTab = .home
 
     private var selectedLocale: Locale {
@@ -49,6 +50,10 @@ struct RootView: View {
             await refreshSubscriptionIfNeeded()
             await tunnel.bootstrap()
             SystemNotificationManager.shared.start()
+            BackgroundRefreshManager.shared.schedule()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { BackgroundRefreshManager.shared.schedule() }
         }
     }
 
