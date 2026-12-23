@@ -6,7 +6,7 @@
 
 一个用 SwiftUI 写的 iOS VPN 客户端，内核用 sing-box 的 Libbox。iOS 端走 NetworkExtension，Android 端是独立的 Kotlin/Compose 实现，Arm64 APK 会一起放在 Release。
 
-最低 iOS 16，当前 iOS 版本 1.0.20。
+最低 iOS 16，当前 iOS 版本 1.0.21。
 
 ## 截图
 
