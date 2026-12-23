@@ -2,6 +2,7 @@ import Foundation
 import Libbox
 import NetworkExtension
 import os
+import UserNotifications
 
 /// 隧道主进程。负责初始化 Libbox、启动 sing-box 服务、向 App 汇报流量与状态。
 /// 必须为 public：Info.plist 的 NSExtensionPrincipalClass 通过模块名实例化它。
@@ -12,6 +13,8 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private var commandServer: LibboxCommandServer?
     private var trafficTimer: DispatchSourceTimer?
+    private var nodeGateTimer: DispatchSourceTimer?
+    private var nodeGateInterval: TimeInterval = 5
     private let stateQueue = DispatchQueue(label: "com.myvpn.client.tunnel.state")
     private var lastCounters: TrafficCounters?
     private var isStopping = false
@@ -101,6 +104,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         trace("5/6 sing-box 服务已启动")
 
         startTrafficSampling()
+        startNodeGate()
         DomainStatsService.shared.start()
         trace("6/6 流量采样已启动")
 
@@ -111,6 +115,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         trace("=== stopTunnel 原因 \(reason.rawValue) ===")
         isStopping = true
         stopTrafficSampling()
+        stopNodeGate()
         DomainStatsService.shared.stop()
 
         try? commandServer?.closeService()
@@ -128,12 +133,14 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
     public override func sleep() async {
         commandServer?.pause()
         stopTrafficSampling()
+        stopNodeGate()
         DomainStatsService.shared.stop()
     }
 
     public override func wake() {
         commandServer?.wake()
         startTrafficSampling()
+        startNodeGate()
         DomainStatsService.shared.start()
     }
 
@@ -196,6 +203,66 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         trace("    !! 两处都没有配置")
         throw TunnelError.config("没有可用的节点配置")
+    }
+
+    // MARK: - 节点停用检查
+
+    private func startNodeGate() {
+        stateQueue.async { [weak self] in
+            guard let self else { return }
+            self.nodeGateTimer?.cancel()
+            let timer = DispatchSource.makeTimerSource(queue: self.stateQueue)
+            timer.schedule(deadline: .now() + 3, repeating: self.nodeGateInterval)
+            timer.setEventHandler { [weak self] in self?.checkNodeGate() }
+            self.nodeGateTimer = timer
+            timer.resume()
+        }
+    }
+
+    private func stopNodeGate() {
+        stateQueue.async { [weak self] in
+            self?.nodeGateTimer?.cancel()
+            self?.nodeGateTimer = nil
+        }
+    }
+
+    private func checkNodeGate() {
+        guard !isStopping,
+              let key = AppGroup.defaults.string(forKey: AppGroup.Key.activeNodeKey),
+              !key.isEmpty,
+              let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/active") else { return }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let self, let data,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            if let seconds = root["nodeCheckIntervalSeconds"] as? NSNumber {
+                let value = min(max(seconds.doubleValue, 3), 3600)
+                if value != self.nodeGateInterval {
+                    self.nodeGateInterval = value
+                    self.startNodeGate()
+                }
+            }
+            guard let items = root["items"] as? [[String: Any]] else { return }
+            guard let item = items.first(where: {
+                ($0["kind"] as? String) == "node_disabled" && ($0["nodeKey"] as? String) == key
+            }) else { return }
+            let reason = item["body"] as? String ?? "节点已停用，请切换其他节点"
+            self.stateQueue.async {
+                guard !self.isStopping else { return }
+                self.isStopping = true
+                self.trace("当前节点已被后台停用：\(reason)")
+                let content = UNMutableNotificationContent()
+                content.title = "节点已停用"
+                content.body = reason
+                content.sound = .default
+                UNUserNotificationCenter.current().add(UNNotificationRequest(
+                    identifier: "node.disabled", content: content, trigger: nil
+                ))
+                self.cancelTunnelWithError(NSError(
+                    domain: "com.myvpn.client", code: 1001,
+                    userInfo: [NSLocalizedDescriptionKey: reason]
+                ))
+            }
+        }.resume()
     }
 
     // MARK: - 流量采样

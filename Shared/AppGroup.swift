@@ -31,6 +31,7 @@ public enum AppGroup {
         /// 更新服务根地址（由订阅链接自动同步）
         public static let updateServer = "vpn.updateServer"
         public static let updateChannel = "vpn.updateChannel"
+        public static let activeNodeKey = "vpn.activeNodeKey"
     }
 }
 

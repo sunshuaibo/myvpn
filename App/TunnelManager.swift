@@ -154,6 +154,7 @@ final class TunnelManager: ObservableObject {
 
         let settings = store.settings
         do {
+            AppGroup.defaults.set("\(node.server):\(node.port)", forKey: AppGroup.Key.activeNodeKey)
             let json = try SingBoxConfigBuilder.build(
                 node: node,
                 mode: settings.routingMode,
@@ -176,6 +177,7 @@ final class TunnelManager: ObservableObject {
     }
 
     func disconnect() {
+        AppGroup.defaults.removeObject(forKey: AppGroup.Key.activeNodeKey)
         userInitiatedDisconnect = true
         manager?.connection.stopVPNTunnel()
     }
@@ -272,6 +274,7 @@ final class TunnelManager: ObservableObject {
         guard let node = store.selectedNode else { return }
         let settings = store.settings
         do {
+            AppGroup.defaults.set("\(node.server):\(node.port)", forKey: AppGroup.Key.activeNodeKey)
             let json = try SingBoxConfigBuilder.build(
                 node: node,
                 mode: settings.routingMode,
