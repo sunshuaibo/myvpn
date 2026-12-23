@@ -43,7 +43,7 @@ final class DomainStatsService {
 
     private func schedule() {
         let poll = DispatchSource.makeTimerSource(queue: queue)
-        poll.schedule(deadline: .now() + 5, repeating: 5)
+        poll.schedule(deadline: .now() + 1, repeating: 1)
         poll.setEventHandler { [weak self] in self?.poll() }
         poll.resume()
         timer = poll

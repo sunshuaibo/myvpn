@@ -101,6 +101,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         trace("5/6 sing-box 服务已启动")
 
         startTrafficSampling()
+        DomainStatsService.shared.start()
         trace("6/6 流量采样已启动")
 
         AppGroup.defaults.set("", forKey: AppGroup.Key.lastStopReason)
@@ -110,6 +111,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         trace("=== stopTunnel 原因 \(reason.rawValue) ===")
         isStopping = true
         stopTrafficSampling()
+        DomainStatsService.shared.stop()
 
         try? commandServer?.closeService()
         commandServer?.close()
@@ -126,11 +128,13 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
     public override func sleep() async {
         commandServer?.pause()
         stopTrafficSampling()
+        DomainStatsService.shared.stop()
     }
 
     public override func wake() {
         commandServer?.wake()
         startTrafficSampling()
+        DomainStatsService.shared.start()
     }
 
     // MARK: - App 通信
