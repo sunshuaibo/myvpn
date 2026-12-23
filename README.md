@@ -21,6 +21,8 @@
   </tr>
 </table>
 
+[隐私说明](docs/PRIVACY.md)
+
 ## 下载
 
 最新安装包在 [Releases](https://github.com/sunshuaibo/myvpn/releases/latest)。仓库只保留当前版本，旧版本会删掉。
