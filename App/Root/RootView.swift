@@ -48,6 +48,7 @@ struct RootView: View {
         .task {
             await refreshSubscriptionIfNeeded()
             await tunnel.bootstrap()
+            SystemNotificationManager.shared.start()
         }
     }
 

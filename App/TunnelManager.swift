@@ -171,6 +171,7 @@ final class TunnelManager: ObservableObject {
         } catch {
             lastError = error.localizedDescription
             Log.error("连接失败: \(error.localizedDescription)")
+            SystemNotificationManager.shared.notifyVPNError(error.localizedDescription)
         }
     }
 
@@ -320,8 +321,11 @@ final class TunnelManager: ObservableObject {
         case .disconnected:
             phase = .disconnected
             stopStatsPolling()
-            if previous.wasActive, !userInitiatedDisconnect {
-                captureLastDisconnectError(hadTrace: !tunnelTrace.isEmpty)
+            if previous.wasActive {
+                SystemNotificationManager.shared.notifyVPNDisconnected()
+                if !userInitiatedDisconnect {
+                    captureLastDisconnectError(hadTrace: !tunnelTrace.isEmpty)
+                }
             }
             userInitiatedDisconnect = false
         case .connecting:
@@ -329,6 +333,9 @@ final class TunnelManager: ObservableObject {
         case .connected:
             phase = .connected
             startStatsPolling()
+            if previous != .connected {
+                SystemNotificationManager.shared.notifyVPNConnected(node: store.selectedNode?.name ?? "")
+            }
         case .reasserting:
             phase = .reconnecting
         case .disconnecting:
@@ -351,8 +358,10 @@ final class TunnelManager: ObservableObject {
                 if let error {
                     let nsError = error as NSError
                     self.lastError = "隧道断开：\(error.localizedDescription)（\(nsError.domain) \(nsError.code)）"
+                    SystemNotificationManager.shared.notifyVPNError(self.lastError ?? "VPN 连接异常断开")
                 } else if !hadTrace {
                     self.lastError = "隧道扩展没有启动：没有系统断开原因，也没有扩展日志。请确认签名时勾选 PlugIns，并保留 App Group。"
+                    SystemNotificationManager.shared.notifyVPNError(self.lastError ?? "VPN 连接异常断开")
                 } else {
                     self.lastError = "隧道已断开，扩展日志已保留，可在下方查看。"
                 }

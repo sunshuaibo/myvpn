@@ -1,0 +1,124 @@
+import Foundation
+import UserNotifications
+
+/// iOS 本机系统通知：VPN 状态、版本更新、后台公告。
+final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = SystemNotificationManager()
+
+    private let center = UNUserNotificationCenter.current()
+    private var started = false
+    private var timer: Timer?
+    private let lastAnnouncementKey = "vpn.lastAnnouncementID"
+    private let notifiedUpdateKey = "vpn.notifiedUpdateVersion"
+
+    private override init() {
+        super.init()
+        center.delegate = self
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
+            guard granted else { return }
+            DispatchQueue.main.async {
+                self?.pollAnnouncements()
+                self?.startAnnouncementTimer()
+                self?.checkForUpdate()
+            }
+        }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    func notifyVPNConnected(node: String) {
+        post(id: "vpn.connected", title: "MyVPN 已连接", body: node.isEmpty ? "VPN 连接成功" : "已连接到 \(node)")
+    }
+
+    func notifyVPNDisconnected(reason: String? = nil) {
+        post(id: "vpn.disconnected", title: "MyVPN 已断开", body: reason?.isEmpty == false ? reason! : "VPN 连接已断开")
+    }
+
+    func notifyVPNError(_ message: String) {
+        post(id: "vpn.error", title: "MyVPN 连接失败", body: message)
+    }
+
+    func notifyUpdate(version: String) {
+        post(id: "update.\(version)", title: "MyVPN 新版本", body: "发现新版本 v\(version)，请更新后继续使用")
+    }
+
+    private func post(id: String, title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    private func startAnnouncementTimer() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.pollAnnouncements()
+        }
+    }
+
+    private func pollAnnouncements() {
+        guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/active") else { return }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let self, let data,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let items = root["items"] as? [[String: Any]] else { return }
+            let last = AppGroup.defaults.integer(forKey: self.lastAnnouncementKey)
+            var newest = last
+            var fresh: [[String: Any]] = []
+            for item in items {
+                guard let id = (item["id"] as? NSNumber)?.intValue else { continue }
+                if id > last { fresh.append(item) }
+                newest = max(newest, id)
+            }
+            for item in fresh.sorted(by: {
+                (($0["id"] as? NSNumber)?.intValue ?? 0) < (($1["id"] as? NSNumber)?.intValue ?? 0)
+            }) {
+                let id = (item["id"] as? NSNumber)?.intValue ?? 0
+                let title = item["title"] as? String ?? "MyVPN 公告"
+                let body = item["body"] as? String ?? ""
+                self.post(id: "announcement.\(id)", title: title, body: body)
+            }
+            if newest > last { AppGroup.defaults.set(newest, forKey: self.lastAnnouncementKey) }
+        }.resume()
+    }
+
+    private func checkForUpdate() {
+        guard let url = URL(string: "https://api.github.com/repos/sunshuaibo/myvpn/releases/latest") else { return }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            guard let self, let data,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tag = root["tag_name"] as? String else { return }
+            let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+            let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+            guard Self.compare(latest, current) > 0 else { return }
+            guard AppGroup.defaults.string(forKey: self.notifiedUpdateKey) != latest else { return }
+            AppGroup.defaults.set(latest, forKey: self.notifiedUpdateKey)
+            self.notifyUpdate(version: latest)
+        }.resume()
+    }
+
+    private static func compare(_ left: String, _ right: String) -> Int {
+        let a = left.split(separator: ".").map { Int($0) ?? 0 }
+        let b = right.split(separator: ".").map { Int($0) ?? 0 }
+        for index in 0..<max(a.count, b.count) {
+            let x = index < a.count ? a[index] : 0
+            let y = index < b.count ? b[index] : 0
+            if x != y { return x < y ? -1 : 1 }
+        }
+        return 0
+    }
+}
