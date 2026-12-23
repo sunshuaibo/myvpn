@@ -121,6 +121,12 @@ final class TunnelManager: ObservableObject {
             if let existing = managers.first(where: { isOurs($0) }) {
                 manager = existing
                 apply(status: existing.connection.status)
+                let status = existing.connection.status
+                if status != .connected && status != .connecting && status != .reasserting {
+                    if applyOnDemandSettings(existing, settings: store.settings) {
+                        try? await existing.saveToPreferences()
+                    }
+                }
             } else {
                 phase = .disconnected
             }
@@ -231,6 +237,31 @@ final class TunnelManager: ObservableObject {
 
     // MARK: - 配置写入系统
 
+    @discardableResult
+    private func applyOnDemandSettings(_ manager: NETunnelProviderManager, settings: AppSettings) -> Bool {
+        let onDemand = settings.autoConnectOnLaunch || settings.autoConnectWifiOnly
+        let oldEnabled = manager.isOnDemandEnabled
+        var changed = oldEnabled != onDemand
+        manager.isOnDemandEnabled = onDemand
+        if onDemand {
+            let rule: NEOnDemandRule
+            if settings.autoConnectWifiOnly {
+                let wifiRule = NEOnDemandRuleConnect()
+                wifiRule.interfaceTypeMatch = .wiFi
+                rule = wifiRule
+            } else {
+                let anyRule = NEOnDemandRuleConnect()
+                anyRule.interfaceTypeMatch = .any
+                rule = anyRule
+            }
+            manager.onDemandRules = [rule]
+        } else {
+            if !(manager.onDemandRules ?? []).isEmpty { changed = true }
+            manager.onDemandRules = []
+        }
+        return changed
+    }
+
     private func prepareManager(node: ProxyNode,
                                 mode: RoutingMode,
                                 config: String,
@@ -261,23 +292,7 @@ final class TunnelManager: ObservableObject {
         manager.isEnabled = true
 
         // 自动连接策略
-        let onDemand = settings.autoConnectOnLaunch || settings.autoConnectWifiOnly
-        manager.isOnDemandEnabled = onDemand
-        if onDemand {
-            let rule: NEOnDemandRule
-            if settings.autoConnectWifiOnly {
-                let wifiRule = NEOnDemandRuleConnect()
-                wifiRule.interfaceTypeMatch = .wiFi
-                rule = wifiRule
-            } else {
-                let anyRule = NEOnDemandRuleConnect()
-                anyRule.interfaceTypeMatch = .any
-                rule = anyRule
-            }
-            manager.onDemandRules = [rule]
-        } else {
-            manager.onDemandRules = []
-        }
+        applyOnDemandSettings(manager, settings: settings)
 
         try await manager.saveToPreferences()
         try await manager.loadFromPreferences()
@@ -305,6 +320,9 @@ final class TunnelManager: ObservableObject {
             let status = manager.connection.status
             let isConnected = status == .connected || status == .reasserting
 
+            if !isConnected {
+                applyOnDemandSettings(manager, settings: settings)
+            }
             if !isConnected, let proto = manager.protocolConfiguration as? NETunnelProviderProtocol {
                 proto.providerConfiguration = ["configContent": json]
                 proto.serverAddress = node.endpoint
