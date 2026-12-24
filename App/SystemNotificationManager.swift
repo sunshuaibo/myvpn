@@ -71,7 +71,8 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
     func refreshConfig() { pollAnnouncements() }
 
     func pollAnnouncements(completion: (() -> Void)? = nil) {
-        guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/active") else { completion?(); return }
+        let deviceId = DeviceHeartbeat.deviceID().addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/active?deviceId=" + deviceId) else { completion?(); return }
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
             guard let self, let data,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

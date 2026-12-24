@@ -166,6 +166,17 @@ enum DeviceHeartbeat {
         }
     }
 
+    static func ackSystemNotification(_ id: Int) {
+        guard let url = URL(string: ServiceEndpoint.backendBase + "/api/system-notifications/\(id)/receipt") else { return }
+        let body = try? JSONSerialization.data(withJSONObject: ["deviceId": deviceID()])
+        guard let body else { return }
+        var request = URLRequest(url: url, timeoutInterval: 6)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        URLSession.shared.dataTask(with: request).resume()
+    }
+
     static func ack(announcementId: Int) {
         guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/\(announcementId)/receipt") else { return }
         let payload = ["deviceId": deviceID()]

@@ -238,7 +238,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard !isStopping,
               let key = AppGroup.defaults.string(forKey: AppGroup.Key.activeNodeKey),
               !key.isEmpty,
-              let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/active") else { return }
+              let url = URL(string: ServiceEndpoint.backendBase + "/api/system-notifications/active?deviceId=" + (DeviceHeartbeat.deviceID().addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")) else { return }
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
             guard let self, let data,
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
@@ -267,11 +267,11 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             guard let items = root["items"] as? [[String: Any]] else { return }
             guard let item = items.first(where: {
-                ($0["kind"] as? String) == "node_disabled" && ($0["nodeKey"] as? String) == key
+                ($0["nodeKey"] as? String) == key
             }) else { return }
             let reason = item["body"] as? String ?? "节点已停用，请切换其他节点"
-            if let announcementId = (item["id"] as? NSNumber)?.intValue {
-                DeviceHeartbeat.ack(announcementId: announcementId)
+            if let notificationId = (item["id"] as? NSNumber)?.intValue {
+                DeviceHeartbeat.ackSystemNotification(notificationId)
             }
             self.stateQueue.async {
                 guard !self.isStopping else { return }
