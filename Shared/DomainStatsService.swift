@@ -102,6 +102,10 @@ final class DomainStatsService {
         host = host.split(separator: "/").first.map(String.init) ?? host
         host = host.split(separator: "?").first.map(String.init) ?? host
         host = host.split(separator: "%").first.map(String.init) ?? host
+        if host.hasPrefix("ip:") {
+            let ip = host.dropFirst(3).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            return ip.isEmpty ? nil : "ip:" + String(ip.prefix(253))
+        }
         if host.hasPrefix("[") {
             host = String(host.dropFirst().prefix { $0 != "]" })
         } else if host.filter({ $0 == ":" }).count == 1 {
