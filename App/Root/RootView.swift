@@ -16,6 +16,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection: RootTab = .home
     @State private var forceUpdateRequired = false
+    @AppStorage("vpn.liveActivityEnabled") private var liveActivityEnabled = true
 
     private var selectedLocale: Locale {
         switch appLanguage {
@@ -52,16 +53,13 @@ struct RootView: View {
             await tunnel.bootstrap()
             SystemNotificationManager.shared.start()
             BackgroundRefreshManager.shared.schedule()
-            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name, uploadRate: tunnel.upRate, downloadRate: tunnel.downRate)
+            syncLiveActivity()
         }
-        .onChange(of: tunnel.phase) { phase in
-            VPNLiveActivityManager.sync(phase: phase, nodeName: store.selectedNode?.name, uploadRate: tunnel.upRate, downloadRate: tunnel.downRate)
-        }
-        .onChange(of: tunnel.upRate) { rate in
-            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name, uploadRate: rate, downloadRate: tunnel.downRate)
-        }
-        .onChange(of: tunnel.downRate) { rate in
-            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name, uploadRate: tunnel.upRate, downloadRate: rate)
+        .onChange(of: tunnel.phase) { _ in syncLiveActivity() }
+        .onChange(of: tunnel.upRate) { _ in syncLiveActivity() }
+        .onChange(of: tunnel.downRate) { _ in syncLiveActivity() }
+        .onChange(of: liveActivityEnabled) { enabled in
+            if enabled { syncLiveActivity() } else { VPNLiveActivityManager.stop() }
         }
         .task {
             while !Task.isCancelled {
@@ -97,6 +95,14 @@ struct RootView: View {
                 DeviceHeartbeat.stopAppHeartbeat()
                 if phase == .background { BackgroundRefreshManager.shared.schedule() }
             }
+        }
+    }
+
+    private func syncLiveActivity() {
+        if liveActivityEnabled {
+            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name, uploadRate: tunnel.upRate, downloadRate: tunnel.downRate)
+        } else {
+            VPNLiveActivityManager.stop()
         }
     }
 

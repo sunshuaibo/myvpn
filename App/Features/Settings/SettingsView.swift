@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var showClearDataAlert = false
     @State private var isClearing = false
     @AppStorage("app.language") private var appLanguage = "system"
+    @AppStorage("vpn.liveActivityEnabled") private var liveActivityEnabled = true
 
     var body: some View {
         NavigationStack {
@@ -27,6 +28,7 @@ struct SettingsView: View {
                 autoConnectSection
                 languageSection
                 dataSection
+                liveActivitySection
                 UpdateCenterView().id("update-center")
                 clearDataSection
                 aboutSection
@@ -57,6 +59,21 @@ struct SettingsView: View {
             }
         }
         .tint(Theme.accent)
+    }
+
+    private var liveActivitySection: some View {
+        Section {
+            Toggle("显示灵动岛与锁屏实时活动", isOn: $liveActivityEnabled)
+                .tint(Theme.accent)
+        } header: {
+            sectionHeader("灵动岛", systemImage: "waveform.path.ecg")
+        } footer: {
+            Text("关闭后立即结束当前实时活动；重新打开时如果正在连接会自动恢复。")
+                .font(Theme.Typography.footnote)
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .listRowBackground(Theme.surface)
+        .listRowSeparatorTint(Theme.divider)
     }
 
     // MARK: - 分流
