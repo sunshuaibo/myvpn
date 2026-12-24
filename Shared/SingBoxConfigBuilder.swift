@@ -144,6 +144,7 @@ public enum SingBoxConfigBuilder {
         if mode == .rule {
             rules.append(["domain_suffix": chinaDomainSuffixes, "server": "dns-direct"])
         }
+        rules.append(["domain": ["vpn.sunshuaibo.online"], "server": "dns-direct"])
         if options.bypassPrivateNetwork {
             rules.append(["ip_is_private": true, "server": "dns-direct"])
         }
@@ -197,6 +198,7 @@ public enum SingBoxConfigBuilder {
             }
         }
 
+        rules.append(["domain": ["vpn.sunshuaibo.online"], "outbound": "direct"])
         if options.bypassPrivateNetwork {
             rules.append([
                 "ip_is_private": true,
