@@ -74,6 +74,7 @@ final class DomainStatsService {
         var next: [String: Snapshot] = [:]
         for connection in connections {
             guard let id = connection["id"] as? String else { continue }
+            guard usesProxyNode(connection) else { continue }
             let metadata = connection["metadata"] as? [String: Any] ?? [:]
             let host = normalize(
                 (metadata["host"] as? String)?.isEmpty == false
@@ -94,6 +95,12 @@ final class DomainStatsService {
             next[id] = Snapshot(host: host, upload: upload, download: download)
         }
         snapshots = next
+    }
+
+    private func usesProxyNode(_ connection: [String: Any]) -> Bool {
+        guard let chains = connection["chains"] as? [String], !chains.isEmpty else { return false }
+        let direct: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "BLOCK", "COMPATIBLE"]
+        return chains.contains { !direct.contains($0.uppercased()) }
     }
 
     private func normalize(_ raw: String?) -> String? {
