@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Security
+import CryptoKit
 
 /// 主 App 用 Keychain 保存匿名设备 ID；隧道扩展读取同一份 App Group ID。
 private enum DeviceIdentity {
@@ -115,6 +116,7 @@ enum DeviceHeartbeat {
             "deviceId": deviceID(),
             "deviceModel": modelIdentifier(),
             "deviceName": UIDevice.current.name,
+            "fingerprint": hardwareFingerprint(),
             "platform": "ios",
             "appVersion": version,
             "appForeground": appForeground,
@@ -141,6 +143,17 @@ enum DeviceHeartbeat {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         URLSession.shared.dataTask(with: request).resume()
+    }
+
+    private static func hardwareFingerprint() -> String {
+        let raw = [
+            modelIdentifier(),
+            UIDevice.current.systemVersion,
+            String(UIScreen.main.scale),
+            UIDevice.current.userInterfaceIdiom.rawValue.description,
+        ].joined(separator: "|")
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     private static func modelIdentifier() -> String {
