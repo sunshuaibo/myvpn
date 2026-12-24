@@ -5,12 +5,16 @@ import UIKit
 enum DeviceHeartbeat {
     private static let deviceKey = "vpn.deviceID"
     private static let lastVpnKey = "vpn.lastVpnHeartbeatAt"
+    private static let deviceLock = NSLock()
     private static var appTimerRunning = false
 
     static func deviceID() -> String {
+        deviceLock.lock()
+        defer { deviceLock.unlock() }
         if let existing = AppGroup.defaults.string(forKey: deviceKey), !existing.isEmpty { return existing }
         let id = UUID().uuidString
         AppGroup.defaults.set(id, forKey: deviceKey)
+        AppGroup.defaults.synchronize()
         return id
     }
 

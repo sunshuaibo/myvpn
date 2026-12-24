@@ -52,7 +52,6 @@ struct RootView: View {
             await tunnel.bootstrap()
             SystemNotificationManager.shared.start()
             BackgroundRefreshManager.shared.schedule()
-            DeviceHeartbeat.send()
         }
         .task {
             while !Task.isCancelled {
