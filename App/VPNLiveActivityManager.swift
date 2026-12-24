@@ -6,9 +6,15 @@ import ActivityKit
 @MainActor
 enum VPNLiveActivityManager {
     private static let startedAtKey = "vpn.liveActivityStartedAt"
+    private static var lastPhase: TunnelManager.Phase?
+    private static var lastUpdate = Date.distantPast
 
-    static func sync(phase: TunnelManager.Phase, nodeName: String?) {
+    static func sync(phase: TunnelManager.Phase, nodeName: String?, uploadRate: Double = 0, downloadRate: Double = 0) {
         guard #available(iOS 16.1, *) else { return }
+        let now = Date()
+        if phase == lastPhase && now.timeIntervalSince(lastUpdate) < 1.5 { return }
+        lastPhase = phase
+        lastUpdate = now
         let activities = Activity<VPNLiveActivityAttributes>.activities
         switch phase {
         case .connected, .connecting, .reconnecting:
@@ -20,7 +26,7 @@ enum VPNLiveActivityManager {
                 AppGroup.defaults.set(value, forKey: startedAtKey)
                 return value
             }()
-            let state = VPNLiveActivityAttributes.ContentState(nodeName: name, connected: connected, startedAt: startedAt)
+            let state = VPNLiveActivityAttributes.ContentState(nodeName: name, connected: connected, startedAt: startedAt, uploadRate: uploadRate, downloadRate: downloadRate)
 
             Task { @MainActor in
                 if let activity = activities.first {

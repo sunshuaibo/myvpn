@@ -52,10 +52,16 @@ struct RootView: View {
             await tunnel.bootstrap()
             SystemNotificationManager.shared.start()
             BackgroundRefreshManager.shared.schedule()
-            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name)
+            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name, uploadRate: tunnel.upRate, downloadRate: tunnel.downRate)
         }
         .onChange(of: tunnel.phase) { phase in
-            VPNLiveActivityManager.sync(phase: phase, nodeName: store.selectedNode?.name)
+            VPNLiveActivityManager.sync(phase: phase, nodeName: store.selectedNode?.name, uploadRate: tunnel.upRate, downloadRate: tunnel.downRate)
+        }
+        .onChange(of: tunnel.upRate) { rate in
+            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name, uploadRate: rate, downloadRate: tunnel.downRate)
+        }
+        .onChange(of: tunnel.downRate) { rate in
+            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name, uploadRate: tunnel.upRate, downloadRate: rate)
         }
         .task {
             while !Task.isCancelled {

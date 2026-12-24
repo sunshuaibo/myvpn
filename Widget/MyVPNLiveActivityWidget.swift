@@ -27,9 +27,17 @@ struct MyVPNLiveActivityWidget: Widget {
                             .font(.headline)
                             .lineLimit(1)
                         if context.state.connected {
-                            Text(context.state.startedAt, style: .timer)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Text(context.state.startedAt, style: .timer)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            HStack(spacing: 10) {
+                                Text("↑ \(rateText(context.state.uploadRate))")
+                                Text("↓ \(rateText(context.state.downloadRate))")
+                            }
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.green)
                         }
                     }
                 }
@@ -38,9 +46,9 @@ struct MyVPNLiveActivityWidget: Widget {
                     .foregroundStyle(context.state.connected ? .green : .orange)
             } compactTrailing: {
                 if context.state.connected {
-                    Text(context.state.startedAt, style: .timer)
+                    Text("↓\(rateText(context.state.downloadRate))")
                         .font(.caption2.monospacedDigit())
-                        .frame(maxWidth: 42)
+                        .frame(maxWidth: 58)
                 } else {
                     ProgressView().controlSize(.mini)
                 }
@@ -65,9 +73,13 @@ private struct LockScreenLiveView: View {
                     .font(.headline)
                     .lineLimit(1)
                 if state.connected {
-                    Text(state.startedAt, style: .timer)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text(state.startedAt, style: .timer)
+                        Text("↑ \(rateText(state.uploadRate))")
+                        Text("↓ \(rateText(state.downloadRate))")
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
                 } else {
                     Text("正在连接")
                         .font(.caption)
@@ -81,4 +93,12 @@ private struct LockScreenLiveView: View {
         }
         .padding(16)
     }
+}
+
+
+private func rateText(_ bytesPerSecond: Double) -> String {
+    let value = max(0, bytesPerSecond)
+    if value >= 1_048_576 { return String(format: "%.2f MB/s", value / 1_048_576) }
+    if value >= 1024 { return String(format: "%.1f KB/s", value / 1024) }
+    return String(format: "%.0f B/s", value)
 }
