@@ -11,6 +11,9 @@ public enum FreeNodesService {
     public static func fetch(timeout: TimeInterval = 15) async throws -> [ProxyNode] {
         guard let url = URL(string: endpoint) else { throw SubscriptionError.invalidURL }
         var request = URLRequest(url: url, timeoutInterval: timeout)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        request.setValue("ios", forHTTPHeaderField: "X-App-Platform")
+        request.setValue(version, forHTTPHeaderField: "X-App-Version")
         request.setValue("text/plain, */*", forHTTPHeaderField: "Accept")
         request.setValue("v2rayNG/1.9.0", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
