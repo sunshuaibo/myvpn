@@ -74,6 +74,12 @@ struct RootView: View {
             ForceUpdateView(minimumVersion: ForceUpdatePolicy.minimumVersion)
                 .interactiveDismissDisabled()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .openUpdateFromNotification)) { _ in
+            selection = .settings
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                NotificationCenter.default.post(name: .triggerUpdateCheck, object: nil)
+            }
+        }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 DeviceHeartbeat.startAppHeartbeat()

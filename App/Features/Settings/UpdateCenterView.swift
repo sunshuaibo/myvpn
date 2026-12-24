@@ -87,6 +87,9 @@ struct UpdateCenterView: View {
         }
         .listRowBackground(Theme.surface)
         .listRowSeparatorTint(Theme.divider)
+        .onReceive(NotificationCenter.default.publisher(for: .triggerUpdateCheck)) { _ in
+            check()
+        }
     }
 
     private func savePreferences() {

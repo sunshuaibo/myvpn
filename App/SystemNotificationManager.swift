@@ -49,6 +49,24 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
         post(id: "vpn.error", title: "MyVPN 连接失败", body: message)
     }
 
+    func notifyConnectBlocked() {
+        let content = UNMutableNotificationContent()
+        content.title = ConnectGatePolicy.title
+        content.body = ConnectGatePolicy.body
+        content.sound = .default
+        content.userInfo = ["open_update": true]
+        center.add(UNNotificationRequest(identifier: "connect.blocked", content: content, trigger: nil))
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        if (response.notification.request.content.userInfo["open_update"] as? Bool) == true {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .openUpdateFromNotification, object: nil)
+            }
+        }
+        completionHandler()
+    }
+
     func notifyUpdate(version: String) {
         post(id: "update.\(version)", title: "MyVPN 新版本", body: "发现新版本 v\(version)，请更新后继续使用")
     }

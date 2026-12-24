@@ -20,13 +20,14 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             Form {
                 routingSection
                 dnsSection
                 autoConnectSection
                 languageSection
                 dataSection
-                UpdateCenterView()
+                UpdateCenterView().id("update-center")
                 clearDataSection
                 aboutSection
             }
@@ -47,6 +48,12 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showImport) {
                 importSheet
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .triggerUpdateCheck)) { _ in
+                DispatchQueue.main.async {
+                    withAnimation { proxy.scrollTo("update-center", anchor: .top) }
+                }
+            }
             }
         }
         .tint(Theme.accent)

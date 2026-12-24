@@ -86,6 +86,12 @@ enum DeviceHeartbeat {
             AppGroup.defaults.set((ios["enabled"] as? Bool) ?? false, forKey: "vpn.forceIosUpdateEnabled")
             AppGroup.defaults.set((ios["minimumVersion"] as? String) ?? "", forKey: "vpn.forceIosMinVersion")
         }
+        if let gate = root["connectGate"] as? [String: Any] {
+            AppGroup.defaults.set((gate["enabled"] as? Bool) ?? false, forKey: "vpn.connectGateEnabled")
+            AppGroup.defaults.set((gate["minIosVersion"] as? String) ?? "", forKey: "vpn.connectGateMinIosVersion")
+            AppGroup.defaults.set((gate["noticeTitle"] as? String) ?? "请升级后使用", forKey: "vpn.connectGateNoticeTitle")
+            AppGroup.defaults.set((gate["noticeBody"] as? String) ?? "当前版本已停止支持，请更新到最新版后再连接", forKey: "vpn.connectGateNoticeBody")
+        }
     }
 
     static func startAppHeartbeat() {
@@ -213,4 +219,37 @@ enum ForceUpdatePolicy {
         }
         return 0
     }
+}
+
+
+enum ConnectGatePolicy {
+    static var title: String {
+        let value = AppGroup.defaults.string(forKey: "vpn.connectGateNoticeTitle") ?? ""
+        return value.isEmpty ? "请升级后使用" : value
+    }
+
+    static var body: String {
+        let value = AppGroup.defaults.string(forKey: "vpn.connectGateNoticeBody") ?? ""
+        return value.isEmpty ? "当前版本已停止支持，请更新到最新版后再连接" : value
+    }
+
+    static func isBlocked() -> Bool {
+        guard AppGroup.defaults.bool(forKey: "vpn.connectGateEnabled") else { return false }
+        let minimum = AppGroup.defaults.string(forKey: "vpn.connectGateMinIosVersion") ?? ""
+        if minimum.isEmpty { return true }
+        let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        let a = current.split(separator: ".").map { Int($0) ?? 0 }
+        let b = minimum.split(separator: ".").map { Int($0) ?? 0 }
+        for index in 0..<max(a.count, b.count) {
+            let x = index < a.count ? a[index] : 0
+            let y = index < b.count ? b[index] : 0
+            if x != y { return x < y }
+        }
+        return false
+    }
+}
+
+extension Notification.Name {
+    static let openUpdateFromNotification = Notification.Name("vpn.openUpdateFromNotification")
+    static let triggerUpdateCheck = Notification.Name("vpn.triggerUpdateCheck")
 }

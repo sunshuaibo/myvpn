@@ -149,6 +149,11 @@ final class TunnelManager: ObservableObject {
     // MARK: - 连接
 
     func connect() async {
+        if ConnectGatePolicy.isBlocked() {
+            lastError = ConnectGatePolicy.body
+            SystemNotificationManager.shared.notifyConnectBlocked()
+            return
+        }
         if ForceUpdatePolicy.isRequired() {
             lastError = "当前版本已停止支持，请先更新"
             SystemNotificationManager.shared.notifyUpdate(version: ForceUpdatePolicy.minimumVersion)
