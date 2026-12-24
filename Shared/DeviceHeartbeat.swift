@@ -1,5 +1,60 @@
 import Foundation
 import UIKit
+import Security
+
+/// 主 App 用 Keychain 保存匿名设备 ID；隧道扩展读取同一份 App Group ID。
+private enum DeviceIdentity {
+    private static let service = "com.myvpn.client.device"
+    private static let account = "device-id"
+    private static let appGroupKey = "vpn.deviceID"
+
+    static func loadKeychain() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let value = String(data: data, encoding: .utf8), !value.isEmpty else { return nil }
+        return value
+    }
+
+    static func saveKeychain(_ id: String) {
+        let data = Data(id.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let update: [String: Any] = [kSecValueData as String: data]
+        if SecItemUpdate(query as CFDictionary, update as CFDictionary) == errSecItemNotFound {
+            var add = query
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            SecItemAdd(add as CFDictionary, nil)
+        }
+    }
+
+    static func id() -> String {
+        let isMainApp = Bundle.main.bundleIdentifier == BundleIDs.app
+        if isMainApp, let keychain = loadKeychain() {
+            AppGroup.defaults.set(keychain, forKey: appGroupKey)
+            return keychain
+        }
+        if let existing = AppGroup.defaults.string(forKey: appGroupKey), !existing.isEmpty {
+            if isMainApp { saveKeychain(existing) }
+            return existing
+        }
+        let id = UUID().uuidString
+        AppGroup.defaults.set(id, forKey: appGroupKey)
+        if isMainApp { saveKeychain(id) }
+        return id
+    }
+}
 
 /// 匿名设备心跳：区分 App 软件在线和 VPN 连接在线，配置由后台下发。
 enum DeviceHeartbeat {
@@ -11,8 +66,8 @@ enum DeviceHeartbeat {
     static func deviceID() -> String {
         deviceLock.lock()
         defer { deviceLock.unlock() }
-        if let existing = AppGroup.defaults.string(forKey: deviceKey), !existing.isEmpty { return existing }
-        let id = UUID().uuidString
+        AppGroup.defaults.synchronize()
+        let id = DeviceIdentity.id()
         AppGroup.defaults.set(id, forKey: deviceKey)
         AppGroup.defaults.synchronize()
         return id

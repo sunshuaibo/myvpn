@@ -39,5 +39,6 @@ public enum AppGroup {
 
 /// 扩展与 App 的 bundle 约定
 public enum BundleIDs {
+    public static let app = "com.myvpn.client"
     public static let tunnelExtension = "com.myvpn.client.tunnel"
 }
