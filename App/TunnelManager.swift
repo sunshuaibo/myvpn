@@ -7,7 +7,7 @@ import NetworkExtension
 final class TunnelManager: ObservableObject {
 
     /// VPN 状态的中文描述
-    enum Phase {
+    enum Phase: Equatable {
         case notConfigured
         case disconnected
         case connecting

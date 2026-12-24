@@ -17,8 +17,8 @@ settings:
     ENABLE_BITCODE: NO
     SWIFT_STRICT_CONCURRENCY: minimal
     TARGETED_DEVICE_FAMILY: "1"
-    MARKETING_VERSION: "1.0.32"
-    CURRENT_PROJECT_VERSION: "33"
+    MARKETING_VERSION: "1.0.33"
+    CURRENT_PROJECT_VERSION: "34"
     CLANG_ENABLE_MODULES: YES
 
 targets:
@@ -50,6 +50,32 @@ targets:
       - sdk: NetworkExtension.framework
       - sdk: Network.framework
       - sdk: AVFoundation.framework
+      - sdk: ActivityKit.framework
+      - target: MyVPNLiveActivity
+        embed: true
+        codeSign: true
+
+
+  MyVPNLiveActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widget
+        excludes:
+          - Info.plist
+      - path: Shared/VPNLiveActivityAttributes.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.myvpn.client.widget
+        PRODUCT_NAME: MyVPNLiveActivity
+        INFOPLIST_FILE: Widget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/Widget.entitlements
+        IPHONEOS_DEPLOYMENT_TARGET: "16.1"
+        SKIP_INSTALL: YES
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: ActivityKit.framework
 
   MyVPNTunnel:
     type: app-extension
@@ -117,6 +143,7 @@ schemes:
       targets:
         MyVPN: all
         MyVPNTunnel: all
+        MyVPNLiveActivity: all
     run:
       config: Debug
     archive:

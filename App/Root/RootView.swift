@@ -52,6 +52,10 @@ struct RootView: View {
             await tunnel.bootstrap()
             SystemNotificationManager.shared.start()
             BackgroundRefreshManager.shared.schedule()
+            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name)
+        }
+        .onChange(of: tunnel.phase) { phase in
+            VPNLiveActivityManager.sync(phase: phase, nodeName: store.selectedNode?.name)
         }
         .task {
             while !Task.isCancelled {
