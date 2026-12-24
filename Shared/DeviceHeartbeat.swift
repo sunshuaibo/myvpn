@@ -149,7 +149,7 @@ enum DeviceHeartbeat {
         let raw = [
             modelIdentifier(),
             UIDevice.current.systemVersion,
-            String(UIScreen.main.scale),
+            "\(UIScreen.main.scale)",
             UIDevice.current.userInterfaceIdiom.rawValue.description,
         ].joined(separator: "|")
         let digest = SHA256.hash(data: Data(raw.utf8))
