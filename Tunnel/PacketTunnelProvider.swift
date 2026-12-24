@@ -122,6 +122,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         stopNodeGate()
         stopVpnHeartbeat()
         DomainStatsService.shared.stop()
+        VPNLiveActivityUpdater.endAll()
 
         try? commandServer?.closeService()
         commandServer?.close()
@@ -333,7 +334,11 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
                 guard let self else { return }
                 let counters = TrafficStats.current()
                 TrafficStats.save(counters)
+                let rates = counters.rate(comparedTo: self.lastCounters)
                 self.lastCounters = counters
+                let nodeName = AppGroup.defaults.string(forKey: AppGroup.Key.activeNodeName) ?? "MyVPN"
+                let startedAt = (AppGroup.defaults.object(forKey: "vpn.liveActivityStartedAt") as? Date) ?? Date()
+                VPNLiveActivityUpdater.update(nodeName: nodeName, startedAt: startedAt, uploadRate: rates.up, downloadRate: rates.down)
             }
             self.trafficTimer = timer
             timer.resume()

@@ -42,16 +42,13 @@ struct MyVPNLiveActivityWidget: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: "shield.lefthalf.filled")
+                Text("↑\(context.state.connected ? rateText(context.state.uploadRate) : "--")")
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(context.state.connected ? .green : .orange)
             } compactTrailing: {
-                if context.state.connected {
-                    Text("↓\(rateText(context.state.downloadRate))")
-                        .font(.caption2.monospacedDigit())
-                        .frame(maxWidth: 58)
-                } else {
-                    ProgressView().controlSize(.mini)
-                }
+                Text("↓\(context.state.connected ? rateText(context.state.downloadRate) : "--")")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(context.state.connected ? .green : .orange)
             } minimal: {
                 Image(systemName: "shield.lefthalf.filled")
                     .foregroundStyle(context.state.connected ? .green : .orange)
