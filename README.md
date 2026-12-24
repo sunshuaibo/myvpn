@@ -33,11 +33,11 @@
 下载量（GitHub Actions 每 6 小时更新）：
 
 <!-- DOWNLOAD_STATS_START -->
-| 平台 | 当前版本 | 下载量 |
+| 平台 | 最新安装包 | 下载量 |
 |---|---|---:|
-| iOS | 1.0.15 | 2 |
-| Android | 1.0.20 | 0 |
-| 合计 | — | 2 |
+| iOS | [MyVPN-1.0.30-unsigned.ipa](https://github.com/sunshuaibo/myvpn/releases/download/v1.0.30/MyVPN-1.0.30-unsigned.ipa) | 8 |
+| Android | — | 0 |
+| 当前版本合计 | — | 8 |
 <!-- DOWNLOAD_STATS_END -->
 
 ## 功能
