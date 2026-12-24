@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// 匿名设备心跳：区分 App 软件在线和 VPN 连接在线，配置由后台下发。
 enum DeviceHeartbeat {
@@ -53,6 +54,8 @@ enum DeviceHeartbeat {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         var payload: [String: Any] = [
             "deviceId": deviceID(),
+            "deviceModel": modelIdentifier(),
+            "deviceName": UIDevice.current.name,
             "platform": "ios",
             "appVersion": version,
             "appForeground": appForeground,
@@ -79,6 +82,16 @@ enum DeviceHeartbeat {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         URLSession.shared.dataTask(with: request).resume()
+    }
+
+    private static func modelIdentifier() -> String {
+        var systemInfo = utsname()
+        uname(&systemInfo)
+        return withUnsafePointer(to: &systemInfo.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) {
+                String(cString: $0)
+            }
+        }
     }
 
     static func ack(announcementId: Int) {
