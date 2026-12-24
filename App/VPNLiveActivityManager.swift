@@ -10,7 +10,7 @@ enum VPNLiveActivityManager {
     private static var lastUpdate = Date.distantPast
 
     static func stop() {
-        guard #available(iOS 16.1, *) else { return }
+        guard #available(iOS 16.2, *) else { return }
         lastPhase = nil
         lastUpdate = .distantPast
         AppGroup.defaults.removeObject(forKey: startedAtKey)
@@ -22,7 +22,7 @@ enum VPNLiveActivityManager {
     }
 
     static func sync(phase: TunnelManager.Phase, nodeName: String?, uploadRate: Double = 0, downloadRate: Double = 0) {
-        guard #available(iOS 16.1, *) else { return }
+        guard #available(iOS 16.2, *) else { return }
         let now = Date()
         if phase == lastPhase && now.timeIntervalSince(lastUpdate) < 1.5 { return }
         lastPhase = phase
