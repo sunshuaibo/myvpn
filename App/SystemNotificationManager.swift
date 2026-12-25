@@ -109,7 +109,23 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
         }
     }
 
-    func refreshConfig() { pollAnnouncements() }
+    func refreshConfig() { pollAnnouncements(); pollUnreadFeedback() }
+
+    func pollUnreadFeedback() {
+        let deviceId = DeviceHeartbeat.deviceID().addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        guard let url = URL(string: ServiceEndpoint.backendBase + "/api/feedback/unread?deviceId=" + deviceId) else { return }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let data, let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let items = root["items"] as? [[String: Any]] else { return }
+            var last = AppGroup.defaults.integer(forKey: "vpn.lastFeedbackNotifiedID")
+            for item in items {
+                guard let id = (item["id"] as? NSNumber)?.intValue, id > last, let threadId = (item["threadId"] as? NSNumber)?.intValue else { continue }
+                let body = (item["body"] as? String ?? "").isEmpty ? "[图片或附件]" : (item["body"] as? String ?? "")
+                self?.notifyFeedbackReply(threadId: threadId, body: String(body.prefix(120)))
+                last = id
+            }
+            AppGroup.defaults.set(last, forKey: "vpn.lastFeedbackNotifiedID")
+        }.resume()
+    }
 
     func pollAnnouncements(completion: (() -> Void)? = nil) {
         let deviceId = DeviceHeartbeat.deviceID().addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""

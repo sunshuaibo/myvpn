@@ -300,3 +300,27 @@ private fun prepareFeedbackImage(context: Context, uri: Uri): Pair<ByteArray, St
     }
     error(L.t("图片压缩后仍超过 3MB，请重新选择", "Image still exceeds 3MB after compression"))
 }
+
+
+object FeedbackNotifier {
+    fun poll(context: Context) {
+        val app = context.applicationContext
+        runCatching {
+            val deviceId = DeviceHeartbeat.deviceId(app)
+            val request = Request.Builder().url(Net.BACKEND + "/api/feedback/unread?deviceId=" + java.net.URLEncoder.encode(deviceId, "UTF-8")).build()
+            val client = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).build()
+            val text = client.newCall(request).execute().use { if (!it.isSuccessful) return; it.body?.string() ?: "{}" }
+            val items = JSONObject(text).optJSONArray("items") ?: return
+            val prefs = app.getSharedPreferences("feedback_notify", Context.MODE_PRIVATE)
+            var last = prefs.getLong("last_id", 0L)
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val id = item.optLong("id"); if (id <= last) continue
+                val threadId = item.optInt("threadId"); val body = item.optString("body").ifBlank { "[图片或附件]" }
+                Notifications.post(app, (60000 + (id % 10000)).toInt(), Notifications.CHANNEL_ANNOUNCEMENTS, "MyVPN 管理员回复", body.take(120), feedbackThreadId = threadId)
+                if (id > last) last = id
+            }
+            prefs.edit().putLong("last_id", last).apply()
+        }
+    }
+}

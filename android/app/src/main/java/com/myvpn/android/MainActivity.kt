@@ -219,7 +219,7 @@ private fun MyVpnApp() {
     LaunchedEffect(Unit) {
         var lastUpdateCheck = 0L
         while (true) {
-            withContext(Dispatchers.IO) { Announcements.poll(context) }
+            withContext(Dispatchers.IO) { Announcements.poll(context); FeedbackNotifier.poll(context) }
             val policyRequired = withContext(Dispatchers.IO) { ForceUpdatePolicy.required(context) }
             val now = System.currentTimeMillis()
             if (policyRequired || now - lastUpdateCheck > 600_000) {
