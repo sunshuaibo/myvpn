@@ -39,6 +39,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
+import java.security.KeyFactory
+import java.security.PublicKey
+import java.security.SecureRandom
+import java.security.spec.MGF1ParameterSpec
+import java.security.spec.RSAPublicKeySpec
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.OAEPParameterSpec
+import javax.crypto.spec.PSource
+import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.TimeUnit
 
 private val FBg = Color(0xFF050807)
@@ -55,11 +68,12 @@ private data class FbThread(
     val id: Int, val categoryName: String, val deviceModel: String, val status: String,
     val filePermissionImage: Boolean, val filePermissionFile: Boolean, val filePermissionVideo: Boolean,
     val fileMaxMB: Int, val videoMaxMB: Int,
-    val lastMessage: String, val unreadAdmin: Int, val updatedAt: String,
+    val lastMessage: String, val unreadAdmin: Int, val updatedAt: String, val encryptionMode: String,
 )
-private data class FbMessage(
+data class FbMessage(
     val id: Int, val sender: String, val body: String, val attachmentUrl: String,
     val attachmentName: String, val attachmentType: String, val createdAt: String, val userReadAt: String?,
+    val ciphertext: String, val nonce: String,
 )
 
 private object FeedbackApi {
@@ -106,15 +120,65 @@ private object FeedbackApi {
         val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$id/read").post(payload).build()
         http.newCall(request).execute().close()
     }
+    fun adminE2EEKeys(): List<Pair<Int, String>> {
+        val arr = JSONObject(get("/api/feedback/e2ee/keys")).optJSONArray("items") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { obj -> obj.optInt("id") to obj.optString("publicKey") } }
+    }
+    fun enableE2EE(threadId: Int, deviceId: String, envelopes: JSONArray) {
+        val payload = JSONObject().put("deviceId", deviceId).put("envelopes", envelopes).toString().toRequestBody(json)
+        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$threadId/e2ee").post(payload).build()
+        http.newCall(request).execute().use { if (!it.isSuccessful) error("开启端到端加密失败：${it.code}") }
+    }
+    fun sendEncrypted(threadId: Int, deviceId: String, ciphertext: String, nonce: String) {
+        val payload = JSONObject().put("deviceId", deviceId).put("ciphertext", ciphertext).put("nonce", nonce).toString().toRequestBody(json)
+        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$threadId/messages").post(payload).build()
+        http.newCall(request).execute().use { if (!it.isSuccessful) error("发送失败：${it.code}") }
+    }
     private fun get(path: String): String {
         val request = Request.Builder().url(Net.BACKEND + path).build()
         return http.newCall(request).execute().use { if (!it.isSuccessful) error("请求失败：${it.code}"); it.body?.string() ?: "{}" }
     }
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
     private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
-    private fun thread(o: JSONObject) = FbThread(o.optInt("id"), o.optString("categoryName"), o.optString("deviceModel"), o.optString("status"), o.optBoolean("filePermissionImage"), o.optBoolean("filePermissionFile"), o.optBoolean("filePermissionVideo"), o.optInt("fileMaxMB", 5), o.optInt("videoMaxMB", 30), o.optString("lastMessage"), o.optInt("unreadAdmin"), o.optString("updatedAt"))
-    private fun message(o: JSONObject) = FbMessage(o.optInt("id"), o.optString("sender"), o.optString("body"), o.optString("attachmentUrl"), o.optString("attachmentName"), o.optString("attachmentType"), o.optString("createdAt"), if (o.isNull("userReadAt")) null else o.optString("userReadAt"))
+    private fun thread(o: JSONObject) = FbThread(o.optInt("id"), o.optString("categoryName"), o.optString("deviceModel"), o.optString("status"), o.optBoolean("filePermissionImage"), o.optBoolean("filePermissionFile"), o.optBoolean("filePermissionVideo"), o.optInt("fileMaxMB", 5), o.optInt("videoMaxMB", 30), o.optString("lastMessage"), o.optInt("unreadAdmin"), o.optString("updatedAt"), o.optString("encryptionMode", "server"))
+    private fun message(o: JSONObject) = FbMessage(o.optInt("id"), o.optString("sender"), o.optString("body"), o.optString("attachmentUrl"), o.optString("attachmentName"), o.optString("attachmentType"), o.optString("createdAt"), if (o.isNull("userReadAt")) null else o.optString("userReadAt"), o.optString("ciphertext"), o.optString("nonce"))
     private val appVersion: String get() = "1.0.42"
+}
+
+object E2EECrypto {
+    private val b64 = Base64.getEncoder(); private val b64d = Base64.getDecoder(); private val b64url = Base64.getUrlDecoder()
+    private fun rawPublic(key: String): PublicKey {
+        val jwk = JSONObject(key)
+        val n = java.math.BigInteger(1, b64url.decode(jwk.getString("n").trimEnd('=')))
+        val e = java.math.BigInteger(1, b64url.decode(jwk.getString("e").trimEnd('=')))
+        return KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(n, e))
+    }
+    private fun rsaCipher(mode: Int, key: PublicKey): Cipher {
+        val c = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding")
+        c.init(mode, key, OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT)); return c
+    }
+    fun generateAes(): SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    fun enable(context: Context, threadId: Int, deviceId: String, key: SecretKey) {
+        val admins = FeedbackApi.adminE2EEKeys(); if (admins.isEmpty()) error("管理员尚未配置加密密钥")
+        val envelopes = JSONArray()
+        for ((id, pub) in admins) {
+            val encrypted = rsaCipher(Cipher.ENCRYPT_MODE, rawPublic(pub)).doFinal(key.encoded)
+            envelopes.put(JSONObject().put("adminKeyId", id).put("ephemeralKey", "rsa-oaep-256").put("nonce", b64.encodeToString(ByteArray(12).also { SecureRandom().nextBytes(it) })).put("ciphertext", b64.encodeToString(encrypted)))
+        }
+        FeedbackApi.enableE2EE(threadId, deviceId, envelopes)
+        context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).edit().putString("thread_$threadId", b64.encodeToString(key.encoded)).apply()
+    }
+    private fun keyFor(context: Context, threadId: Int): SecretKey? { val s = context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).getString("thread_$threadId", null) ?: return null; return SecretKeySpec(b64d.decode(s), "AES") }
+    fun encrypt(context: Context, threadId: Int, text: String): Pair<String, String> {
+        val key = keyFor(context, threadId) ?: error("本机缺少会话密钥，无法加密")
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return b64.encodeToString(c.doFinal(text.toByteArray(Charsets.UTF_8))) to b64.encodeToString(iv)
+    }
+    fun decrypt(context: Context, threadId: Int, list: List<FbMessage>): List<FbMessage> {
+        val key = keyFor(context, threadId); if (key == null) return list.map { if (it.ciphertext.isNotEmpty()) it.copy(body = "[端到端加密消息，本机密钥不可用]") else it }
+        return list.map { m -> if (m.ciphertext.isEmpty()) m else runCatching { val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, b64d.decode(m.nonce))); m.copy(body = String(c.doFinal(b64d.decode(m.ciphertext)), Charsets.UTF_8)) }.getOrElse { m.copy(body = "[无法解密该消息]") } }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -142,8 +206,8 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     suspend fun reload() { withContext(Dispatchers.IO) { runCatching { FeedbackApi.threads(deviceId) }.onSuccess { threads = it }.onFailure { error = it.message } } }
     suspend fun openThread(id: Int) {
         withContext(Dispatchers.IO) { runCatching { FeedbackApi.threadDetail(id, deviceId) } }.onSuccess { (t, m) ->
-            activeId = id; activeThread = t; messages = m; showNew = false; error = null
-            android.os.Handler(android.os.Looper.getMainLooper()).post { /* state is already set on main via withContext */ }
+            val plain = withContext(Dispatchers.IO) { if (t.encryptionMode == "e2ee") E2EECrypto.decrypt(context, id, m) else m }
+            activeId = id; activeThread = t; messages = plain; showNew = false; error = null
             withContext(Dispatchers.IO) { runCatching { FeedbackApi.read(id, deviceId) } }
         }.onFailure { error = it.message }
     }
@@ -188,13 +252,13 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                             sending = true; error = null
                             val result = withContext(Dispatchers.IO) { runCatching { FeedbackApi.create(deviceId, category, description, contact, image) } }
                             sending = false
-                            result.onSuccess { id -> reload(); openThread(id) }.onFailure { error = it.message }
+                            result.onSuccess { id -> runCatching { withContext(Dispatchers.IO) { E2EECrypto.enable(context, id, deviceId, E2EECrypto.generateAes()) } }.onFailure { error = it.message }; reload(); openThread(id) }.onFailure { error = it.message }
                         }
                     }, sending = sending)
                 } else if (activeThread != null) {
                     val thread = activeThread!!
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${thread.categoryName} · ${thread.deviceModel}", color = FText, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Text("${thread.categoryName} · ${thread.deviceModel}" + if (thread.encryptionMode == "e2ee") "  🔒 端到端加密" else "", color = FText, fontSize = 13.sp, modifier = Modifier.weight(1f))
                         TextButton(onClick = { showNew = true; activeId = 0; activeThread = null; messages = emptyList() }) { Text(L.t("新建反馈", "New feedback"), color = FAccent, fontSize = 12.sp) }
                     }
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -240,7 +304,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                             scope.launch {
                                 sending = true
                                 val att = attachedImage ?: attachedFile ?: attachedVideo
-                                val result = withContext(Dispatchers.IO) { runCatching { FeedbackApi.send(activeId, deviceId, reply.trim(), att, attachedMime) } }
+                                val result = withContext(Dispatchers.IO) { runCatching { if (activeThread?.encryptionMode == "e2ee") { if (att != null) error("端到端加密会话暂不支持附件"); val (cipher, nonce) = E2EECrypto.encrypt(context, activeId, reply.trim()); FeedbackApi.sendEncrypted(activeId, deviceId, cipher, nonce) } else FeedbackApi.send(activeId, deviceId, reply.trim(), att, attachedMime) } }
                                 sending = false
                                 result.onSuccess { reply = ""; attachedImage = null; attachedFile = null; attachedVideo = null; socket?.send(JSONObject().put("type", "typing").put("threadId", activeId).put("isTyping", false).toString()); openThread(activeId) }.onFailure { error = it.message }
                             }

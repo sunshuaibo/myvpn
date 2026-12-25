@@ -118,6 +118,10 @@
 
   .chat-image{display:block;align-self:flex-end;max-width:69%;max-height:205px;width:auto;height:auto;border-radius:13px;object-fit:cover;margin-right:1px;box-shadow:0 6px 18px rgba(0,0,0,.22)}
   .admin-chat-image{display:block;align-self:flex-start;max-width:220px;max-height:150px;width:auto;height:auto;border-radius:10px;object-fit:cover;margin:1px 0 0 1px}
+
+  .e2ee-badge{align-self:center;font-size:9px;color:#7ef2c4;background:rgba(59,227,164,.08);border:1px solid rgba(59,227,164,.18);border-radius:999px;padding:5px 10px}
+  .e2ee-foot{align-self:center;font-size:9px;color:#6b9385;margin-top:2px}
+  .e2ee-tag{color:#7ef2c4!important;background:rgba(59,227,164,.08)!important;border-color:rgba(59,227,164,.2)!important}
 </style>
 </head>
 <body>
@@ -137,13 +141,13 @@
       <div class="m-type">连接失败</div>
     </div>
     <div class="m-messages">
-      <div class="day">今天 14:32</div>
+      <div class="e2ee-badge">🔒 端到端加密 · 仅你和管理员可读</div><div class="day">今天 14:32</div>
       <div class="msg admin"><div class="who"><span class="av">M</span>MyVPN 管理员</div>你好，已收到你的反馈。是只有这个节点失败，还是所有节点都连接不上？</div>
       <div class="msg user">只有 US-Reality 连不上，其他节点可以。截图给你看。<span class="time">14:34</span></div>
       <img class="chat-image" src="feedback-sample-screenshot.svg" alt="问题截图">
       <div class="diag-msg"><div class="ic"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg></div><div><strong>已附带诊断信息</strong>iPhone Air · iOS 1.0.38 · 最近错误：节点握手超时</div></div>
       <div class="msg admin"><div class="who"><span class="av">M</span>MyVPN 管理员</div>看到了，日志显示节点握手超时，我们已经处理。已为你打开图片发送权限，可以继续补充截图。<span class="time">14:38</span></div>
-      <div class="perm-note">管理员已允许发送图片 · 文件发送未开启</div>
+      <div class="perm-note">管理员已允许发送图片 · 文件发送未开启</div><div class="e2ee-foot">🔒 本会话消息已端到端加密</div>
     </div>
     <div class="m-composer">
       <div class="input-row"><div class="placeholder">输入消息…</div><div class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9" r="1.6"/><path d="m4 17 5-4 4 3 3-2 4 4"/></svg></div><div class="tool off"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.5 12.5 21a6 6 0 0 1-9-8l9-8a4 4 0 0 1 6 5.5l-9 9a2 2 0 0 1-3-2.8l8-8"/></svg></div><div class="send"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></div></div>
@@ -162,7 +166,7 @@
         <div class="thread"><div class="t-av">?</div><div class="t-copy"><div class="t-name">速度慢 · iPhone 18 Pro</div><div class="t-preview">晚上速度特别慢</div><div class="t-meta">昨天</div></div></div>
       </div>
       <div class="a-chat">
-        <div class="chat-head"><div class="chat-head-av t-av">M</div><div><div class="name">连接失败 · iPhone Air</div></div><span class="tag">处理中</span><span class="cid">#FB-1024</span></div>
+        <div class="chat-head"><div class="chat-head-av t-av">M</div><div><div class="name">连接失败 · iPhone Air</div></div><span class="tag">处理中</span><span class="tag e2ee-tag">🔒 端到端加密</span><span class="cid">#FB-1024</span></div>
         <div class="chat-body">
           <div class="a-msg admin"><span class="label">管理员 · 14:33</span>你好，已收到你的反馈。是只有这个节点失败，还是所有节点都连接不上？</div>
           <div class="a-msg user"><span class="label">用户 · 14:34</span>只有 US-Reality 连不上，其他节点可以。截图给你看。</div>
