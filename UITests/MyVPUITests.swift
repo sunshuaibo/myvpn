@@ -167,8 +167,11 @@ final class MyVPUITests: XCTestCase {
         XCTAssertTrue(listButton.waitForExistence(timeout: 3), "会话页缺少会话列表入口")
         listButton.tap()
         XCTAssertTrue(app.staticTexts["我的反馈"].waitForExistence(timeout: 5), "会话列表未弹出")
-        XCTAssertTrue(app.staticTexts["[加密消息]"].waitForExistence(timeout: 3), "加密会话摘要应显示 [加密消息]")
-        XCTAssertTrue(app.staticTexts["1 条未读"].exists, "会话列表未显示未读计数")
+        // 会话行是 Button：SwiftUI 会把行内文字合并进按钮的 accessibility label，用谓词匹配整行。
+        let encryptedRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "[加密消息]")).firstMatch
+        XCTAssertTrue(encryptedRow.waitForExistence(timeout: 4), "会话列表未显示加密会话（摘要应为 [加密消息]）")
+        XCTAssertTrue(encryptedRow.label.contains("端到端加密"), "会话行未标注端到端加密")
+        XCTAssertTrue(encryptedRow.label.contains("1 条未读"), "会话行未显示未读计数")
         sleep(1)
         attachScreenshot(named: "feedback-thread-list-e2ee")
         let closeList = app.buttons["关闭会话列表"]
@@ -203,6 +206,20 @@ final class MyVPUITests: XCTestCase {
         app.swipeUp()
         sleep(1)
         attachScreenshot(named: "feedback-form-e2ee-bottom")
+        app.terminate()
+
+        // 3) E-04 / E-05：E2EE 会话本机解不开部分消息时，用居中琥珀系统提示条替代气泡，不显示方括号占位或密文。
+        app.launchEnvironment["MYVPN_UITEST_FEEDBACK_DEMO"] = "e2ee-issue"
+        app.launch()
+        openFeedbackFromSettings()
+        XCTAssertTrue(app.staticTexts["端到端加密消息 · 本机缺少会话密钥，无法解密"].waitForExistence(timeout: 8), "无密钥消息未显示琥珀提示条")
+        XCTAssertTrue(app.staticTexts["无法解密这条消息 · 密钥不匹配或内容已损坏"].exists, "解密失败消息未显示琥珀提示条")
+        XCTAssertTrue(app.staticTexts["端到端加密已启用 · 本机无法解密部分消息（密钥缺失或不匹配）"].exists, "解密异常时脚注未切换为琥珀异常文案")
+        XCTAssertTrue(app.staticTexts["好的，我来帮你排查。"].exists, "可解密的消息不应受影响")
+        XCTAssertFalse(app.staticTexts["[端到端加密消息，本机密钥不可用]"].exists, "不得再以方括号占位串当正文")
+        XCTAssertTrue(app.staticTexts["端到端加密已启用"].exists, "右下状态仍应显示端到端加密已启用")
+        sleep(1)
+        attachScreenshot(named: "feedback-chat-e2ee-decrypt-issue")
         app.terminate()
     }
 
