@@ -152,6 +152,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # 把 xcresult 里的 XCTAttachment 截图导出成独立 PNG，非 macOS 机器也能直接查看。
+      - name: Export UI test screenshots
+        if: always()
+        run: |
+          rm -rf ui-screenshots && mkdir -p ui-screenshots
+          xcrun xcresulttool export attachments --path build-uitests/MyVPUITests.xcresult --output-path ui-screenshots || echo "截图导出失败（非致命）"
+          ls -la ui-screenshots | head -80 || true
+          head -c 6000 ui-screenshots/manifest.json 2>/dev/null || true
+
+      - name: Upload UI test screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-screenshots
+          path: ui-screenshots
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Build (unsigned)
         run: |
           set -o pipefail

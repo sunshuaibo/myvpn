@@ -78,4 +78,38 @@ final class MyVPUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+
+    // 进入设置 → 问题反馈，抓取反馈页渲染后的真实模拟器截图（表单或会话列表由后端数据决定）。
+    // 只断言页面渲染成功，不依赖网络里的具体数据，避免后端抖动导致 CI 误红。
+    func testFeedbackScreen() {
+        app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 20))
+        app.tabBars.buttons["设置"].tap()
+
+        let link = app.buttons["问题反馈"].firstMatch
+        var scrolls = 0
+        while !(link.exists && link.isHittable) && scrolls < 6 {
+            app.swipeUp()
+            scrolls += 1
+        }
+        XCTAssertTrue(link.waitForExistence(timeout: 3), "设置页缺少问题反馈入口")
+        link.tap()
+
+        let form = app.staticTexts["遇到什么问题了吗？"]
+        let start = app.staticTexts["遇到问题了吗？"]
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline && !(form.exists || start.exists) {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        XCTAssertTrue(form.exists || start.exists, "反馈页未渲染")
+        // 等类型列表 / 会话详情从后端返回后截图。
+        sleep(4)
+        attachScreenshot(named: "feedback-screen")
+        if form.exists {
+            app.swipeUp()
+            sleep(1)
+            attachScreenshot(named: "feedback-screen-scrolled")
+        }
+    }
 }
