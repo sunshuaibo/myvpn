@@ -117,4 +117,34 @@ final class MyVPUITests: XCTestCase {
         back.tap()
         XCTAssertTrue(app.staticTexts["分流模式"].waitForExistence(timeout: 6), "返回按钮没有回到设置页")
     }
+
+    // 用 Debug-only 演示数据渲染会话页，分别截取普通会话与端到端加密会话，用于和设计稿比对。
+    func testFeedbackConversationDesignScreenshots() {
+        for mode in ["server", "e2ee"] {
+            app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
+            app.launchEnvironment["MYVPN_UITEST_FEEDBACK_DEMO"] = mode
+            app.launch()
+            XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 20))
+            app.tabBars.buttons["设置"].tap()
+
+            let link = app.buttons["问题反馈"].firstMatch
+            var scrolls = 0
+            while !(link.exists && link.isHittable) && scrolls < 6 {
+                app.swipeUp()
+                scrolls += 1
+            }
+            XCTAssertTrue(link.waitForExistence(timeout: 3), "设置页缺少问题反馈入口")
+            link.tap()
+
+            XCTAssertTrue(app.staticTexts["已附带诊断信息"].waitForExistence(timeout: 8), "反馈会话未渲染")
+            sleep(1)
+            attachScreenshot(named: mode == "e2ee" ? "feedback-chat-e2ee" : "feedback-chat-server")
+
+            let back = app.buttons["返回"].firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 3), "会话页缺少返回按钮")
+            back.tap()
+            XCTAssertTrue(app.staticTexts["分流模式"].waitForExistence(timeout: 6), "返回按钮没有回到设置页")
+            app.terminate()
+        }
+    }
 }

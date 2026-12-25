@@ -26,6 +26,9 @@ struct FBThread {
     let id: Int
     let categoryName: String
     let deviceModel: String
+    let appVersion: String
+    let platform: String
+    let nodeName: String
     let filePermissionImage: Bool
     let filePermissionFile: Bool
     let filePermissionVideo: Bool
@@ -33,10 +36,23 @@ struct FBThread {
     let videoMaxMB: Int
     let lastError: String
     let encryptionMode: String
+    let createdAt: String
 }
 
 
-enum FBError: Error { case noAdminKey, cryptoFailed, attachmentsDisabled }
+enum FBError: LocalizedError {
+    case noAdminKey, cryptoFailed, attachmentsDisabled
+    case server(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .noAdminKey: return "管理员尚未配置加密密钥"
+        case .cryptoFailed: return "加密失败，请重试"
+        case .attachmentsDisabled: return "端到端加密会话暂不支持附件"
+        case .server(let message): return message
+        }
+    }
+}
 
 enum RSA {
     static func b64url(_ value: String) -> Data? {
@@ -102,6 +118,16 @@ enum FBAES {
 enum FBService {
     private static let base = ServiceEndpoint.backendBase
     static var deviceId: String { DeviceHeartbeat.deviceID() }
+    static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.39" }
+
+    private static func error(from data: Data, status: Int) -> Error {
+        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let error = root["error"] as? [String: Any],
+           let message = error["message"] as? String, !message.isEmpty {
+            return FBError.server(message)
+        }
+        return URLError(.badServerResponse)
+    }
 
     static func json(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
         guard let url = URL(string: base + path) else { throw URLError(.badURL) }
@@ -113,7 +139,8 @@ enum FBService {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else { throw error(from: data, status: http.statusCode) }
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
@@ -142,13 +169,29 @@ enum FBService {
         return root["ticket"] as? String ?? ""
     }
 
-    static func create(categoryId: Int, description: String, contact: String, image: Data?) async throws -> Int {
-        var fields: [(String, String)] = [
-            ("deviceId", deviceId), ("categoryId", String(categoryId)), ("description", description), ("contact", contact),
-            ("platform", "ios"), ("appVersion", appVersion), ("deviceModel", DeviceHeartbeat.modelIdentifier()),
-            ("nodeName", UserDefaults.standard.string(forKey: "vpn.lastNodeName") ?? ""), ("lastError", AppGroup.defaults.string(forKey: "vpn.lastError") ?? "")
+    private static func diagnosticFields() -> [(String, String)] {
+        [
+            ("deviceId", deviceId),
+            ("platform", "ios"),
+            ("appVersion", appVersion),
+            ("deviceModel", DeviceHeartbeat.modelIdentifier()),
+            ("nodeName", UserDefaults.standard.string(forKey: "vpn.lastNodeName") ?? ""),
+            ("lastError", AppGroup.defaults.string(forKey: "vpn.lastError") ?? "")
         ]
-        let root = try await multipart(path: "/api/feedback/threads", fields: &fields, file: image.map { ($0, "image.jpg", "image/jpeg") })
+    }
+
+    static func create(categoryId: Int, description: String, contact: String, image: Data?) async throws -> Int {
+        var payload = diagnosticFields()
+        payload.append(contentsOf: [("categoryId", String(categoryId)), ("description", description), ("contact", contact)])
+        let root: [String: Any]
+        if let image {
+            var fields = payload
+            root = try await multipart(path: "/api/feedback/threads", fields: &fields, file: (image, "image.jpg", "image/jpeg"))
+        } else {
+            var body: [String: Any] = [:]
+            for (key, value) in payload { body[key] = value }
+            root = try await json("/api/feedback/threads", method: "POST", body: body)
+        }
         guard let thread = root["thread"] as? [String: Any], let id = (thread["id"] as? NSNumber)?.intValue else { throw URLError(.cannotParseResponse) }
         return id
     }
@@ -183,7 +226,13 @@ enum FBService {
             envelopes.append(["adminKeyId": id, "ephemeralKey": "rsa-oaep-256", "nonce": Data((0..<12).map { _ in UInt8.random(in: 0...255) }).base64EncodedString(), "ciphertext": cipher.base64EncodedString()])
         }
         let box = try AES.GCM.seal(Data(description.utf8), using: aes)
-        let payload: [String: Any] = ["deviceId": deviceId, "categoryId": categoryId, "contact": contact, "platform": "ios", "appVersion": appVersion, "deviceModel": DeviceHeartbeat.modelIdentifier(), "envelopes": envelopes, "ciphertext": (box.ciphertext + box.tag).base64EncodedString(), "nonce": Data(box.nonce).base64EncodedString()]
+        var payload: [String: Any] = [:]
+        for (key, value) in diagnosticFields() { payload[key] = value }
+        payload["categoryId"] = categoryId
+        payload["contact"] = contact
+        payload["envelopes"] = envelopes
+        payload["ciphertext"] = (box.ciphertext + box.tag).base64EncodedString()
+        payload["nonce"] = Data(box.nonce).base64EncodedString()
         let root = try await json("/api/feedback/threads/e2ee", method: "POST", body: payload)
         guard let thread = root["thread"] as? [String: Any], let id = (thread["id"] as? NSNumber)?.intValue else { throw URLError(.cannotParseResponse) }
         return id
@@ -206,14 +255,15 @@ enum FBService {
         _ = try await json("/api/feedback/threads/\(threadId)/messages", method: "POST", body: ["deviceId": deviceId, "ciphertext": ciphertext, "nonce": nonce])
     }
 
-    private static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.39" }
     private static func q(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "" }
     private static func parseThread(from item: [String: Any]) -> FBThread? {
         guard let id = (item["id"] as? NSNumber)?.intValue else { return nil }
         return FBThread(id: id, categoryName: item["categoryName"] as? String ?? "其他", deviceModel: item["deviceModel"] as? String ?? "iPhone",
+                        appVersion: item["appVersion"] as? String ?? "", platform: item["platform"] as? String ?? "ios", nodeName: item["nodeName"] as? String ?? "",
                         filePermissionImage: item["filePermissionImage"] as? Bool ?? false, filePermissionFile: item["filePermissionFile"] as? Bool ?? false,
                         filePermissionVideo: item["filePermissionVideo"] as? Bool ?? false, fileMaxMB: (item["fileMaxMB"] as? NSNumber)?.intValue ?? 5,
-                        videoMaxMB: (item["videoMaxMB"] as? NSNumber)?.intValue ?? 30, lastError: item["lastError"] as? String ?? "", encryptionMode: item["encryptionMode"] as? String ?? "server")
+                        videoMaxMB: (item["videoMaxMB"] as? NSNumber)?.intValue ?? 30, lastError: item["lastError"] as? String ?? "",
+                        encryptionMode: item["encryptionMode"] as? String ?? "server", createdAt: item["createdAt"] as? String ?? "")
     }
     private static func message(from item: [String: Any]) -> FBMessage? {
         guard let id = (item["id"] as? NSNumber)?.intValue else { return nil }
@@ -240,7 +290,8 @@ enum FBService {
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else { throw error(from: data, status: http.statusCode) }
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 }
@@ -254,6 +305,8 @@ struct FeedbackView: View {
     @State private var activeThread: FBThread?
     @State private var messages: [FBMessage] = []
     @State private var showNew = false
+    @State private var didLoad = false
+    @State private var draft = ""
     @State private var reply = ""
     @State private var categoryId = 0
     @State private var contact = ""
@@ -264,220 +317,1116 @@ struct FeedbackView: View {
     @State private var attachmentMime = ""
     @State private var photoItem: PhotosPickerItem?
     @State private var showFileImporter = false
+    @State private var showDiagnostics = false
     @State private var socket: URLSessionWebSocketTask?
     @State private var socketGeneration = UUID()
+    @State private var socketConnected = false
     @FocusState private var replyFocused: Bool
-    private let bg = Color(red: 0.02, green: 0.035, blue: 0.03)
-    private let card = Color(red: 0.055, green: 0.09, blue: 0.08)
-    private let line = Color.white.opacity(0.10)
-    private let accent = Color(red: 0.23, green: 0.89, blue: 0.64)
-    private let muted = Color(red: 0.55, green: 0.65, blue: 0.61)
+
+    // 与 design/feedback-ui.html、design/feedback-chat-ui.html 对齐的色板
+    private let bg = Color(red: 0.0196, green: 0.0314, blue: 0.0275)        // #050807
+    private let card = Color(red: 0.051, green: 0.0784, blue: 0.0706)       // #0D1412
+    private let dividerColor = Color(red: 0.69, green: 0.878, blue: 0.816)
+    private let accent = Color(red: 0.231, green: 0.89, blue: 0.643)        // #3BE3A4
+    private let accentLight = Color(red: 0.463, green: 0.957, blue: 0.765)  // #76F4C3
+    private let textPrimary = Color(red: 0.933, green: 0.969, blue: 0.953)  // #EEF7F3
+    private let muted = Color(red: 0.561, green: 0.639, blue: 0.608)        // #8FA39B
+    private let dim = Color(red: 0.38, green: 0.463, blue: 0.427)           // #61766D
+    private let userInk = Color(red: 0.016, green: 0.125, blue: 0.09)       // #042017
+    private let danger = Color(red: 1, green: 0.545, blue: 0.545)
+    private var line: Color { dividerColor.opacity(0.11) }
+    private var lineBright: Color { dividerColor.opacity(0.13) }
+    private var FBServiceBase: String { ServiceEndpoint.backendBase }
 
     var body: some View {
         ZStack {
-            RadialGradient(colors: [Color(red: 0.05, green: 0.24, blue: 0.18).opacity(0.42), bg], center: .topTrailing, startRadius: 10, endRadius: 460).ignoresSafeArea()
+            screenBackground
             VStack(spacing: 0) {
                 topBar
-                if showNew { newForm } else if let thread = activeThread { chat(thread) } else { startView }
+                content
             }
         }
         .preferredColorScheme(.dark)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("完成") { replyFocused = false }.foregroundStyle(accent) } }
         .task { await initialLoad() }
         .onDisappear { replyFocused = false; stopSocket() }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in handleFileImport(result) }
+        .sheet(isPresented: $showDiagnostics) {
+            diagnosticsSheet
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    // MARK: - 骨架
+
+    private var screenBackground: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.027, green: 0.063, blue: 0.051), bg], startPoint: .top, endPoint: .bottom)
+            RadialGradient(colors: [accent.opacity(0.15), accent.opacity(0)], center: .topTrailing, startRadius: 8, endRadius: 480)
+        }
+        .ignoresSafeArea()
+    }
+
+    private var isChatVisible: Bool { didLoad && !showNew && activeThread != nil }
+
+    @ViewBuilder private var content: some View {
+        if !didLoad {
+            loadingView
+        } else if showNew {
+            newForm
+        } else if let thread = activeThread {
+            chat(thread)
+        } else {
+            startView
+        }
+    }
+
+    private var backButton: some View {
+        Button { replyFocused = false; dismiss() } label: {
+            Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(red: 0.84, green: 0.90, blue: 0.875)).frame(width: 36, height: 36).background(Color.white.opacity(0.055)).clipShape(Circle()).overlay(Circle().stroke(Color.white.opacity(0.075), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("返回")
     }
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            Button { replyFocused = false; dismiss() } label: {
-                Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(red: 0.86, green: 0.96, blue: 0.92)).frame(width: 38, height: 38).background(Color.white.opacity(0.06)).clipShape(Circle())
+        Group {
+            if isChatVisible, let thread = activeThread {
+                HStack(spacing: 10) {
+                    backButton
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("问题反馈").font(.system(size: 17, weight: .bold)).foregroundStyle(textPrimary)
+                        HStack(spacing: 5) {
+                            Circle().fill(accent).frame(width: 6, height: 6).shadow(color: accent.opacity(0.8), radius: 4)
+                            Text("管理员在线 · 实时会话").font(.system(size: 10, weight: .medium)).foregroundStyle(Color(red: 0.486, green: 0.639, blue: 0.561))
+                        }
+                    }
+                    Spacer(minLength: 6)
+                    Text(thread.categoryName).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(red: 0.725, green: 0.914, blue: 0.835)).lineLimit(1).padding(.horizontal, 9).padding(.vertical, 5).background(accent.opacity(0.08)).clipShape(Capsule()).overlay(Capsule().stroke(accent.opacity(0.18), lineWidth: 1))
+                    Button { startNewFeedback() } label: {
+                        Image(systemName: "square.and.pencil").font(.system(size: 13, weight: .semibold)).foregroundStyle(accent).frame(width: 30, height: 30).background(Color.white.opacity(0.055)).clipShape(Circle()).overlay(Circle().stroke(Color.white.opacity(0.075), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("新建反馈")
+                }
+            } else {
+                ZStack {
+                    Text("问题反馈").font(.system(size: 17, weight: .bold)).foregroundStyle(textPrimary)
+                    HStack {
+                        backButton
+                        Spacer()
+                        if didLoad && showNew {
+                            Button("诊断报告") { replyFocused = false; showDiagnostics = true }
+                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(accent).padding(.horizontal, 4).padding(.vertical, 8).buttonStyle(.plain)
+                        } else {
+                            Color.clear.frame(width: 56, height: 1)
+                        }
+                    }
+                }
             }
-            .accessibilityLabel("返回")
-            Text("问题反馈").font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
-            Spacer()
-            if let thread = activeThread, thread.encryptionMode == "e2ee" {
-                Label("端到端加密", systemImage: "lock.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(accent).padding(.horizontal, 9).padding(.vertical, 5).background(accent.opacity(0.10)).clipShape(Capsule()).overlay(Capsule().stroke(accent.opacity(0.2), lineWidth: 1))
-            } else if !showNew {
-                Button("新建反馈") { replyFocused = false; showNew = true; activeThread = nil; messages = [] }.font(.system(size: 12, weight: .semibold)).foregroundStyle(accent)
-            }
-        }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 8)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+    }
+
+    private var loadingView: some View {
+        VStack(spacing: 12) {
+            ProgressView().tint(accent)
+            Text("正在加载反馈…").font(.system(size: 12)).foregroundStyle(muted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var startView: some View {
         VStack(spacing: 14) {
-            Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 38)).foregroundStyle(accent)
-            Text("遇到问题了吗？").font(.headline).foregroundStyle(.white)
-            Text("选一个问题类型，简单描述一下。我们会带上必要的连接诊断信息，帮你尽快排查。").font(.footnote).foregroundStyle(muted).multilineTextAlignment(.center).padding(.horizontal, 32)
-            Button("新建问题反馈") { showNew = true }.font(.subheadline.weight(.semibold)).foregroundStyle(Color.black).padding(.horizontal, 20).frame(height: 44).background(accent).clipShape(RoundedRectangle(cornerRadius: 14))
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 36)).foregroundStyle(accent)
+            Text("遇到问题了吗？").font(.system(size: 18, weight: .bold)).foregroundStyle(textPrimary)
+            Text("选一个问题类型，简单描述一下。我们会带上必要的连接诊断信息，帮你尽快排查。").font(.system(size: 12)).foregroundStyle(muted).multilineTextAlignment(.center).lineSpacing(3).padding(.horizontal, 34)
+            if let errorMessage {
+                Text(errorMessage).font(.system(size: 12)).foregroundStyle(danger).multilineTextAlignment(.center).padding(.horizontal, 24)
+            }
+            Button { startNewFeedback() } label: {
+                Text("新建问题反馈").font(.system(size: 14, weight: .bold)).foregroundStyle(userInk).padding(.horizontal, 22).frame(height: 44).background(LinearGradient(colors: [accentLight, accent], startPoint: .topLeading, endPoint: .bottomTrailing)).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            Button("重新加载") { Task { didLoad = false; await initialLoad() } }.font(.system(size: 12, weight: .semibold)).foregroundStyle(accent).buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12)).foregroundStyle(danger)
+            Text(message).font(.system(size: 12)).foregroundStyle(Color(red: 1, green: 0.71, blue: 0.71)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(Color(red: 1, green: 0.35, blue: 0.35).opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color(red: 1, green: 0.45, blue: 0.45).opacity(0.18), lineWidth: 1))
+    }
+
+    // MARK: - 新建反馈表单
+
+    private var canSubmit: Bool {
+        !sending && categoryId > 0 && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var newForm: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("遇到什么问题了吗？").font(.system(size: 26, weight: .heavy)).foregroundStyle(.white)
-                Text("选一个问题类型，简单描述一下。我们会带上必要的连接诊断信息。").font(.footnote).foregroundStyle(muted).lineSpacing(3)
-                if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(Color(red: 1, green: 0.55, blue: 0.55)) }
-                glassCard {
-                    VStack(alignment: .leading, spacing: 10) {
-                        sectionTitle("问题类型", hint: "必选")
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
-                            ForEach(types) { type in
-                                Button { categoryId = type.id } label: { Text(type.name).font(.system(size: 12, weight: categoryId == type.id ? .bold : .medium)).foregroundStyle(categoryId == type.id ? Color.black : muted).frame(maxWidth: .infinity).frame(height: 34).background(categoryId == type.id ? accent : Color.white.opacity(0.035)).clipShape(RoundedRectangle(cornerRadius: 11)).overlay(RoundedRectangle(cornerRadius: 11).stroke(categoryId == type.id ? Color.clear : line, lineWidth: 1)) }
-                            }
-                        }.onAppear { if categoryId == 0 { categoryId = types.first?.id ?? 0 } }
-                    }
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    (Text("遇到什么").foregroundColor(textPrimary) + Text("问题").foregroundColor(accent) + Text("了吗？").foregroundColor(textPrimary))
+                        .font(.system(size: 27, weight: .heavy))
+                    Text("选一个问题类型，简单描述一下。我们会带上必要的连接诊断信息，帮你尽快排查。").font(.system(size: 12)).foregroundStyle(muted).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                 }
-                glassCard {
-                    VStack(alignment: .leading, spacing: 0) {
-                        TextEditor(text: $reply).font(.system(size: 14)).scrollContentBackground(.hidden).background(Color.clear).frame(minHeight: 120).foregroundStyle(.white).overlay(alignment: .topLeading) { if reply.isEmpty { Text("请描述一下具体现象，例如：什么时候开始、操作了什么、有没有错误提示……").font(.footnote).foregroundStyle(muted).padding(.top, 8).padding(.leading, 5).allowsHitTesting(false) } }
-                        Divider().overlay(line)
-                        HStack { Text("已输入 \(reply.count) 字").font(.system(size: 10)).foregroundStyle(muted); Spacer(); Text("最多 500 字").font(.system(size: 10)).foregroundStyle(muted) }.padding(.top, 7)
-                    }
-                }
-                glassCard { HStack(spacing: 8) { Image(systemName: "envelope").foregroundStyle(muted); TextField("联系方式", text: $contact).foregroundStyle(.white); Text("选填").font(.caption2).foregroundStyle(muted) } }
-                glassCard {
-                    VStack(alignment: .leading, spacing: 10) {
-                        sectionTitle("图片附件", hint: "单张，可选")
-                        PhotosPicker(selection: $photoItem, matching: .images) { HStack(spacing: 10) { Image(systemName: attachments.isEmpty ? "plus" : "photo").foregroundStyle(accent); Text(attachments.isEmpty ? "添加一张图片" : "已选择图片 · 点击更换").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white); Spacer(); Text("JPG / PNG / WebP\n≤ 3MB").font(.system(size: 10)).foregroundStyle(muted).multilineTextAlignment(.trailing) }.padding(12).frame(maxWidth: .infinity).background(Color.white.opacity(0.035)).clipShape(RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(line, lineWidth: 1)) }
-                        .onChange(of: photoItem) { item in Task { if let data = try? await item?.loadTransferable(type: Data.self) { if let prepared = prepareImage(data) { attachments = [prepared]; attachmentName = "image.jpg"; attachmentMime = "image/jpeg" } else { errorMessage = "图片压缩后仍超过 3MB，请重新选择" } } } }
-                        if !attachments.isEmpty { Button("移除图片") { attachments = []; photoItem = nil }.font(.caption).foregroundStyle(Color(red: 1, green: 0.55, blue: 0.55)) }
-                    }
-                }
-                HStack(spacing: 10) { Image(systemName: "waveform.path.ecg").foregroundStyle(Color(red: 0.65, green: 0.72, blue: 1)); VStack(alignment: .leading, spacing: 3) { Text("附带诊断信息").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white); Text("设备型号、App 版本、当前节点、最近连接错误").font(.system(size: 10)).foregroundStyle(muted) }; Spacer(); Text("自动附带").font(.system(size: 9, weight: .semibold)).foregroundStyle(accent).padding(.horizontal, 7).padding(.vertical, 4).background(accent.opacity(0.09)).clipShape(Capsule()) }.padding(12).background(card.opacity(0.85)).clipShape(RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(line, lineWidth: 1))
-                Label("不会上传浏览记录、定位或其他相册图片。", systemImage: "lock").font(.system(size: 10)).foregroundStyle(muted).padding(.horizontal, 3)
-                Button { submitNew() } label: { HStack(spacing: 7) { Image(systemName: "paperplane.fill"); Text(sending ? "提交中…" : "提交反馈") }.font(.system(size: 15, weight: .bold)).foregroundStyle(Color.black).frame(maxWidth: .infinity, minHeight: 52).background(LinearGradient(colors: [Color(red: 0.42, green: 0.95, blue: 0.76), Color(red: 0.18, green: 0.82, blue: 0.60)], startPoint: .topLeading, endPoint: .bottomTrailing)).clipShape(RoundedRectangle(cornerRadius: 16)) }.disabled(sending || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || categoryId == 0).opacity((sending || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || categoryId == 0) ? 0.5 : 1)
-                Text("提交后我们会尽快查看 · MyVPN 支持").font(.system(size: 9)).foregroundStyle(muted).frame(maxWidth: .infinity)
-                if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(Color(red: 1, green: 0.55, blue: 0.55)) }
-            }.padding(.horizontal, 16).padding(.bottom, 24)
-        }.scrollDismissesKeyboard(.interactively)
+                .padding(.top, 4).padding(.horizontal, 2)
+
+                if let errorMessage { errorBanner(errorMessage) }
+
+                typeCard
+                descriptionCard
+                contactCard
+                attachmentCard
+                diagnosticsHint
+                privacyNote
+                submitButton
+
+                Text("提交后我们会尽快查看 · MyVPN 支持").font(.system(size: 9)).foregroundStyle(Color(red: 0.306, green: 0.427, blue: 0.384)).frame(maxWidth: .infinity).padding(.top, 2)
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 24)
+        }
+        .scrollDismissesKeyboard(.interactively)
     }
 
-    private func glassCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content().padding(14).frame(maxWidth: .infinity, alignment: .leading).background(LinearGradient(colors: [Color(red: 0.075, green: 0.12, blue: 0.105), card.opacity(0.95)], startPoint: .topLeading, endPoint: .bottomTrailing)).clipShape(RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).stroke(line, lineWidth: 1))
+    private var typeCard: some View {
+        glassCard(padding: 13) {
+            VStack(alignment: .leading, spacing: 10) {
+                sectionTitle("问题类型", hint: "必选")
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    ForEach(types) { type in
+                        let selected = categoryId == type.id
+                        Button { categoryId = type.id } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: iconName(for: type.name)).font(.system(size: 11, weight: .semibold))
+                                Text(type.name).font(.system(size: 11.5, weight: selected ? .bold : .medium)).lineLimit(1).minimumScaleFactor(0.8)
+                            }
+                            .foregroundStyle(selected ? userInk : Color(red: 0.663, green: 0.737, blue: 0.702))
+                            .frame(maxWidth: .infinity).frame(height: 36)
+                            .background {
+                                if selected {
+                                    LinearGradient(colors: [Color(red: 0.322, green: 0.914, blue: 0.69), Color(red: 0.184, green: 0.839, blue: 0.584)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                } else {
+                                    Color.white.opacity(0.028)
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(selected ? Color.clear : line, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if types.isEmpty {
+                    Text("暂时没有可用的问题类型，请稍后重试").font(.system(size: 11)).foregroundStyle(muted)
+                }
+            }
+        }
+    }
+
+    private func iconName(for name: String) -> String {
+        if name.contains("连接") || name.contains("网络") { return "wifi.exclamationmark" }
+        if name.contains("慢") || name.contains("速度") { return "speedometer" }
+        if name.contains("节点") { return "clock" }
+        if name.contains("通知") { return "bell" }
+        if name.contains("其他") { return "ellipsis.circle" }
+        return "bubble.left"
+    }
+
+    private var descriptionCard: some View {
+        glassCard(padding: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .topLeading) {
+                    if draft.isEmpty {
+                        Text("请描述一下具体现象，例如：什么时候开始、操作了什么、有没有错误提示……").font(.system(size: 12.5)).foregroundStyle(Color(red: 0.494, green: 0.576, blue: 0.537)).lineSpacing(4).padding(.top, 8).padding(.leading, 5).padding(.trailing, 4).allowsHitTesting(false)
+                    }
+                    TextEditor(text: $draft).font(.system(size: 13)).foregroundStyle(textPrimary).tint(accent).scrollContentBackground(.hidden).background(Color.clear).frame(minHeight: 74)
+                        .onChange(of: draft) { value in
+                            if value.count > 500 { draft = String(value.prefix(500)) }
+                        }
+                }
+                HStack {
+                    Text("已输入 \(draft.count) 字")
+                    Spacer()
+                    Text("最多 500 字")
+                }
+                .font(.system(size: 10)).foregroundStyle(dim).padding(.top, 4)
+            }
+            .padding(.horizontal, 13).padding(.top, 11).padding(.bottom, 10)
+        }
+    }
+
+    private var contactCard: some View {
+        glassCard(padding: 12) {
+            HStack(spacing: 9) {
+                Image(systemName: "envelope").font(.system(size: 13, weight: .medium)).foregroundStyle(Color(red: 0.451, green: 0.565, blue: 0.529))
+                TextField("联系方式", text: $contact).font(.system(size: 12.5)).foregroundStyle(textPrimary).tint(accent).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Text("选填 · 邮箱 / 微信").font(.system(size: 10)).foregroundStyle(dim).fixedSize()
+            }
+        }
+    }
+
+    private var attachmentCard: some View {
+        glassCard(padding: 13) {
+            VStack(alignment: .leading, spacing: 10) {
+                sectionTitle("图片附件", hint: "单张，可选")
+                HStack(spacing: 11) {
+                    attachmentPreview
+                    PhotosPicker(selection: $photoItem, matching: .images) { uploadSlot }
+                        .buttonStyle(.plain)
+                        .onChange(of: photoItem) { item in loadPhoto(item) }
+                }
+            }
+        }
+    }
+
+    private var attachmentPreview: some View {
+        ZStack(alignment: .topTrailing) {
+            attachmentThumb
+                .frame(width: 112, height: 108)
+                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(accent.opacity(0.20), lineWidth: 1))
+                .overlay(alignment: .bottomLeading) {
+                    Text("截图预览").font(.system(size: 9)).foregroundStyle(Color(red: 0.75, green: 0.91, blue: 0.847)).padding(.horizontal, 6).padding(.vertical, 3).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 5)).padding(7)
+                }
+            if !attachments.isEmpty {
+                Button { clearAttachments() } label: {
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color(red: 0.85, green: 0.90, blue: 0.875)).frame(width: 22, height: 22).background(Color.black.opacity(0.55)).clipShape(Circle()).overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(7)
+                .accessibilityLabel("移除图片")
+            }
+        }
+        .frame(width: 112, height: 108)
+    }
+
+    @ViewBuilder private var attachmentThumb: some View {
+        if let data = attachments.first, let image = UIImage(data: data) {
+            Image(uiImage: image).resizable().scaledToFill().frame(width: 112, height: 108).clipped()
+        } else {
+            placeholderThumb
+        }
+    }
+
+    private var placeholderThumb: some View {
+        ZStack(alignment: .topLeading) {
+            LinearGradient(colors: [Color(red: 0.071, green: 0.18, blue: 0.133), Color(red: 0.039, green: 0.082, blue: 0.071)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(alignment: .leading, spacing: 9) {
+                Capsule().fill(accent.opacity(0.75)).frame(width: 28, height: 6)
+                RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 1).frame(height: 42).overlay(alignment: .topLeading) {
+                    VStack(spacing: 7) {
+                        ForEach(0..<3, id: \.self) { _ in Rectangle().fill(Color.white.opacity(0.055)).frame(height: 1) }
+                    }
+                    .padding(.horizontal, 8).padding(.top, 8)
+                }
+                .padding(.trailing, 12)
+            }
+            .padding(.leading, 11).padding(.top, 12)
+        }
+    }
+
+    private var uploadSlot: some View {
+        VStack(spacing: 5) {
+            Image(systemName: "plus").font(.system(size: 13, weight: .bold)).foregroundStyle(accent).frame(width: 26, height: 26).background(accent.opacity(0.12)).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Text(attachments.isEmpty ? "添加图片" : "更换图片").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color(red: 0.78, green: 0.906, blue: 0.855))
+            Text("JPG / PNG / WebP\n不超过 3MB").font(.system(size: 9)).foregroundStyle(Color(red: 0.435, green: 0.549, blue: 0.494)).multilineTextAlignment(.center).lineSpacing(2)
+        }
+        .frame(maxWidth: .infinity).frame(height: 108)
+        .background(accent.opacity(0.035))
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(accent.opacity(0.29), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+    }
+
+    private var diagnosticsHint: some View {
+        glassCard(padding: 13) {
+            HStack(spacing: 11) {
+                Image(systemName: "waveform.path.ecg").font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(red: 0.682, green: 0.737, blue: 1)).frame(width: 28, height: 28).background(Color(red: 0.439, green: 0.561, blue: 1).opacity(0.13)).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("附带诊断信息").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color(red: 0.882, green: 0.933, blue: 0.941))
+                    Text("设备型号、App 版本、当前节点、最近一次连接错误").font(.system(size: 10.5)).foregroundStyle(muted).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                }
+                .layoutPriority(1)
+                Spacer(minLength: 4)
+                Text("自动附带").font(.system(size: 9, weight: .semibold)).foregroundStyle(accent).padding(.horizontal, 7).padding(.vertical, 4).background(accent.opacity(0.09)).clipShape(Capsule()).overlay(Capsule().stroke(accent.opacity(0.16), lineWidth: 1)).fixedSize()
+            }
+        }
+    }
+
+    private var privacyNote: some View {
+        HStack(alignment: .top, spacing: 7) {
+            Image(systemName: "lock").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(red: 0.416, green: 0.663, blue: 0.569)).padding(.top, 2)
+            Text("不会上传浏览记录、定位或其他相册图片。图片仅用于本次问题排查。").font(.system(size: 10)).foregroundStyle(dim).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 3)
+    }
+
+    private var submitButton: some View {
+        let enabled = canSubmit
+        return Button { submitNew() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "paperplane.fill").font(.system(size: 14, weight: .bold))
+                Text(sending ? "提交中…" : "提交反馈").font(.system(size: 15, weight: .bold))
+            }
+            .foregroundStyle(userInk).frame(maxWidth: .infinity).frame(height: 52)
+            .background(LinearGradient(colors: [Color(red: 0.396, green: 0.937, blue: 0.737), Color(red: 0.196, green: 0.851, blue: 0.612), Color(red: 0.141, green: 0.765, blue: 0.553)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .shadow(color: accent.opacity(enabled ? 0.18 : 0), radius: 14, x: 0, y: 8)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .padding(.top, 4)
+    }
+
+    private func glassCard<Content: View>(padding: CGFloat = 14, @ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LinearGradient(colors: [Color(red: 0.082, green: 0.125, blue: 0.11).opacity(0.92), Color(red: 0.043, green: 0.071, blue: 0.063).opacity(0.95)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(line, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 8)
     }
 
     private func sectionTitle(_ title: String, hint: String) -> some View {
-        HStack { HStack(spacing: 7) { Circle().fill(accent).frame(width: 6, height: 6); Text(title).font(.system(size: 12, weight: .bold)).foregroundStyle(.white) }; Spacer(); Text(hint).font(.system(size: 10)).foregroundStyle(muted) }
+        HStack {
+            HStack(spacing: 8) {
+                Circle().fill(accent).frame(width: 6, height: 6).shadow(color: accent.opacity(0.75), radius: 4)
+                Text(title).font(.system(size: 13, weight: .bold)).foregroundStyle(Color(red: 0.898, green: 0.949, blue: 0.925))
+            }
+            Spacer()
+            Text(hint).font(.system(size: 10)).foregroundStyle(dim)
+        }
     }
+
+    // MARK: - 会话
 
     private func chat(_ thread: FBThread) -> some View {
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) { Text("\(thread.categoryName) · \(thread.deviceModel)").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white); Text("管理员在线 · 实时会话").font(.system(size: 9)).foregroundStyle(muted) }
-                Spacer()
-                if thread.encryptionMode == "e2ee" { Label("端到端加密", systemImage: "lock.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(accent).padding(.horizontal, 8).padding(.vertical, 4).background(accent.opacity(0.09)).clipShape(Capsule()) }
-            }.padding(.horizontal, 16).padding(.bottom, 8)
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    if thread.encryptionMode == "e2ee" { Label("端到端加密 · 仅你和管理员可读", systemImage: "lock.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(accent).padding(.horizontal, 10).padding(.vertical, 5).background(accent.opacity(0.08)).clipShape(Capsule()).overlay(Capsule().stroke(accent.opacity(0.18), lineWidth: 1)).padding(.vertical, 2) }
-                    ForEach(messages) { messageRow($0) }
-                }.padding(.horizontal, 12).padding(.vertical, 10)
-            }.scrollDismissesKeyboard(.immediately).onTapGesture { replyFocused = false }
-            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(Color(red: 1, green: 0.55, blue: 0.55)).padding(.horizontal, 14).padding(.vertical, 4) }
-            VStack(spacing: 6) {
-                if !attachments.isEmpty { HStack { Label(attachmentName, systemImage: "paperclip").font(.caption).foregroundStyle(accent); Spacer(); Button("移除") { attachments = []; photoItem = nil }.font(.caption).foregroundStyle(Color(red: 1, green: 0.55, blue: 0.55)) }.padding(.horizontal, 4) }
-                HStack(spacing: 7) {
-                    if thread.filePermissionImage && thread.encryptionMode != "e2ee" { PhotosPicker(selection: $photoItem, matching: .images) { Image(systemName: "photo").font(.system(size: 15, weight: .semibold)).foregroundStyle(accent).frame(width: 34, height: 34).background(accent.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 11)) }.onChange(of: photoItem) { item in Task { if let data = try? await item?.loadTransferable(type: Data.self), let prepared = prepareImage(data) { attachments = [prepared]; attachmentName = "image.jpg"; attachmentMime = "image/jpeg" } } } }
-                    if thread.filePermissionFile && thread.encryptionMode != "e2ee" { Button { showFileImporter = true } label: { Image(systemName: "paperclip").font(.system(size: 15, weight: .semibold)).foregroundStyle(accent).frame(width: 34, height: 34).background(accent.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 11)) }.fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in if case .success(let url) = result { let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }; if let data = try? Data(contentsOf: url) { let limit = thread.fileMaxMB * 1024 * 1024; if data.count > limit { errorMessage = "文件不能超过 \(thread.fileMaxMB)MB" } else { attachments = [data]; attachmentName = url.lastPathComponent; attachmentMime = "application/octet-stream" } } } } }
-                    TextField("输入消息…", text: $reply, axis: .vertical).lineLimit(1...4).font(.system(size: 13)).foregroundStyle(.white).focused($replyFocused).submitLabel(.send).onSubmit { replyFocused = false; sendMessage(thread) }.onChange(of: reply) { value in sendSocket(["type": "typing", "threadId": thread.id, "isTyping": !value.isEmpty]) }.padding(.horizontal, 12).padding(.vertical, 10).background(Color(red: 0.04, green: 0.065, blue: 0.055)).clipShape(RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(line, lineWidth: 1))
-                    Button { sendMessage(thread) } label: { Image(systemName: "arrow.up").font(.system(size: 15, weight: .bold)).foregroundStyle(Color(red: 0.02, green: 0.12, blue: 0.08)).frame(width: 36, height: 36).background(accent).clipShape(RoundedRectangle(cornerRadius: 12)) }.disabled(sending || (reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        if thread.encryptionMode == "e2ee" { e2eeBanner }
+                        if let first = messages.first { dayPill(for: first.createdAt) }
+                        ForEach(messages) { message in
+                            messageRow(message)
+                        }
+                        chatDiagnostics(thread)
+                        if thread.encryptionMode != "e2ee" { permissionNote(thread) }
+                        if thread.encryptionMode == "e2ee" {
+                            HStack(spacing: 4) {
+                                Image(systemName: "lock.fill").font(.system(size: 8, weight: .bold))
+                                Text("本会话消息已端到端加密").font(.system(size: 9))
+                            }
+                            .foregroundStyle(Color(red: 0.42, green: 0.576, blue: 0.522))
+                            .frame(maxWidth: .infinity)
+                        }
+                        Color.clear.frame(height: 1).id("fb-bottom")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
                 }
-                HStack { Text("WebSocket 已连接").font(.system(size: 9)).foregroundStyle(muted); Spacer(); Text(thread.encryptionMode == "e2ee" ? "端到端加密已启用" : "未开启端到端加密").font(.system(size: 9)).foregroundStyle(muted) }.padding(.horizontal, 4)
-            }.padding(.horizontal, 12).padding(.top, 9).padding(.bottom, 10).background(LinearGradient(colors: [Color.black.opacity(0.1), bg], startPoint: .top, endPoint: .bottom))
+                .scrollDismissesKeyboard(.immediately)
+                .onTapGesture { replyFocused = false }
+                .onChange(of: messages.count) { _ in scrollToBottom(proxy) }
+                .onChange(of: thread.encryptionMode) { _ in scrollToBottom(proxy) }
+                .onAppear { scrollToBottom(proxy, animated: false) }
+            }
+            if let errorMessage {
+                errorBanner(errorMessage).padding(.horizontal, 14).padding(.bottom, 6)
+            }
+            composer(thread)
         }
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("fb-bottom", anchor: .bottom) }
+            } else {
+                proxy.scrollTo("fb-bottom", anchor: .bottom)
+            }
+        }
+    }
+
+    private var e2eeBanner: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "lock.fill").font(.system(size: 9, weight: .bold))
+            Text("端到端加密 · 仅你和管理员可读").font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundStyle(Color(red: 0.494, green: 0.949, blue: 0.769))
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(accent.opacity(0.08)).clipShape(Capsule()).overlay(Capsule().stroke(accent.opacity(0.18), lineWidth: 1))
+        .frame(maxWidth: .infinity)
+    }
+
+    private func dayPill(for iso: String) -> some View {
+        Text(dayLabel(iso)).font(.system(size: 9, weight: .medium)).foregroundStyle(Color(red: 0.322, green: 0.408, blue: 0.369)).padding(.horizontal, 10).padding(.vertical, 4).background(Color.white.opacity(0.035)).clipShape(Capsule()).overlay(Capsule().stroke(Color.white.opacity(0.05), lineWidth: 1)).frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private func messageRow(_ message: FBMessage) -> some View {
         let mine = message.sender == "user"
-        VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
-            VStack(alignment: .leading, spacing: 5) {
-                if !mine { Label("MyVPN 管理员", systemImage: "person.crop.circle.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(muted) }
-                if !message.body.isEmpty { Text(message.body).font(.system(size: 13)).foregroundStyle(mine ? Color(red: 0.02, green: 0.10, blue: 0.07) : Color(red: 0.89, green: 0.95, blue: 0.92)).lineSpacing(3) }
-                if !message.attachmentUrl.isEmpty, let url = URL(string: FBServiceBase + message.attachmentUrl) {
-                    if message.attachmentType == "image" {
-                        AsyncImage(url: url) { phase in
-                            if let image = phase.image { image.resizable().scaledToFit().frame(maxWidth: 230).clipShape(RoundedRectangle(cornerRadius: 12)) }
-                            else if phase.error != nil { Text("图片加载失败").font(.caption).foregroundStyle(Color(red: 1, green: 0.55, blue: 0.55)) }
-                            else { ProgressView().tint(accent).frame(width: 160, height: 90) }
-                        }
-                    } else { Link((message.attachmentType == "video" ? "视频：" : "附件：") + message.attachmentName, destination: url).font(.caption).foregroundStyle(mine ? Color.black : accent) }
+        let hasText = !message.body.isEmpty
+        let hasAttachment = !message.attachmentUrl.isEmpty
+        if mine {
+            HStack(alignment: .top, spacing: 0) {
+                Spacer(minLength: 46)
+                VStack(alignment: .trailing, spacing: 6) {
+                    if hasText { userBubble(message) }
+                    if hasAttachment { attachmentView(message, mine: true) }
                 }
-                if mine { Text(String(message.createdAt.prefix(16)).replacingOccurrences(of: "T", with: " ")).font(.system(size: 8)).foregroundStyle(Color(red: 0.04, green: 0.25, blue: 0.18).opacity(0.75)).frame(maxWidth: .infinity, alignment: .trailing) }
             }
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(mine ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.40, green: 0.94, blue: 0.73), Color(red: 0.20, green: 0.85, blue: 0.63)], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(LinearGradient(colors: [Color(red: 0.09, green: 0.145, blue: 0.125), Color(red: 0.055, green: 0.095, blue: 0.08)], startPoint: .topLeading, endPoint: .bottomTrailing)))
-            .clipShape(RoundedRectangle(cornerRadius: 17))
-            .overlay(RoundedRectangle(cornerRadius: 17).stroke(mine ? Color.clear : line, lineWidth: 1))
-            if !mine { Text("管理员 · " + String(message.createdAt.prefix(16)).replacingOccurrences(of: "T", with: " ")).font(.system(size: 9)).foregroundStyle(muted).padding(.horizontal, 4) }
-        }.frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        } else {
+            HStack(alignment: .top, spacing: 0) {
+                adminBubble(message)
+                Spacer(minLength: 46)
+            }
+        }
     }
 
-    private var FBServiceBase: String { ServiceEndpoint.backendBase }
+    private func userBubble(_ message: FBMessage) -> some View {
+        Text(message.body)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(userInk)
+            .lineSpacing(4)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 13).padding(.top, 10).padding(.bottom, 20)
+            .background(LinearGradient(colors: [Color(red: 0.369, green: 0.925, blue: 0.714), Color(red: 0.192, green: 0.847, blue: 0.596)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(alignment: .bottomTrailing) {
+                Text(timeLabel(message.createdAt)).font(.system(size: 8)).foregroundStyle(Color(red: 0.039, green: 0.275, blue: 0.208).opacity(0.62)).padding(.trailing, 11).padding(.bottom, 6)
+            }
+    }
+
+    private func adminBubble(_ message: FBMessage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("M").font(.system(size: 9, weight: .heavy)).foregroundStyle(.white).frame(width: 20, height: 20).background(LinearGradient(colors: [Color(red: 0.498, green: 0.447, blue: 0.957), Color(red: 0.655, green: 0.6, blue: 1)], startPoint: .topLeading, endPoint: .bottomTrailing)).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Text("MyVPN 管理员").font(.system(size: 9, weight: .semibold)).foregroundStyle(Color(red: 0.49, green: 0.631, blue: 0.561))
+            }
+            if !message.body.isEmpty {
+                Text(message.body).font(.system(size: 13)).foregroundStyle(Color(red: 0.843, green: 0.902, blue: 0.875)).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+            }
+            if !message.attachmentUrl.isEmpty {
+                attachmentView(message, mine: false)
+            }
+        }
+        .padding(.horizontal, 13).padding(.top, 11).padding(.bottom, 20)
+        .background(LinearGradient(colors: [Color(red: 0.094, green: 0.133, blue: 0.122), Color(red: 0.067, green: 0.102, blue: 0.09)], startPoint: .topLeading, endPoint: .bottomTrailing))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(line, lineWidth: 1))
+        .overlay(alignment: .bottomTrailing) {
+            Text(timeLabel(message.createdAt)).font(.system(size: 8)).foregroundStyle(Color(red: 0.49, green: 0.631, blue: 0.561).opacity(0.55)).padding(.trailing, 11).padding(.bottom, 6)
+        }
+    }
+
+    @ViewBuilder private func attachmentView(_ message: FBMessage, mine: Bool) -> some View {
+        if let url = URL(string: FBServiceBase + message.attachmentUrl) {
+            if message.attachmentType == "image" {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFit().frame(maxWidth: 230, maxHeight: 240).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(mine ? accent.opacity(0.16) : Color.white.opacity(0.08), lineWidth: 1))
+                    } else if phase.error != nil {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
+                            Text("图片加载失败").font(.system(size: 11))
+                        }
+                        .foregroundStyle(Color(red: 1, green: 0.6, blue: 0.6)).padding(.horizontal, 12).padding(.vertical, 10).background(card).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(line, lineWidth: 1))
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.04))
+                            ProgressView().tint(accent)
+                        }
+                        .frame(width: 170, height: 110)
+                    }
+                }
+            } else {
+                Link(destination: url) {
+                    HStack(spacing: 6) {
+                        Image(systemName: message.attachmentType == "video" ? "play.rectangle.fill" : "paperclip").font(.system(size: 12, weight: .semibold))
+                        Text((message.attachmentType == "video" ? "视频：" : "附件：") + message.attachmentName).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    }
+                    .foregroundStyle(mine ? userInk : accent)
+                    .padding(.horizontal, 11).padding(.vertical, 8)
+                    .background(mine ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.369, green: 0.925, blue: 0.714), Color(red: 0.192, green: 0.847, blue: 0.596)], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(card))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(line, lineWidth: 1))
+                }
+            }
+        }
+    }
+
+    private func diagnosticSummary(_ thread: FBThread) -> String {
+        var parts: [String] = []
+        if !thread.deviceModel.isEmpty { parts.append(thread.deviceModel) }
+        if !thread.appVersion.isEmpty { parts.append("iOS \(thread.appVersion)") }
+        let raw = thread.lastError.trimmingCharacters(in: .whitespacesAndNewlines)
+        let short = raw.count > 60 ? String(raw.prefix(60)) + "…" : raw
+        parts.append("最近错误：" + (short.isEmpty ? "无" : short))
+        return parts.joined(separator: " · ")
+    }
+
+    private func chatDiagnostics(_ thread: FBThread) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: "waveform.path.ecg").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(red: 0.722, green: 0.765, blue: 1)).frame(width: 27, height: 27).background(Color(red: 0.455, green: 0.498, blue: 1).opacity(0.16)).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("已附带诊断信息").font(.system(size: 10, weight: .bold)).foregroundStyle(Color(red: 0.863, green: 0.898, blue: 1))
+                Text(diagnosticSummary(thread)).font(.system(size: 10)).foregroundStyle(Color(red: 0.667, green: 0.722, blue: 0.851)).lineSpacing(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 11).padding(.vertical, 10)
+        .background(Color(red: 0.349, green: 0.404, blue: 1).opacity(0.09))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color(red: 0.506, green: 0.553, blue: 1).opacity(0.15), lineWidth: 1))
+    }
+
+    private func permissionSummary(_ thread: FBThread) -> String {
+        var allowed: [String] = []
+        if thread.filePermissionImage { allowed.append("图片") }
+        if thread.filePermissionVideo { allowed.append("视频") }
+        if thread.filePermissionFile { allowed.append("文件") }
+        if allowed.isEmpty { return "管理员尚未开放附件 · 当前仅支持文字消息" }
+        if allowed.count == 3 { return "管理员已允许发送图片、视频和文件" }
+        if allowed == ["图片"] {
+            return thread.filePermissionFile ? "管理员已允许发送图片" : "管理员已允许发送图片 · 文件发送未开启"
+        }
+        if allowed == ["图片", "文件"] { return "管理员已允许发送图片和文件（≤\(thread.fileMaxMB)MB）" }
+        if allowed == ["文件"] { return "管理员已允许发送文件（≤\(thread.fileMaxMB)MB） · 图片发送未开启" }
+        return "管理员已允许发送" + allowed.joined(separator: "、")
+    }
+
+    private func permissionNote(_ thread: FBThread) -> some View {
+        Text(permissionSummary(thread)).font(.system(size: 9, weight: .medium)).foregroundStyle(Color(red: 0.82, green: 0.733, blue: 0.471)).multilineTextAlignment(.center).padding(.horizontal, 10).padding(.vertical, 5).background(Color(red: 0.933, green: 0.745, blue: 0.361).opacity(0.07)).clipShape(Capsule()).overlay(Capsule().stroke(Color(red: 0.933, green: 0.745, blue: 0.361).opacity(0.16), lineWidth: 1))
+    }
+
+    private func composerRightNote(_ thread: FBThread) -> String {
+        if thread.encryptionMode == "e2ee" { return "端到端加密已启用" }
+        var allowed: [String] = []
+        if thread.filePermissionImage { allowed.append("图片") }
+        if thread.filePermissionVideo { allowed.append("视频") }
+        if thread.filePermissionFile { allowed.append("文件") }
+        if allowed.isEmpty || (!thread.filePermissionFile && !thread.filePermissionVideo) { return "文件权限未开启" }
+        return "可发送" + allowed.joined(separator: "/")
+    }
+
+    private func composer(_ thread: FBThread) -> some View {
+        VStack(spacing: 0) {
+            if !attachments.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "paperclip").font(.system(size: 11, weight: .semibold))
+                    Text(attachmentName.isEmpty ? "已选择附件" : attachmentName).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 6)
+                    Button { clearAttachments() } label: {
+                        Text("移除").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(red: 1, green: 0.6, blue: 0.6))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .foregroundStyle(accent)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(accent.opacity(0.07))
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(accent.opacity(0.14), lineWidth: 1))
+                .padding(.horizontal, 14).padding(.bottom, 7)
+            }
+            HStack(alignment: .bottom, spacing: 6) {
+                TextField("输入消息…", text: $reply, axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(.system(size: 13))
+                    .foregroundStyle(textPrimary)
+                    .tint(accent)
+                    .focused($replyFocused)
+                    .submitLabel(.send)
+                    .onSubmit { replyFocused = false; sendMessage(thread) }
+                    .onChange(of: reply) { value in
+                        sendSocket(["type": "typing", "threadId": thread.id, "isTyping": !value.isEmpty])
+                    }
+                    .padding(.leading, 6).padding(.vertical, 7)
+                imageTool(thread)
+                fileTool(thread)
+                sendButton(thread)
+            }
+            .padding(.leading, 10).padding(.trailing, 7).padding(.vertical, 6)
+            .background(Color(red: 0.059, green: 0.09, blue: 0.078))
+            .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(lineBright, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.2), radius: 12, x: 0, y: 6)
+            .padding(.horizontal, 14)
+            HStack(spacing: 4) {
+                Text(socketConnected ? "WebSocket 已连接" : "WebSocket 连接中…")
+                Spacer()
+                Text(composerRightNote(thread))
+            }
+            .font(.system(size: 9)).foregroundStyle(Color(red: 0.302, green: 0.388, blue: 0.345)).padding(.horizontal, 18).padding(.top, 7).padding(.bottom, 8)
+        }
+        .padding(.top, 6)
+        .background(LinearGradient(colors: [bg.opacity(0), bg.opacity(0.92), bg], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom))
+    }
+
+    private func toolIcon(_ name: String, enabled: Bool) -> some View {
+        Image(systemName: name).font(.system(size: 15, weight: .semibold)).foregroundStyle(enabled ? Color(red: 0.396, green: 0.851, blue: 0.69) : Color(red: 0.275, green: 0.353, blue: 0.318)).frame(width: 31, height: 31).background(enabled ? accent.opacity(0.09) : Color.white.opacity(0.035)).clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    @ViewBuilder private func imageTool(_ thread: FBThread) -> some View {
+        if thread.filePermissionImage && thread.encryptionMode != "e2ee" {
+            PhotosPicker(selection: $photoItem, matching: .images) { toolIcon("photo", enabled: true) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("发送图片")
+                .onChange(of: photoItem) { item in loadPhoto(item) }
+        } else {
+            toolIcon("photo", enabled: false)
+        }
+    }
+
+    @ViewBuilder private func fileTool(_ thread: FBThread) -> some View {
+        if thread.filePermissionFile && thread.encryptionMode != "e2ee" {
+            Button { replyFocused = false; showFileImporter = true } label: { toolIcon("paperclip", enabled: true) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("添加文件")
+        } else {
+            toolIcon("paperclip", enabled: false)
+        }
+    }
+
+    private func sendButton(_ thread: FBThread) -> some View {
+        let canSend = !sending && !(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
+        return Button { replyFocused = false; sendMessage(thread) } label: {
+            Group {
+                if sending {
+                    ProgressView().tint(userInk).scaleEffect(0.7)
+                } else {
+                    Image(systemName: "paperplane.fill").font(.system(size: 13, weight: .bold))
+                }
+            }
+            .foregroundStyle(userInk).frame(width: 33, height: 33)
+            .background(LinearGradient(colors: [Color(red: 0.396, green: 0.937, blue: 0.737), Color(red: 0.161, green: 0.788, blue: 0.561)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSend)
+        .opacity(canSend ? 1 : 0.45)
+        .accessibilityLabel("发送消息")
+    }
+
+    // MARK: - 时间
+
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
+    }()
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f
+    }()
+    private static let clockFormatter: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "HH:mm"; return f
+    }()
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "M月d日 HH:mm"; return f
+    }()
+    private static let fullFormatter: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "yyyy年M月d日 HH:mm"; return f
+    }()
+
+    private func parseDate(_ iso: String) -> Date? {
+        Self.isoFractional.date(from: iso) ?? Self.isoPlain.date(from: iso)
+    }
+
+    private func timeLabel(_ iso: String) -> String {
+        guard let date = parseDate(iso) else { return "—" }
+        return Self.clockFormatter.string(from: date)
+    }
+
+    private func dayLabel(_ iso: String) -> String {
+        guard let date = parseDate(iso) else { return iso }
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "今天 " + Self.clockFormatter.string(from: date) }
+        if cal.isDateInYesterday(date) { return "昨天 " + Self.clockFormatter.string(from: date) }
+        if cal.isDate(date, equalTo: Date(), toGranularity: .year) { return Self.dayFormatter.string(from: date) }
+        return Self.fullFormatter.string(from: date)
+    }
+
+    // MARK: - 诊断报告
+
+    private var nodeNameForDiagnostics: String {
+        let value = UserDefaults.standard.string(forKey: "vpn.lastNodeName") ?? ""
+        return value.isEmpty ? "未选择" : value
+    }
+
+    private var lastErrorForDiagnostics: String {
+        let value = (AppGroup.defaults.string(forKey: "vpn.lastError") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? "无" : value
+    }
+
+    private func diagRow(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(title).font(.system(size: 12)).foregroundStyle(muted)
+            Spacer(minLength: 12)
+            Text(value.isEmpty ? "无" : value).font(.system(size: 12, weight: .medium)).foregroundStyle(textPrimary).multilineTextAlignment(.trailing)
+        }
+        .padding(.vertical, 11)
+    }
+
+    private var diagnosticsSheet: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("诊断报告").font(.system(size: 18, weight: .bold)).foregroundStyle(textPrimary)
+                    Spacer()
+                    Button("完成") { showDiagnostics = false }.font(.system(size: 13, weight: .semibold)).foregroundStyle(accent).buttonStyle(.plain)
+                }
+                Text("提交反馈时会自动附带以下信息，仅用于问题排查。").font(.system(size: 12)).foregroundStyle(muted).lineSpacing(3)
+                VStack(spacing: 0) {
+                    diagRow("设备型号", DeviceHeartbeat.modelIdentifier())
+                    Divider().overlay(line)
+                    diagRow("App 版本", FBService.appVersion)
+                    Divider().overlay(line)
+                    diagRow("当前节点", nodeNameForDiagnostics)
+                    Divider().overlay(line)
+                    diagRow("最近连接错误", lastErrorForDiagnostics)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 4)
+                .background(card)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(line, lineWidth: 1))
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "lock").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(red: 0.416, green: 0.663, blue: 0.569)).padding(.top, 2)
+                    Text("不会上传浏览记录、定位或其他相册图片。").font(.system(size: 10)).foregroundStyle(dim).lineSpacing(2)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(bg.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+    }
+
+    // MARK: - 数据流
 
     private func initialLoad() async {
+#if DEBUG
+        // UI 测试专用：用确定性数据渲染会话页并截图，不访问后端、不发送任何消息。
+        if isUITestingBypass(), let demo = ProcessInfo.processInfo.environment["MYVPN_UITEST_FEEDBACK_DEMO"], !demo.isEmpty {
+            loadFeedbackDemo(e2ee: demo == "e2ee")
+            return
+        }
+#endif
         do {
-            types = try await FBService.types(); if categoryId == 0 { categoryId = types.first?.id ?? 0 }
+            types = try await FBService.types()
+            if categoryId == 0 { categoryId = types.first?.id ?? 0 }
             threads = try await FBService.threads()
-            if initialThreadId > 0 { await openThread(initialThreadId) } else if let first = threads.first { await openThread(first.id) } else { showNew = true }
-        } catch { errorMessage = error.localizedDescription }
+            if initialThreadId > 0 {
+                await openThread(initialThreadId)
+            } else if let first = threads.first {
+                await openThread(first.id)
+            } else {
+                showNew = true
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        didLoad = true
+    }
+
+#if DEBUG
+    /// 只在 Debug + `-uiTesting` + `MYVPN_UITEST_FEEDBACK_DEMO` 同时满足时生效；Release 编译为空。
+    private func loadFeedbackDemo(e2ee: Bool) {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let now = Date()
+        let t0 = formatter.string(from: now.addingTimeInterval(-360))
+        let t1 = formatter.string(from: now.addingTimeInterval(-300))
+        let t2 = formatter.string(from: now.addingTimeInterval(-240))
+        types = [
+            FBType(id: 1, name: "连接失败"),
+            FBType(id: 2, name: "速度慢"),
+            FBType(id: 3, name: "节点不可用"),
+            FBType(id: 4, name: "通知问题"),
+            FBType(id: 5, name: "其他")
+        ]
+        categoryId = 1
+        let thread = FBThread(
+            id: 1024, categoryName: "连接失败", deviceModel: "iPhone Air", appVersion: FBService.appVersion,
+            platform: "ios", nodeName: "US-Reality", filePermissionImage: true, filePermissionFile: false,
+            filePermissionVideo: false, fileMaxMB: 5, videoMaxMB: 30, lastError: "节点握手超时",
+            encryptionMode: e2ee ? "e2ee" : "server", createdAt: t0
+        )
+        threads = [thread]
+        activeThread = thread
+        messages = [
+            FBMessage(id: 1, sender: "admin", body: "你好，已收到你的反馈。是只有这个节点失败，还是所有节点都连接不上？", attachmentUrl: "", attachmentName: "", attachmentType: "", createdAt: t0, userReadAt: nil, ciphertext: "", nonce: ""),
+            FBMessage(id: 2, sender: "user", body: "只有 US-Reality 连不上，其他节点可以。截图给你看。", attachmentUrl: "", attachmentName: "", attachmentType: "", createdAt: t1, userReadAt: nil, ciphertext: "", nonce: ""),
+            FBMessage(id: 3, sender: "admin", body: "看到了，日志显示节点握手超时，我们已经处理。已为你打开图片发送权限，可以继续补充截图。", attachmentUrl: "", attachmentName: "", attachmentType: "", createdAt: t2, userReadAt: nil, ciphertext: "", nonce: "")
+        ]
+        showNew = false
+        errorMessage = nil
+        socketConnected = true
+        didLoad = true
+    }
+#endif
+
+    private func startNewFeedback() {
+        replyFocused = false
+        stopSocket()
+        showNew = true
+        activeThread = nil
+        messages = []
+        errorMessage = nil
+        draft = ""
+        reply = ""
+        contact = ""
+        clearAttachments()
     }
 
     private func openThread(_ id: Int) async {
+        let ok = await loadThread(id)
+        if ok { connectSocket(threadId: id) }
+        didLoad = true
+    }
+
+    @discardableResult private func loadThread(_ id: Int) async -> Bool {
         do {
             let (thread, items) = try await FBService.threadDetail(id)
-            let plain = items.map { item -> FBMessage in guard !item.ciphertext.isEmpty else { return item }; return FBMessage(id: item.id, sender: item.sender, body: FBAES.decrypt(item, threadId: id), attachmentUrl: item.attachmentUrl, attachmentName: item.attachmentName, attachmentType: item.attachmentType, createdAt: item.createdAt, userReadAt: item.userReadAt, ciphertext: item.ciphertext, nonce: item.nonce) }
-            activeThread = thread; messages = plain; showNew = false; errorMessage = nil; await FBService.markRead(id); connectSocket(threadId: id)
-        } catch { errorMessage = error.localizedDescription }
+            let plain = items.map { item -> FBMessage in
+                guard !item.ciphertext.isEmpty else { return item }
+                return FBMessage(id: item.id, sender: item.sender, body: FBAES.decrypt(item, threadId: id), attachmentUrl: item.attachmentUrl, attachmentName: item.attachmentName, attachmentType: item.attachmentType, createdAt: item.createdAt, userReadAt: item.userReadAt, ciphertext: item.ciphertext, nonce: item.nonce)
+            }
+            activeThread = thread
+            messages = plain
+            showNew = false
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    private func clearAttachments() {
+        attachments = []
+        attachmentName = ""
+        attachmentMime = ""
+        photoItem = nil
     }
 
     private func submitNew() {
-        guard categoryId > 0 else { return }; sending = true
+        guard categoryId > 0 else { return }
+        let note = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty else { return }
+        let contactValue = contact.trimmingCharacters(in: .whitespacesAndNewlines)
+        sending = true
         Task {
             do {
                 var id = 0
                 let admins = try await FBService.adminE2EEKeys()
-                if attachments.isEmpty && !admins.isEmpty, let aes = try? SymmetricKey(size: .bits256) { id = try await FBService.createE2EE(categoryId: categoryId, description: reply, contact: contact, aes: aes); FBKeychain.save(id: id, key: aes.withUnsafeBytes { Data($0) }) } else { id = try await FBService.create(categoryId: categoryId, description: reply, contact: contact, image: attachments.first) }
-                reply = ""; contact = ""; attachments = []; await openThread(id)
-            } catch { errorMessage = error.localizedDescription }; sending = false
+                if attachments.isEmpty && !admins.isEmpty, let aes = try? SymmetricKey(size: .bits256) {
+                    id = try await FBService.createE2EE(categoryId: categoryId, description: note, contact: contactValue, aes: aes)
+                    FBKeychain.save(id: id, key: aes.withUnsafeBytes { Data($0) })
+                } else {
+                    id = try await FBService.create(categoryId: categoryId, description: note, contact: contactValue, image: attachments.first)
+                }
+                draft = ""
+                contact = ""
+                clearAttachments()
+                await openThread(id)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            sending = false
         }
     }
 
     private func sendMessage(_ thread: FBThread) {
-        let body = reply.trimmingCharacters(in: .whitespacesAndNewlines); sending = true
+        let body = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sending, !body.isEmpty || !attachments.isEmpty else { return }
+        sending = true
+        let imageData = attachments.first
+        let name = attachmentName
+        let mime = attachmentMime
         Task {
             do {
-                if thread.encryptionMode == "e2ee" { if !attachments.isEmpty { throw FBError.attachmentsDisabled }; let (cipher, nonce) = try FBAES.encrypt(body, threadId: thread.id); try await FBService.sendEncrypted(threadId: thread.id, deviceId: FBService.deviceId, ciphertext: cipher, nonce: nonce) } else { try await FBService.send(threadId: thread.id, body: body, attachment: attachments.first, filename: attachmentName, mime: attachmentMime) }
-                reply = ""; attachments = []; photoItem = nil; replyFocused = false; sendSocket(["type": "typing", "threadId": thread.id, "isTyping": false]); await openThread(thread.id)
-            } catch { errorMessage = error.localizedDescription }; sending = false
+                if thread.encryptionMode == "e2ee" {
+                    if imageData != nil { throw FBError.attachmentsDisabled }
+                    let (cipher, nonce) = try FBAES.encrypt(body, threadId: thread.id)
+                    try await FBService.sendEncrypted(threadId: thread.id, deviceId: FBService.deviceId, ciphertext: cipher, nonce: nonce)
+                } else {
+                    try await FBService.send(threadId: thread.id, body: body, attachment: imageData, filename: name, mime: mime)
+                }
+                reply = ""
+                clearAttachments()
+                replyFocused = false
+                sendSocket(["type": "typing", "threadId": thread.id, "isTyping": false])
+                await loadThread(thread.id)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            sending = false
         }
     }
 
-    private func connectSocket(threadId: Int) {
-        stopSocket(); let generation = UUID(); socketGeneration = generation
+    private func loadPhoto(_ item: PhotosPickerItem?) {
+        guard let item else { return }
         Task {
-            do { let ticket = try await FBService.ticket(); guard let url = URL(string: ServiceEndpoint.backendBase.replacingOccurrences(of: "https://", with: "wss://") + "/ws/feedback?ticket=" + (ticket.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")) else { return }; let task = URLSession.shared.webSocketTask(with: url); socket = task; task.resume(); Task { while socketGeneration == generation, let task = socket { sendRaw(task, ["type": "presence", "threadId": threadId, "inChat": true]); try? await Task.sleep(nanoseconds: 5_000_000_000) } }; Task { await receiveLoop(task, generation: generation) } } catch { }
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    errorMessage = "无法读取所选图片，请重新选择"
+                    return
+                }
+                guard let prepared = prepareImage(data) else {
+                    errorMessage = "图片压缩后仍超过 3MB，请重新选择"
+                    return
+                }
+                attachments = [prepared]
+                attachmentName = "image.jpg"
+                attachmentMime = "image/jpeg"
+                errorMessage = nil
+            } catch {
+                errorMessage = "读取图片失败，请重试"
+            }
+        }
     }
 
-    private func stopSocket() { socket?.cancel(with: .normalClosure, reason: nil); socket = nil }
+    private func handleFileImport(_ result: Result<URL, Error>) {
+        guard let thread = activeThread else { return }
+        guard case .success(let url) = result else { return }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let limit = thread.fileMaxMB * 1024 * 1024
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+            if let size = values?.fileSize, size > limit {
+                errorMessage = "文件不能超过 \(thread.fileMaxMB)MB"
+                return
+            }
+            let data = try Data(contentsOf: url)
+            guard data.count <= limit else {
+                errorMessage = "文件不能超过 \(thread.fileMaxMB)MB"
+                return
+            }
+            attachments = [data]
+            attachmentName = url.lastPathComponent.isEmpty ? "attachment" : url.lastPathComponent
+            attachmentMime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            errorMessage = nil
+        } catch {
+            errorMessage = "读取文件失败，请重试"
+        }
+    }
+
+    // MARK: - WebSocket
+
+    private func connectSocket(threadId: Int) {
+        stopSocket()
+        let generation = socketGeneration
+        Task {
+            do {
+                let ticket = try await FBService.ticket()
+                guard socketGeneration == generation, !ticket.isEmpty else { return }
+                let base = ServiceEndpoint.backendBase
+                    .replacingOccurrences(of: "https://", with: "wss://")
+                    .replacingOccurrences(of: "http://", with: "ws://")
+                guard let encoded = ticket.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed), let url = URL(string: base + "/ws/feedback?ticket=" + encoded) else { return }
+                let task = URLSession.shared.webSocketTask(with: url)
+                socket = task
+                task.resume()
+                Task {
+                    while socketGeneration == generation {
+                        sendRaw(task, ["type": "presence", "threadId": threadId, "inChat": true])
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    }
+                }
+                Task { await receiveLoop(task, generation: generation) }
+            } catch {
+                if socketGeneration == generation { socketConnected = false }
+            }
+        }
+    }
+
+    private func stopSocket() {
+        socketGeneration = UUID()
+        socketConnected = false
+        socket?.cancel(with: .normalClosure, reason: nil)
+        socket = nil
+    }
 
     private func receiveLoop(_ task: URLSessionWebSocketTask, generation: UUID) async {
         while socketGeneration == generation {
-            do { let message = try await task.receive(); let data: Data? = { if case .string(let text) = message { return text.data(using: .utf8) } else if case .data(let data) = message { return data }; return nil }(); guard let data, let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }; let type = root["type"] as? String ?? ""; if ["message.new", "thread.read", "thread.permissions"].contains(type) { if let threadId = (root["threadId"] as? NSNumber)?.intValue { await openThread(threadId) } } } catch { break }
+            do {
+                let message = try await task.receive()
+                guard socketGeneration == generation else { break }
+                let data: Data? = {
+                    if case .string(let text) = message { return text.data(using: .utf8) }
+                    if case .data(let payload) = message { return payload }
+                    return nil
+                }()
+                guard let data, let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                let type = root["type"] as? String ?? ""
+                if type == "connected" {
+                    socketConnected = true
+                    continue
+                }
+                if type == "pong" { continue }
+                if ["message.new", "thread.read", "thread.permissions", "thread.e2ee"].contains(type), let threadId = (root["threadId"] as? NSNumber)?.intValue {
+                    // 只刷新当前正在查看的会话，避免别的会话事件把界面切走。
+                    if threadId == activeThread?.id, !showNew {
+                        await loadThread(threadId)
+                    }
+                }
+            } catch {
+                break
+            }
         }
+        if socketGeneration == generation { socketConnected = false }
     }
 
-    private func sendSocket(_ payload: [String: Any]) { guard let task = socket else { return }; sendRaw(task, payload) }
-    private func sendRaw(_ task: URLSessionWebSocketTask, _ payload: [String: Any]) { if let data = try? JSONSerialization.data(withJSONObject: payload), let text = String(data: data, encoding: .utf8) { task.send(.string(text)) { _ in } } }
+    private func sendSocket(_ payload: [String: Any]) {
+        guard let task = socket else { return }
+        sendRaw(task, payload)
+    }
+
+    private func sendRaw(_ task: URLSessionWebSocketTask, _ payload: [String: Any]) {
+        if let data = try? JSONSerialization.data(withJSONObject: payload), let text = String(data: data, encoding: .utf8) {
+            task.send(.string(text)) { _ in }
+        }
+    }
 }
 
+/// 相册选图统一转成 JPEG 并压到 3MB 以内：服务端只接受 JPG / PNG / WebP，
+/// 而 iOS 相册常见 HEIC，直接原样上传会导致后台无法预览。
 private func prepareImage(_ data: Data) -> Data? {
-    if data.count <= 3 * 1024 * 1024 { return data }
     guard let image = UIImage(data: data) else { return nil }
-    for quality in stride(from: 0.88, through: 0.45, by: -0.1) {
-        if let compressed = image.jpegData(compressionQuality: quality), compressed.count <= 3 * 1024 * 1024 { return compressed }
+    let limit = 3 * 1024 * 1024
+    var candidate = image
+    let longest = max(image.size.width, image.size.height)
+    if longest > 2048 {
+        let scale = 2048 / longest
+        let target = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        candidate = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
+    let qualities: [CGFloat] = [0.86, 0.76, 0.66, 0.56, 0.46, 0.36]
+    for quality in qualities {
+        if let jpeg = candidate.jpegData(compressionQuality: quality), jpeg.count <= limit { return jpeg }
     }
     return nil
 }
