@@ -1,0 +1,1252 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const esc = (value = '') => String(value).replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
+const adminIndex = location.pathname.indexOf('/admin');
+const BASE_PATH = adminIndex >= 0 ? location.pathname.slice(0, adminIndex).replace(/\/$/, '') : '';
+const API_ROOT = `${BASE_PATH}/api`;
+const state = {
+  accessToken: localStorage.getItem('myvpn.accessToken'),
+  refreshToken: localStorage.getItem('myvpn.refreshToken'),
+  user: null, view: 'overview', users: [], nodes: [], subscriptions: [], patches: [],
+  tokens: {}, pages: { users: 1, nodes: 1, subscriptions: 1, patches: 1, audit: 1, analytics: 1, announcements: 1, 'client-config': 1, crashes: 1, 'device-list': 1, feedback: 1 },
+};
+let deviceRefreshTimer = null;
+let nodeRefreshTimer = null;
+let deviceListTimer = null;
+let feedbackTypingTimer = null;
+const titles = { overview: ['DASHBOARD', '概览'], 'device-list': ['DEVICES', '设备列表'], devices: ['DEVICES', '设备在线'], users: ['IDENTITIES', '用户管理'], nodes: ['INFRASTRUCTURE', '节点管理'], subscriptions: ['ACCESS', '订阅管理'], patches: ['DISTRIBUTION', '补丁通道'], audit: ['TRACEABILITY', '审计日志'], analytics: ['INSIGHTS', '网站排行'], announcements: ['BROADCAST', '公告通知'], 'client-config': ['CLIENT', '客户端配置'], downloads: ['DISTRIBUTION', '软件下载'], crashes: ['DIAGNOSTICS', '诊断日志'], feedback: ['SUPPORT', '问题反馈'] };
+
+function saveSession(payload) {
+  state.accessToken = payload.accessToken;
+  state.refreshToken = payload.refreshToken;
+  state.user = payload.user ?? state.user;
+  localStorage.setItem('myvpn.accessToken', payload.accessToken);
+  localStorage.setItem('myvpn.refreshToken', payload.refreshToken);
+}
+
+function clearSession() {
+  state.accessToken = null; state.refreshToken = null; state.user = null;
+  localStorage.removeItem('myvpn.accessToken'); localStorage.removeItem('myvpn.refreshToken');
+}
+
+async function refreshSession() {
+  if (!state.refreshToken) throw new Error('登录已过期');
+  const response = await fetch(`${API_ROOT}/auth/refresh`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refreshToken: state.refreshToken }),
+  });
+  if (!response.ok) { clearSession(); showLogin(); throw new Error('登录已过期，请重新登录'); }
+  const payload = await response.json();
+  saveSession(payload);
+  return payload;
+}
+
+async function api(path, { method = 'GET', body, retry = true, responseType = 'json' } = {}) {
+  const headers = {};
+  if (state.accessToken) headers.authorization = `Bearer ${state.accessToken}`;
+  let payload = body;
+  if (body !== undefined && !(body instanceof FormData)) {
+    headers['content-type'] = 'application/json';
+    payload = JSON.stringify(body);
+  }
+  const response = await fetch(`${API_ROOT}${path}`, { method, headers, body: payload, credentials: 'same-origin' });
+  if (response.status === 401 && retry && state.refreshToken && path !== '/auth/refresh') {
+    await refreshSession();
+    return api(path, { method, body, retry: false, responseType });
+  }
+  if (!response.ok) {
+    let problem;
+    try { problem = await response.json(); } catch { problem = null; }
+    const error = new Error(problem?.error?.message || `请求失败（${response.status}）`);
+    error.code = problem?.error?.code; error.details = problem?.error?.details; error.status = response.status;
+    if (response.status === 401 && path !== '/auth/login') { clearSession(); showLogin(); }
+    throw error;
+  }
+  if (response.status === 204) return null;
+  if (responseType === 'blob') return response.blob();
+  if (responseType === 'text') return response.text();
+  return response.json();
+}
+
+function toast(message, type = 'success') {
+  const item = document.createElement('div');
+  item.className = `toast ${type}`; item.dataset.testid = `toast-${type}`; item.textContent = message;
+  $('#toast-region').append(item);
+  setTimeout(() => item.remove(), 4200);
+}
+
+function formatDate(value, withTime = true) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat('zh-CN', withTime
+    ? { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }
+    : { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+
+function formatBytes(value) {
+  const bytes = Number(value || 0);
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
+}
+
+function datetimeLocal(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function roleBadge(role) { return `<span class="badge ${role === 'admin' ? 'admin' : ''}">${role === 'admin' ? '管理员' : '用户'}</span>`; }
+function statusBadge(active, activeText = '正常', disabledText = '禁用') { return `<span class="badge ${active ? 'active' : 'disabled'}">${active ? activeText : disabledText}</span>`; }
+function emptyRow(columns, text = '暂无数据') { return `<tr><td colspan="${columns}" class="empty-row">${esc(text)}</td></tr>`; }
+function loadingRow(columns) { return `<tr><td colspan="${columns}" class="loading-row">正在加载真实数据…</td></tr>`; }
+
+function showLogin() {
+  $('#app-shell').hidden = true; $('#login-view').hidden = false;
+  $('#login-error').textContent = '';
+}
+
+function showShell() {
+  $('#login-view').hidden = true; $('#app-shell').hidden = false;
+  $('#user-email').textContent = state.user.email;
+  $('#user-email').title = state.user.email;
+  $('#user-role').textContent = state.user.role === 'admin' ? '管理员' : '普通用户';
+  $('#user-avatar').textContent = state.user.email.charAt(0).toUpperCase();
+  const allowed = state.user.role === 'admin' ? ['overview', 'users', 'nodes', 'subscriptions', 'patches', 'audit', 'analytics', 'announcements', 'client-config', 'crashes', 'devices', 'downloads', 'device-list', 'feedback'] : ['subscriptions'];
+  $$('.nav-item').forEach((button) => { button.hidden = !allowed.includes(button.dataset.view); });
+  navigate(allowed.includes(state.view) ? state.view : allowed[0]);
+}
+
+async function navigate(view) {
+  state.view = view;
+  if (view !== 'feedback') closeFeedbackSocket();
+  $$('.view').forEach((section) => { section.hidden = section.id !== `view-${view}`; });
+  $$('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
+  $('#page-eyebrow').textContent = titles[view][0]; $('#page-title').textContent = titles[view][1];
+  const loaders = { overview: loadOverview, 'device-list': loadDeviceList, devices: loadDevices, users: loadUsers, nodes: loadNodes, subscriptions: loadSubscriptions, patches: loadPatches, audit: loadAudit, analytics: loadAnalytics, announcements: loadAnnouncements, 'client-config': loadClientConfig, downloads: loadDownloads, crashes: loadCrashes, feedback: loadFeedback };
+  try { await loaders[view](); } catch (error) { toast(error.message, 'error'); }
+  if (deviceRefreshTimer) { clearInterval(deviceRefreshTimer); deviceRefreshTimer = null; }
+  if (nodeRefreshTimer) { clearInterval(nodeRefreshTimer); nodeRefreshTimer = null; }
+  if (deviceListTimer) { clearInterval(deviceListTimer); deviceListTimer = null; }
+  if (view === 'device-list') {
+    deviceListTimer = setInterval(() => { if (state.view === 'device-list') loadDeviceList().catch(() => {}); }, 5000);
+  }
+  if (view === 'nodes') {
+    nodeRefreshTimer = setInterval(() => {
+      if (state.view === 'nodes' && !document.querySelector('#modal')?.open) loadNodes().catch(() => {});
+    }, 5000);
+  }
+  if (view === 'devices') {
+    deviceRefreshTimer = setInterval(() => {
+      if (state.view === 'devices') loadDevices().catch(() => {});
+    }, 5000);
+  }
+}
+
+function openModal({ title, subtitle = '', body, submitText = '保存', testid = 'modal-form', onSubmit }) {
+  const modal = $('#modal');
+  $('#modal-content').innerHTML = `<form id="modal-form" data-testid="${testid}"><div class="modal-head"><div><h2>${esc(title)}</h2><p class="muted">${esc(subtitle)}</p></div><button type="button" class="modal-close" data-modal-close aria-label="关闭">×</button></div><div id="modal-fields">${body}</div><p class="form-error" id="modal-error" data-testid="modal-error"></p><div class="modal-actions"><button type="button" class="button secondary" data-modal-close>取消</button><button type="submit" class="button primary" data-testid="modal-submit">${esc(submitText)}</button></div></form>`;
+  $$('[data-modal-close]', modal).forEach((button) => button.addEventListener('click', () => modal.close()));
+  $('#modal-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const submit = $('[type="submit"]', event.currentTarget);
+    submit.disabled = true; $('#modal-error').textContent = '';
+    try {
+      const afterClose = await onSubmit(new FormData(event.currentTarget), event.currentTarget);
+      modal.close();
+      if (typeof afterClose === 'function') afterClose();
+    }
+    catch (error) { $('#modal-error').textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  modal.showModal();
+}
+
+function confirmAction(title, message, confirmText = '确认') {
+  $('#confirm-title').textContent = title; $('#confirm-message').textContent = message; $('#confirm-ok').textContent = confirmText;
+  const dialog = $('#confirm-dialog'); dialog.showModal();
+  return new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true }));
+}
+
+function pagination(target, data, kind) {
+  const element = $(target);
+  if (!data || data.totalPages <= 1) { element.innerHTML = data ? `<span>共 ${data.total} 条</span>` : ''; return; }
+  element.innerHTML = `<span>共 ${data.total} 条 · ${data.page}/${data.totalPages} 页</span><button class="button secondary small" data-page-kind="${kind}" data-page="${data.page - 1}" ${data.page <= 1 ? 'disabled' : ''}>上一页</button><button class="button secondary small" data-page-kind="${kind}" data-page="${data.page + 1}" ${data.page >= data.totalPages ? 'disabled' : ''}>下一页</button>`;
+}
+
+async function loadOverview() {
+  $('#stats-cards').innerHTML = emptyRow(1, '正在加载…');
+  const stats = await api('/stats/overview');
+  const live = await api('/stats/live');
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const ranking = await api(`/analytics/domains?from=${today}&to=${today}&limit=10`);
+  const cards = [
+    ['设备总数', stats.devices.total, `今日新增 ${stats.devices.today} · 近 7 日新增 ${stats.devices.last7Days}`, '♙'],
+    ['今日新增设备', stats.devices.today, '今日首次上报的匿名设备', '↗'],
+    ['节点数量', stats.nodes.total, `已启用 ${stats.nodes.enabled} 个`, '⌘'],
+    ['今日累计流量', formatBytes(stats.domainTrafficToday.total), `↑ ${formatBytes(stats.domainTrafficToday.upload)} · ↓ ${formatBytes(stats.domainTrafficToday.download)}`, '↕'],
+    ['当前在线连接流量', formatBytes(live.currentTraffic.total), `最近心跳 ↑ ${formatBytes(live.currentTraffic.upload)} · ↓ ${formatBytes(live.currentTraffic.download)}`, '⇄'],
+  ];
+  $('#stats-cards').innerHTML = cards.map(([label, value, note, icon]) => `<article class="stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon}</span></div><div class="stat-value" data-testid="stat-${label}">${value}</div><div class="stat-note">${note}</div></article>`).join('');
+  renderChart(stats.deviceTrend);
+  const total = stats.protocolDistribution.reduce((sum, item) => sum + item.count, 0);
+  $('#protocol-distribution').innerHTML = stats.protocolDistribution.length ? stats.protocolDistribution.map((item) => `<div class="protocol-item"><div class="protocol-meta"><span>${esc(item.protocol)}</span><span>${item.count} 个</span></div><progress class="bar" max="${total}" value="${item.count}" aria-label="${esc(item.protocol)} ${item.count} 个"></progress></div>`).join('') : '<p class="muted">暂无节点，请先创建节点。</p>';
+  renderSiteRanking(ranking.items || []);
+}
+
+function renderSiteRanking(items) {
+  const body = $('#site-ranking-body');
+  if (!body) return;
+  if (!items.length) { body.innerHTML = emptyRow(4, '今日暂无网站访问记录'); return; }
+  body.innerHTML = items.map((row, index) => {
+    const host = String(row.host || '');
+    const isIp = host.startsWith('ip:');
+    const display = host === 'ip:legacy' ? '旧版未识别域名流量' : isIp ? `IP ${host.slice(3)}` : host;
+    const letter = isIp ? 'IP' : host.slice(0, 1).toUpperCase();
+    const icon = isIp ? '' : `<img class="site-favicon" data-host="${esc(host)}" src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64" alt="" loading="lazy">`;
+    return `<tr><td class="mono">#${index + 1}</td><td><div class="site-cell"><span class="site-icon">${esc(letter)}${icon}</span><span class="site-name">${esc(display)}</span></div></td><td>${Number(row.requests || 0).toLocaleString()}</td><td><div>${formatBytes(row.upload || 0)} ↑ · ${formatBytes(row.download || 0)} ↓</div></td></tr>`;
+  }).join('');
+  $$('#site-ranking-body img.site-favicon').forEach((img) => img.addEventListener('error', () => {
+    if (!img.dataset.tried) {
+      img.dataset.tried = '1';
+      img.src = `https://icons.duckduckgo.com/ip3/${encodeURIComponent(img.dataset.host || '')}.ico`;
+    } else {
+      img.style.display = 'none';
+    }
+  }));
+}
+
+function renderChart(items) {
+  if (!items.length) { $('#registration-chart').innerHTML = '<div class="chart-empty">暂无趋势数据</div>'; return; }
+  const width = 760, height = 230, left = 36, top = 20, bottom = 38, right = 12;
+  const max = Math.max(1, ...items.map((item) => item.count));
+  const x = (index) => left + index * ((width - left - right) / (items.length - 1));
+  const y = (count) => top + (max - count) * ((height - top - bottom) / max);
+  const points = items.map((item, index) => `${x(index).toFixed(1)},${y(item.count).toFixed(1)}`).join(' ');
+  const area = `M ${x(0)} ${height - bottom} L ${points.replaceAll(',', ' ').replaceAll(' ', ' ')} L ${x(items.length - 1)} ${height - bottom} Z`;
+  const lines = [0, .5, 1].map((ratio) => `<line x1="${left}" y1="${top + ratio * (height - top - bottom)}" x2="${width - right}" y2="${top + ratio * (height - top - bottom)}" stroke="#283140" stroke-dasharray="3 5"/>`).join('');
+  const dots = items.map((item, index) => `<circle cx="${x(index)}" cy="${y(item.count)}" r="3" fill="#a797ff"><title>${item.date}: ${item.count}</title></circle>`).join('');
+  const labels = items.map((item, index) => index % 3 === 0 || index === items.length - 1 ? `<text x="${x(index)}" y="${height - 12}" fill="#68758a" font-size="10" text-anchor="middle">${item.date.slice(5)}</text>` : '').join('');
+  $('#registration-chart').innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="近14天设备数量趋势" data-testid="registration-svg"><defs><linearGradient id="chartGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8b7cf8" stop-opacity=".35"/><stop offset="1" stop-color="#8b7cf8" stop-opacity="0"/></linearGradient></defs>${lines}<path d="${area}" fill="url(#chartGradient)"/><polyline points="${points}" fill="none" stroke="#a797ff" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>${dots}${labels}<text x="4" y="${top + 4}" fill="#68758a" font-size="10">${max}</text><text x="18" y="${height - bottom + 4}" fill="#68758a" font-size="10">0</text></svg>`;
+}
+
+function auditRowShort(row) { return `<tr><td>${formatDate(row.createdAt)}</td><td>${esc(row.actorEmail || '系统')}</td><td><span class="chip">${esc(row.action)}</span></td><td>${esc(row.targetType)} #${esc(row.targetId || '—')}</td><td class="mono">${esc(row.ip || '—')}</td></tr>`; }
+
+async function loadDeviceList() {
+  try {
+    const search = (state.deviceListSearch || '').trim();
+    const data = await api(`/admin/devices?page=${state.pages['device-list'] || 1}&pageSize=30&search=${encodeURIComponent(search)}`);
+    state.deviceList = data.items;
+    $('#device-list-body').innerHTML = data.items.length ? data.items.map((row) => {
+      const softwareStatus = row.softwareOnline ? '<span class="chip">软件在线</span>' : '<span class="chip">离线</span>';
+      const vpnStatus = row.vpnOnline ? '<span class="chip">VPN 在线</span>' : '<span class="chip">离线</span>';
+      const policy = row.banned ? '<div class="cell-sub">已封禁</div>' : (row.note ? `<div class="cell-sub">${esc(row.note)}</div>` : '');
+      return `<tr data-device-row="${esc(row.deviceId)}" class="${(state.feedback.deviceHighlight === row.deviceId) ? 'device-row-highlight' : ''}"><td class="mono">${esc(row.deviceId)}</td><td>${esc(row.deviceModel || '未知型号')}<div class="cell-sub">${esc(row.deviceName || '')}</div>${policy}</td><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td class="mono">${esc(row.lastIp || '—')}${row.ipLocation ? `<div class="cell-sub">IP属地：${esc(row.ipLocation)}</div>` : ''}</td><td>${softwareStatus}</td><td>${vpnStatus}</td><td>${row.vpnOnline ? esc(row.nodeName || row.nodeKey || '未连接') : '未连接'}</td><td class="mono" title="${esc(row.fingerprint)}">${esc(row.fingerprint ? row.fingerprint.slice(0, 12) + '…' : '—')}</td><td>${formatDate(row.firstSeenAt)}</td><td>${formatDate(row.lastSeenAt)}</td><td class="align-right"><div class="actions"><button class="button secondary small" data-action="device-policy" data-id="${esc(row.deviceId)}">设置</button><button class="button secondary small" data-action="device-notify" data-id="${esc(row.deviceId)}">发通知</button><button class="button ghost small" data-action="device-delete" data-id="${esc(row.deviceId)}">删除</button></div></td></tr>`;
+    }).join('') : emptyRow(11, '暂无设备');
+    pagination('#device-list-pagination', data.pagination, 'device-list');
+  } catch (error) { $('#device-list-body').innerHTML = emptyRow(9, error.message); throw error; }
+}
+
+let trafficChartInstance = null;
+let trafficChartQuery = '';
+let echartsPromise = null;
+
+function ensureECharts() {
+  if (window.echarts) return Promise.resolve(window.echarts);
+  if (!echartsPromise) {
+    echartsPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'echarts.min.js';
+      script.async = true;
+      script.onload = () => resolve(window.echarts);
+      script.onerror = () => reject(new Error('图表库加载失败'));
+      document.head.appendChild(script);
+    });
+  }
+  return echartsPromise;
+}
+
+function renderTrafficChart(items, bucketMinutes = 1, resetZoom = false) {
+  const box = $('#traffic-chart');
+  if (!box) return;
+  if (!window.echarts) {
+    box.innerHTML = '<div class="muted compact">图表库加载失败，请刷新页面</div>';
+    return;
+  }
+  if (!items.length) {
+    if (trafficChartInstance) { trafficChartInstance.dispose(); trafficChartInstance = null; }
+    box.innerHTML = '<div class="muted compact">暂无流量数据</div>';
+    return;
+  }
+  if (!trafficChartInstance) trafficChartInstance = window.echarts.init(box);
+  const rate = (bytes) => Number(bytes || 0) * 8 / (bucketMinutes * 60 * 1e6);
+  const inbound = items.map((item) => [new Date(item.minute).getTime(), rate(item.download)]);
+  const outbound = items.map((item) => [new Date(item.minute).getTime(), rate(item.upload)]);
+  const option = {
+    animation: false,
+    color: ['#57dd73', '#6b7cff'],
+    grid: { left: 62, right: 20, top: 42, bottom: 48 },
+    legend: { top: 4, right: 20, data: ['进(Mbps)', '出(Mbps)'], textStyle: { color: '#aab4c5', fontSize: 12 } },
+    tooltip: {
+      trigger: 'axis', axisPointer: { type: 'line' },
+      backgroundColor: 'rgba(18,24,34,.96)', borderColor: '#354052', textStyle: { color: '#e5ebf5', fontSize: 12 },
+      valueFormatter: (value) => `${Number(value || 0).toFixed(2)} Mbps`,
+    },
+    xAxis: {
+      type: 'time', boundaryGap: false,
+      axisLine: { lineStyle: { color: '#2c3648' } }, axisTick: { show: false },
+      axisLabel: { color: '#7d8aa0', hideOverlap: true },
+      splitLine: { show: false },
+    },
+    yAxis: {
+      type: 'value', name: 'Mbps', nameTextStyle: { color: '#7d8aa0', fontSize: 11 },
+      axisLabel: { color: '#7d8aa0', formatter: '{value} Mbps' },
+      splitLine: { lineStyle: { color: 'rgba(125,138,160,.15)', type: 'dashed' } },
+    },
+    series: [
+      { name: '进(Mbps)', type: 'line', showSymbol: false, data: inbound, lineStyle: { width: 1.6 }, sampling: 'lttb', emphasis: { focus: 'series' } },
+      { name: '出(Mbps)', type: 'line', showSymbol: false, data: outbound, lineStyle: { width: 1.6 }, sampling: 'lttb', emphasis: { focus: 'series' } },
+    ],
+  };
+  if (resetZoom) {
+    option.dataZoom = [{
+      type: 'inside', xAxisIndex: 0, filterMode: 'none',
+      zoomOnMouseWheel: true, moveOnMouseWheel: false, moveOnMouseMove: true,
+      start: 0, end: 100, throttle: 50,
+    }];
+  }
+  trafficChartInstance.setOption(option, { notMerge: resetZoom, lazyUpdate: true });
+  requestAnimationFrame(() => trafficChartInstance?.resize());
+}
+
+window.addEventListener('resize', () => trafficChartInstance?.resize());
+
+async function loadDevices() {
+  try {
+    const [live, history, candidates] = await Promise.all([api('/stats/live'), api('/stats/device-history'), api('/admin/devices/candidates')]);
+    $('#device-live-cards').innerHTML = [
+      ['软件在线', live.softwareOnline, 'App 前台心跳有效', '◉'],
+      ['VPN 在线', live.vpnOnline, '当前已连接 VPN', '⇄'],
+      ['今日新增设备', live.todayNew, '今日首次上报', '＋'],
+      ['设备总数', live.totalDevices, '匿名安装设备', '◈'],
+      ['当前连接流量', formatBytes(live.currentTraffic.total), `↑ ${formatBytes(live.currentTraffic.upload)} · ↓ ${formatBytes(live.currentTraffic.download)}`, '↕'],
+    ].map(([label, value, note, icon]) => `<article class="stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-note">${note}</div></article>`).join('');
+    $('#live-node-body').innerHTML = live.byNode.length ? live.byNode.map((row) => `<tr><td>${esc(row.nodeName || row.nodeKey)}<div class="cell-sub mono">${esc(row.nodeKey)}</div></td><td>${row.devices}</td></tr>`).join('') : emptyRow(2, '当前没有 VPN 在线设备');
+    const versions = new Map();
+    for (const row of live.byVersion.software) {
+      const key = `${row.platform}|${row.appVersion}`;
+      const item = versions.get(key) || { platform: row.platform, appVersion: row.appVersion, software: 0, vpn: 0 };
+      item.software = row.devices; versions.set(key, item);
+    }
+    for (const row of live.byVersion.vpn) {
+      const key = `${row.platform}|${row.appVersion}`;
+      const item = versions.get(key) || { platform: row.platform, appVersion: row.appVersion, software: 0, vpn: 0 };
+      item.vpn = row.devices; versions.set(key, item);
+    }
+    $('#live-version-body').innerHTML = versions.size ? [...versions.values()].map((row) => `<tr><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td>${row.software}</td><td>${row.vpn}</td></tr>`).join('') : emptyRow(3, '暂无在线版本数据');
+    $('#live-device-body').innerHTML = live.devices.length ? live.devices.map((row) => `<tr><td class="mono">${esc(row.deviceId)}</td><td>${esc(row.deviceModel || '未知型号')}<div class="cell-sub">${esc(row.deviceName || '')}</div></td><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td>${row.vpnConnected ? '<span class="chip">VPN 在线</span>' : '<span class="chip">软件在线</span>'}</td><td>${esc(row.nodeName || row.nodeKey || '—')}</td><td>${formatDate(row.lastSeenAt)}</td></tr>`).join('') : emptyRow(6, '当前没有在线设备');
+    $('#device-history-body').innerHTML = history.daily.length ? history.daily.map((row) => `<tr><td>${esc(row.day)}</td><td>${row.newDevices}</td><td>${row.activeDevices}</td><td>${row.vpnDevices}</td></tr>`).join('') : emptyRow(4, '暂无设备历史数据');
+    $('#merge-candidates-body').innerHTML = candidates.items.length ? candidates.items.flatMap((group) => {
+      const target = group.devices[0];
+      return group.devices.slice(1).map((source) => `<tr><td class="mono">${esc(group.fingerprint.slice(0, 16))}…</td><td class="mono">${esc(source.deviceId)}<div class="cell-sub">合并目标：${esc(target.deviceId)}</div></td><td>${esc(source.platform)} / ${esc(source.appVersion)}</td><td>${formatDate(source.lastSeenAt)}</td><td class="align-right"><button class="button secondary small" data-action="device-merge" data-source="${esc(source.deviceId)}" data-target="${esc(target.deviceId)}">合并到最新设备</button></td></tr>`);
+    }).join('') : emptyRow(5, '暂无重复设备候选');
+    await loadTrafficChart().catch(() => {});
+  } catch (error) { toast(error.message, 'error'); throw error; }
+}
+
+let trafficMode = 'preset';
+let trafficMinutes = 60;
+let trafficFrom = '';
+let trafficTo = '';
+
+function localInputValue(ms) {
+  const d = new Date(ms); const pad = (v) => String(v).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fillTrafficRange(minutes) {
+  const to = new Date(); to.setSeconds(0, 0);
+  const from = new Date(to.getTime() - minutes * 60000);
+  const fromInput = $('#traffic-from'); const toInput = $('#traffic-to');
+  if (fromInput) fromInput.value = localInputValue(from.getTime());
+  if (toInput) toInput.value = localInputValue(to.getTime());
+}
+
+function setTrafficPreset(minutes) {
+  trafficMode = 'preset'; trafficMinutes = minutes;
+  fillTrafficRange(minutes);
+  loadTrafficChart().catch((error) => toast(error.message, 'error'));
+}
+
+function queryTraffic() {
+  const from = $('#traffic-from')?.value; const to = $('#traffic-to')?.value;
+  if (!from || !to) { toast('请选择开始和结束时间', 'error'); return; }
+  const fromMs = new Date(from).getTime(); const toMs = new Date(to).getTime();
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) { toast('结束时间必须晚于开始时间', 'error'); return; }
+  if (toMs - fromMs > 31 * 24 * 60 * 60 * 1000) { toast('时间范围最大 31 天', 'error'); return; }
+  trafficMode = 'custom'; trafficFrom = new Date(fromMs).toISOString(); trafficTo = new Date(toMs).toISOString();
+  loadTrafficChart().catch((error) => toast(error.message, 'error'));
+}
+
+async function loadTrafficChart() {
+  if (!$('#traffic-from')?.value) fillTrafficRange(trafficMinutes);
+  const query = trafficMode === 'custom'
+    ? `from=${encodeURIComponent(trafficFrom)}&to=${encodeURIComponent(trafficTo)}`
+    : `minutes=${Math.min(Math.max(trafficMinutes, 15), 1440)}`;
+  const [series] = await Promise.all([api('/stats/live/traffic-series?' + query), ensureECharts()]);
+  const resetZoom = query !== trafficChartQuery;
+  trafficChartQuery = query;
+  renderTrafficChart(series.items || [], series.bucketMinutes || 1, resetZoom);
+}
+
+function openDevicePolicy(deviceId) {
+  const device = (state.deviceList || []).find((item) => item.deviceId === deviceId);
+  if (!device) return toast('设备不存在', 'error');
+  openModal({
+    title: '设备设置', subtitle: device.deviceModel || deviceId, submitText: '保存设置', testid: 'device-policy-form',
+    body: `<label class="field"><span>设备备注</span><input name="note" maxlength="500" value="${esc(device.note || '')}"></label><label class="check-label"><input type="checkbox" name="banned" ${device.banned ? 'checked' : ''}> 已封禁</label><label class="check-label"><input type="checkbox" name="banConnect" ${device.banConnect ? 'checked' : ''}> 禁止连接（新客户端生效）</label><label class="check-label"><input type="checkbox" name="banNotifications" ${device.banNotifications ? 'checked' : ''}> 停止发送公告和系统通知</label><label class="check-label"><input type="checkbox" name="banStats" ${device.banStats ? 'checked' : ''}> 停止统计心跳和流量</label>`,
+    onSubmit: async (form) => {
+      await api(`/admin/devices/${encodeURIComponent(deviceId)}/policy`, { method: 'PATCH', body: {
+        note: form.get('note') || '', banned: formElementChecked(form, 'banned'), banConnect: formElementChecked(form, 'banConnect'),
+        banNotifications: formElementChecked(form, 'banNotifications'), banStats: formElementChecked(form, 'banStats'),
+      } });
+      toast('设备设置已保存'); await loadDeviceList();
+    },
+  });
+}
+
+function formElementChecked(form, name) { return form.get(name) === 'on'; }
+
+function openDeviceNotify(deviceId) {
+  const device = (state.deviceList || []).find((item) => item.deviceId === deviceId);
+  if (!device) return toast('设备不存在', 'error');
+  openModal({
+    title: '发送单设备通知', subtitle: device.deviceModel || deviceId, submitText: '发送', testid: 'device-notify-form',
+    body: '<label class="field"><span>通知标题</span><input name="title" maxlength="120" required></label><label class="field"><span>通知内容</span><textarea name="body" rows="4" maxlength="2000" required></textarea></label>',
+    onSubmit: async (form) => {
+      await api('/announcements', { method: 'POST', body: { title: form.get('title'), body: form.get('body'), targetDeviceIds: [deviceId] } });
+      toast('单设备通知已发送');
+    },
+  });
+}
+
+async function loadUsers() {
+  $('#users-body').innerHTML = loadingRow(6);
+  try {
+    const query = new URLSearchParams(new FormData($('#user-filter')));
+    for (const [key, value] of [...query]) if (!value) query.delete(key);
+    query.set('page', state.pages.users); query.set('pageSize', 20);
+    const data = await api(`/users?${query}`); state.users = data.items;
+    $('#users-body').innerHTML = data.items.length ? data.items.map((user) => `<tr data-testid="user-row-${user.id}"><td class="mono">#${user.id}</td><td><div class="cell-title">${esc(user.email)}</div><div class="cell-sub">${user.id === state.user.id ? '当前登录账号' : '账号凭证由 scrypt 保护'}</div></td><td>${roleBadge(user.role)}</td><td>${statusBadge(user.status === 'active')}</td><td>${formatDate(user.createdAt)}</td><td><div class="actions"><button class="button secondary small" data-action="user-edit" data-id="${user.id}" data-testid="user-edit-${user.id}">编辑</button><button class="button secondary small" data-action="user-password" data-id="${user.id}">重置密码</button><button class="button ghost small" data-action="user-delete" data-id="${user.id}" data-testid="user-delete-${user.id}">删除</button></div></td></tr>`).join('') : emptyRow(6, '没有匹配的用户');
+    pagination('#users-pagination', data.pagination, 'users');
+  } catch (error) { $('#users-body').innerHTML = emptyRow(6, error.message); throw error; }
+}
+
+function openUserForm(user) {
+  openModal({
+    title: user ? '编辑用户' : '新建用户', subtitle: user ? user.email : '创建可登录后台的账号', testid: user ? 'user-edit-form' : 'user-create-form',
+    body: `${user ? '' : '<label class="field"><span>邮箱</span><input name="email" type="email" required autocomplete="off" data-testid="user-form-email"></label><label class="field"><span>初始密码</span><input name="password" type="password" minlength="8" required data-testid="user-form-password"><small class="field-hint">至少 8 个字符，建议使用随机强密码。</small></label>'}<div class="form-grid"><label class="field"><span>角色</span><select name="role" data-testid="user-form-role"><option value="user" ${user?.role === 'user' || !user ? 'selected' : ''}>普通用户</option><option value="admin" ${user?.role === 'admin' ? 'selected' : ''}>管理员</option></select></label><label class="field"><span>状态</span><select name="status" data-testid="user-form-status"><option value="active" ${user?.status !== 'disabled' ? 'selected' : ''}>正常</option><option value="disabled" ${user?.status === 'disabled' ? 'selected' : ''}>禁用</option></select></label></div>`,
+    onSubmit: async (form) => {
+      const data = Object.fromEntries(form);
+      if (user) await api(`/users/${user.id}`, { method: 'PATCH', body: { role: data.role, status: data.status } });
+      else await api('/users', { method: 'POST', body: data });
+      toast(user ? '用户已更新' : '用户已创建'); await loadUsers();
+    },
+  });
+}
+
+function openPasswordForm(user) {
+  openModal({ title: '重置密码', subtitle: `${user.email} 的刷新会话将全部失效`, testid: 'user-password-form', submitText: '重置密码', body: '<label class="field"><span>新密码</span><input name="password" type="password" minlength="8" required autocomplete="new-password" data-testid="user-new-password"></label>', onSubmit: async (form) => { await api(`/users/${user.id}/password`, { method: 'POST', body: { password: form.get('password') } }); toast('密码已重置'); } });
+}
+
+async function loadNodes() {
+  $('#nodes-body').innerHTML = loadingRow(6);
+  try {
+    const query = new URLSearchParams(new FormData($('#node-filter')));
+    for (const [key, value] of [...query]) if (!value) query.delete(key);
+    query.set('page', state.pages.nodes); query.set('pageSize', 50);
+    const data = await api(`/nodes?${query}`); state.nodes = data.items;
+    $('#nodes-body').innerHTML = data.items.length ? data.items.map((node) => `<tr data-testid="node-row-${node.id}"><td><div class="cell-title">${esc(node.name)}${node.isFree ? ' <span class="chip">平台免费</span>' : ''}</div><div class="cell-sub">${esc(node.remarks || node.shareLink || '')}</div></td><td><span class="chip">${esc(node.protocol)}</span></td><td><span class="mono">${esc(node.server)}:${node.port}</span></td><td>${node.sortOrder}</td><td>${node.onlineDevices ?? 0}</td><td>${statusBadge(node.enabled, '已启用', '已停用')}</td><td><div class="actions"><button class="button secondary small" data-action="node-edit" data-id="${node.id}" data-testid="node-edit-${node.id}">编辑</button><button class="button secondary small" data-action="node-toggle" data-id="${node.id}" data-testid="node-toggle-${node.id}">${node.enabled ? '停用' : '启用'}</button><button class="button ghost small" data-action="node-delete" data-id="${node.id}">删除</button></div></td></tr>`).join('') : emptyRow(8, '没有匹配的节点');
+    pagination('#nodes-pagination', data.pagination, 'nodes');
+  } catch (error) { $('#nodes-body').innerHTML = emptyRow(6, error.message); throw error; }
+}
+
+function openNodeForm(node) {
+  openModal({
+    title: node ? '编辑节点' : '新增节点', subtitle: '分享链接留空时，根据协议标准字段自动生成', testid: node ? 'node-edit-form' : 'node-create-form',
+    body: `<div class="form-grid"><label class="field"><span>节点名称</span><input name="name" required maxlength="120" value="${esc(node?.name || '')}" data-testid="node-form-name"></label><label class="field"><span>协议</span><select name="protocol" data-testid="node-form-protocol">${['vless', 'vmess', 'hysteria2', 'trojan', 'shadowsocks'].map((protocol) => `<option value="${protocol}" ${node?.protocol === protocol ? 'selected' : ''}>${protocol}</option>`).join('')}</select></label><label class="field"><span>服务器</span><input name="server" required value="${esc(node?.server || '')}" placeholder="node.example.com" data-testid="node-form-server"></label><label class="field"><span>端口</span><input name="port" type="number" required min="1" max="65535" value="${node?.port || 443}" data-testid="node-form-port"></label><label class="field"><span>排序值</span><input name="sortOrder" type="number" value="${node?.sortOrder || 0}"></label><label class="field"><span>状态</span><select name="enabled"><option value="true" ${node?.enabled !== false ? 'selected' : ''}>启用</option><option value="false" ${node?.enabled === false ? 'selected' : ''}>停用</option></select></label></div><label class="check-label"><input type="checkbox" name="isFree" data-testid="node-form-free" ${node?.isFree ? 'checked' : ''}>作为平台免费节点下发给所有用户</label><label class="field"><span>协议配置 JSON</span><textarea name="config" spellcheck="false" data-testid="node-form-config">${esc(JSON.stringify(node?.config || { uuid: '', security: 'auto', type: 'ws', path: '/' }, null, 2))}</textarea><small class="field-hint">VLESS 需要 uuid；Hysteria2/Trojan 需要 password；Shadowsocks 需要 method 与 password。</small></label><label class="field"><span>分享链接（可选）</span><textarea name="shareLink" spellcheck="false" placeholder="留空自动生成">${esc(node?.shareLink || '')}</textarea></label><label class="field"><span>备注</span><input name="remarks" maxlength="2000" value="${esc(node?.remarks || '')}"></label>`,
+    onSubmit: async (form) => {
+      let config;
+      try { config = JSON.parse(form.get('config')); } catch { throw new Error('协议配置不是有效 JSON'); }
+      const body = { name: form.get('name'), protocol: form.get('protocol'), server: form.get('server'), port: Number(form.get('port')), sortOrder: Number(form.get('sortOrder')), enabled: form.get('enabled') === 'true', isFree: form.has('isFree'), config, shareLink: form.get('shareLink') || null, remarks: form.get('remarks') };
+      await api(node ? `/nodes/${node.id}` : '/nodes', { method: node ? 'PATCH' : 'POST', body });
+      toast(node ? '节点已更新' : '节点已创建'); await loadNodes();
+    },
+  });
+}
+
+async function loadSubscriptions() {
+  $('#subscriptions-body').innerHTML = loadingRow(7);
+  try {
+    const query = new URLSearchParams({ page: state.pages.subscriptions, pageSize: 20 });
+    const data = await api(`/subscriptions?${query}`); state.subscriptions = data.items;
+    $('#subscriptions-body').innerHTML = data.items.length ? data.items.map((sub) => `<tr data-testid="subscription-row-${sub.id}"><td><div class="cell-title">${esc(sub.name)}</div><div class="cell-sub">最近使用：${formatDate(sub.lastUsedAt)}</div></td><td>${esc(sub.userEmail)}</td><td>${sub.nodes.length} 个节点</td><td>${formatDate(sub.expiresAt)}</td><td>${statusBadge(sub.enabled && (!sub.expiresAt || Date.parse(sub.expiresAt) > Date.now()), '有效', '不可用')}</td><td><span class="mono">${esc(sub.tokenPrefix)}…</span></td><td><div class="actions"><button class="button secondary small" data-action="subscription-copy" data-id="${sub.id}" data-testid="subscription-copy-${sub.id}">复制链接</button><button class="button secondary small" data-action="subscription-edit" data-id="${sub.id}">编辑</button><button class="button secondary small" data-action="subscription-rotate" data-id="${sub.id}" data-testid="subscription-rotate-${sub.id}">轮换</button><button class="button ghost small" data-action="subscription-delete" data-id="${sub.id}">删除</button></div></td></tr>`).join('') : emptyRow(7, '暂无订阅，点击创建开始');
+    pagination('#subscriptions-pagination', data.pagination, 'subscriptions');
+  } catch (error) { $('#subscriptions-body').innerHTML = emptyRow(7, error.message); throw error; }
+}
+
+async function subscriptionForm(sub) {
+  try {
+    const nodeData = await api('/nodes?page=1&pageSize=100');
+    let users = [];
+    if (state.user.role === 'admin') users = (await api('/users?page=1&pageSize=100')).items;
+    const selected = new Set(sub?.nodes.map((node) => node.id) || []);
+    openModal({
+      title: sub ? '编辑订阅' : '创建订阅', subtitle: '公开输出为 Base64 分享链接列表，可直接用于 iOS', testid: sub ? 'subscription-edit-form' : 'subscription-create-form',
+      body: `${!sub && state.user.role === 'admin' ? `<label class="field"><span>所属用户</span><select name="userId" data-testid="subscription-form-user">${users.map((user) => `<option value="${user.id}">${esc(user.email)}</option>`).join('')}</select></label>` : ''}<label class="field"><span>订阅名称</span><input name="name" required maxlength="120" value="${esc(sub?.name || '')}" data-testid="subscription-form-name"></label><div class="field"><span>分配节点（${selected.size} 已选）</span><div class="checkbox-grid" data-testid="subscription-node-list">${nodeData.items.length ? nodeData.items.map((node) => `<label class="checkbox-item"><input type="checkbox" name="nodeIds" value="${node.id}" ${selected.has(node.id) ? 'checked' : ''}><span>${esc(node.name)}<small>${esc(node.protocol)} · ${esc(node.server)}:${node.port}</small></span></label>`).join('') : '<p class="muted">暂无可用节点</p>'}</div></div><label class="field"><span>到期时间（留空为永不过期）</span><input name="expiresAt" type="datetime-local" value="${datetimeLocal(sub?.expiresAt)}" data-testid="subscription-form-expiry"></label><label class="check-label"><input type="checkbox" name="enabled" ${sub?.enabled !== false ? 'checked' : ''}>启用此订阅</label>`,
+      onSubmit: async (form) => {
+        const body = { name: form.get('name'), nodeIds: form.getAll('nodeIds').map(Number), enabled: form.has('enabled'), expiresAt: form.get('expiresAt') ? new Date(form.get('expiresAt')).toISOString() : null };
+        if (!sub && state.user.role === 'admin') body.userId = Number(form.get('userId'));
+        const result = await api(sub ? `/subscriptions/${sub.id}` : '/subscriptions', { method: sub ? 'PATCH' : 'POST', body });
+        if (result.token) state.tokens[result.subscription.id] = result.token;
+        toast(sub ? '订阅已更新' : '订阅已创建'); await loadSubscriptions();
+        if (result.token) return () => showToken(result.subscription, result.token);
+        return undefined;
+      },
+    });
+  } catch (error) { toast(error.message, 'error'); }
+}
+
+function publicSubscriptionUrl(token) { return `${location.origin}${BASE_PATH}/s/${token}`; }
+function showToken(subscription, token) {
+  const url = publicSubscriptionUrl(token);
+  openModal({ title: '保存公开订阅链接', subtitle: `${subscription.name} · token 只显示这一次`, submitText: '复制链接', testid: 'subscription-token-form', body: `<div class="token-display"><label class="field"><span>公开 URL</span><input class="token-input" id="public-token-url" readonly value="${esc(url)}" data-testid="public-subscription-url"></label><p class="muted compact">关闭后后台只保留 token 前缀与 SHA256 哈希。轮换后旧链接立即失效。</p></div>`, onSubmit: async () => { await copyText(url); toast('订阅链接已复制'); } });
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const input = document.createElement('textarea'); input.value = text; document.body.append(input); input.select(); document.execCommand('copy'); input.remove(); }
+}
+
+async function loadPatches() {
+  $('#patches-body').innerHTML = loadingRow(7);
+  try {
+    const query = new URLSearchParams(new FormData($('#patch-filter')));
+    for (const [key, value] of [...query]) if (!value) query.delete(key);
+    query.set('page', state.pages.patches); query.set('pageSize', 20);
+    const data = await api(`/patches?${query}`); state.patches = data.items;
+    const statuses = { draft: '待发布', active: '已激活', superseded: '历史版本', rolled_back: '已回滚' };
+    $('#patches-body').innerHTML = data.items.length ? data.items.map((patch) => `<tr data-testid="patch-row-${patch.id}"><td><div class="cell-title">v${esc(patch.version)}</div><div class="cell-sub">最低 App：${esc(patch.minAppVersion || '不限')} · ${formatDate(patch.createdAt)}</div></td><td><span class="chip">${esc(patch.channel)}</span><div class="cell-sub">${esc(patch.packageType)}</div></td><td>${formatBytes(patch.size)}</td><td><span class="mono truncate" title="${esc(patch.sha256)}">${esc(patch.sha256)}</span></td><td>${esc(patch.uploaderEmail || '已删除用户')}</td><td><span class="badge ${patch.status === 'active' ? 'active' : patch.status}">${statuses[patch.status]}</span></td><td><div class="actions"><button class="button secondary small" data-action="patch-download" data-id="${patch.id}">下载</button>${patch.status !== 'active' ? `<button class="button secondary small" data-action="patch-activate" data-id="${patch.id}" data-testid="patch-activate-${patch.id}">发布</button>` : `<button class="button secondary small" data-action="patch-rollback" data-id="${patch.id}" data-testid="patch-rollback-${patch.id}">回滚</button>`}<button class="button ghost small" data-action="patch-delete" data-id="${patch.id}">删除</button></div></td></tr>`).join('') : emptyRow(7, '暂无补丁包');
+    pagination('#patches-pagination', data.pagination, 'patches');
+  } catch (error) { $('#patches-body').innerHTML = emptyRow(7, error.message); throw error; }
+}
+
+function openPatchUpload() {
+  openModal({
+    title: '上传补丁包', subtitle: 'JSON ≤1MB · ZIP / IPA ≤30MB · ZIP 解压后 ≤100MB', submitText: '上传并校验', testid: 'patch-upload-form',
+    body: `<label class="field"><span>补丁文件</span><input name="file" type="file" accept=".json,.zip,.ipa" required data-testid="patch-file"></label><div class="form-grid"><label class="field"><span>版本号</span><input name="version" required placeholder="1.2.0" data-testid="patch-version"></label><label class="field"><span>通道</span><select name="channel" data-testid="patch-channel"><option value="stable">Stable</option><option value="beta">Beta</option></select></label><label class="field"><span>包类型</span><select name="packageType"><option value="config">远程配置</option><option value="zip">ZIP 补丁</option><option value="ipa">IPA 安装包</option></select></label><label class="field"><span>最低 App 版本（可选）</span><input name="minAppVersion" placeholder="1.0.0"></label></div><label class="field"><span>发布说明</span><textarea name="notes" maxlength="5000" placeholder="本次更新内容…"></textarea></label><p class="field-hint">系统只保存文件并计算 SHA256，不执行或自动安装包内任何内容。JSON 配置可即时下发；IPA/ZIP 仅提示安装，不热执行。</p>`,
+    onSubmit: async (form) => {
+      const file = form.get('file');
+      if (file.name.toLowerCase().endsWith('.json') && file.size > 1024 * 1024) throw new Error('JSON 配置超过 1MB 限制');
+      if (file.size > 30 * 1024 * 1024) throw new Error('文件超过 30MB 限制');
+      await api('/patches', { method: 'POST', body: form });
+      toast('补丁包已上传并校验'); await loadPatches();
+    },
+  });
+}
+
+async function downloadPatch(patch) {
+  try {
+    const blob = await api(`/patches/${patch.id}/download`, { responseType: 'blob' });
+    const url = URL.createObjectURL(blob); const link = document.createElement('a');
+    link.href = url; link.download = patch.originalName; document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000); toast('补丁下载已开始');
+  } catch (error) { toast(error.message, 'error'); }
+}
+
+async function loadDownloads() {
+  try {
+    const [android, ios] = await Promise.all([api('/app/latest/android'), api('/app/latest/ios')]);
+    const cards = [android, ios].map((item) => {
+      const url = location.origin + BASE_PATH + item.downloadPath;
+      return `<article class="panel"><div class="panel-head"><div><h2>${item.platform === 'android' ? 'Android' : 'iOS'} ${esc(item.version)}</h2><p>${esc(item.assetName || '')}</p></div></div><p class="muted compact">大小：${formatBytes(item.size)} · 来源：${item.source === 'local' ? '后台本地文件' : 'GitHub 代理'}</p><p class="mono compact" style="word-break:break-all">${esc(item.sha256)}</p><p><a class="button primary small" href="${esc(url)}" target="_blank" rel="noopener">下载安装包</a> <button class="button secondary small" data-action="copy-download" data-url="${esc(url)}">复制直链</button></p></article>`;
+    }).join('');
+    $('#download-cards').innerHTML = cards;
+  } catch (error) { $('#download-cards').innerHTML = emptyRow(1, error.message); throw error; }
+}
+
+async function loadClientConfig() {
+  try {
+    const data = await api('/admin/client-config');
+    const form = $('#client-config-form');
+    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours']) {
+      const input = form?.querySelector(`[name="${key}"]`);
+      if (input) input.value = data[key];
+    }
+    if (form?.querySelector('[name="connectGateEnabled"]')) form.querySelector('[name="connectGateEnabled"]').checked = !!data.connectGate?.enabled;
+    if (form?.querySelector('[name="connectMinAndroidVersion"]')) form.querySelector('[name="connectMinAndroidVersion"]').value = data.connectGate?.minAndroidVersion || '';
+    if (form?.querySelector('[name="connectMinIosVersion"]')) form.querySelector('[name="connectMinIosVersion"]').value = data.connectGate?.minIosVersion || '';
+    if (form?.querySelector('[name="connectNoticeTitle"]')) form.querySelector('[name="connectNoticeTitle"]').value = data.connectGate?.noticeTitle || '';
+    if (form?.querySelector('[name="connectNoticeBody"]')) form.querySelector('[name="connectNoticeBody"]').value = data.connectGate?.noticeBody || '';
+    if (form?.querySelector('[name="freeNodesGateEnabled"]')) form.querySelector('[name="freeNodesGateEnabled"]').checked = !!data.freeNodesGate?.enabled;
+    if (form?.querySelector('[name="freeNodesMinAndroidVersion"]')) form.querySelector('[name="freeNodesMinAndroidVersion"]').value = data.freeNodesGate?.minAndroidVersion || '';
+    if (form?.querySelector('[name="freeNodesMinIosVersion"]')) form.querySelector('[name="freeNodesMinIosVersion"]').value = data.freeNodesGate?.minIosVersion || '';
+    if (form?.querySelector('[name="forceAndroidUpdate"]')) form.querySelector('[name="forceAndroidUpdate"]').checked = !!data.forceUpdate?.android?.enabled;
+    if (form?.querySelector('[name="forceAndroidMinVersion"]')) form.querySelector('[name="forceAndroidMinVersion"]').value = data.forceUpdate?.android?.minimumVersion || '';
+    if (form?.querySelector('[name="forceIosUpdate"]')) form.querySelector('[name="forceIosUpdate"]').checked = !!data.forceUpdate?.ios?.enabled;
+    if (form?.querySelector('[name="forceIosMinVersion"]')) form.querySelector('[name="forceIosMinVersion"]').value = data.forceUpdate?.ios?.minimumVersion || '';
+    if (form?.querySelector('[name="announcementPollIntervalSeconds"]')) form.querySelector('[name="announcementPollIntervalSeconds"]').value = data.announcement?.pollIntervalSeconds ?? 60;
+    if (form?.querySelector('[name="feedbackRetentionDays"]')) form.querySelector('[name="feedbackRetentionDays"]').value = data.feedback?.retentionDays ?? 30;
+    if (form?.querySelector('[name="notificationTitleTemplate"]')) form.querySelector('[name="notificationTitleTemplate"]').value = data.announcement?.titleTemplate || '{title}';
+    const checks = {
+      generalAnnouncementsEnabled: data.announcement?.generalEnabled, nodeDisableNotificationsEnabled: data.announcement?.nodeDisableEnabled,
+      uiHideAddNode: data.ui?.hideAddNode, uiHideScanQr: data.ui?.hideScanQr, uiHideSubscriptions: data.ui?.hideSubscriptions,
+      uiHideUpdateButton: data.ui?.hideUpdateButton, uiHideHomeStats: data.ui?.hideHomeStats, uiHideAnnouncementEntry: data.ui?.hideAnnouncementEntry,
+      privacyDeviceHeartbeatEnabled: data.privacy?.deviceHeartbeatEnabled, privacyDomainStatsEnabled: data.privacy?.domainStatsEnabled,
+      privacyDiagnosticLogsEnabled: data.privacy?.diagnosticLogsEnabled,
+    };
+    for (const [key, value] of Object.entries(checks)) { const input = form?.querySelector(`[name="${key}"]`); if (input) input.checked = value !== false; }
+  } catch (error) { toast(error.message, 'error'); throw error; }
+}
+
+async function loadAnnouncements() {
+  $('#announcements-body').innerHTML = loadingRow(7);
+  try {
+    const data = await api('/announcements');
+    const devices = await api('/admin/devices');
+    const target = $('#announcement-form [name="targetDeviceIds"]');
+    if (target) {
+      const chosen = new Set([...target.selectedOptions].map((option) => option.value));
+      target.innerHTML = devices.items.map((device) => `<option value="${esc(device.deviceId)}">${esc(device.deviceModel || '未知型号')} · ${esc(device.platform)} · ${esc(device.appVersion)} · ${esc(device.deviceId.slice(0, 8))}</option>`).join('');
+      for (const option of target.options) option.selected = chosen.has(option.value);
+    }
+    const history = await api('/announcements/system-history');
+    $('#system-history-body').innerHTML = history.items.length ? history.items.map((row) => `<tr><td>${formatDate(row.createdAt)}</td><td class="mono">${esc(row.deviceId)}</td><td>${esc(row.nodeKey || '—')}</td><td>${esc(row.title)}<div class="cell-sub">${esc(row.body)}</div></td><td>${row.deliveredAt ? formatDate(row.deliveredAt) : '未送达'}</td></tr>`).join('') : emptyRow(5, '暂无系统通知');
+    $('#announcements-body').innerHTML = data.items.length ? data.items.map((row) => {
+      const targets = row.audience === 'devices'
+        ? (row.targets || []).map((target) => `${target.deviceModel || target.deviceId}${target.deviceName ? ' · ' + target.deviceName : ''}${target.delivered ? '（已显示）' : target.received ? '（未显示）' : '（未送达）'}`).join('、') || '指定设备'
+        : '全部设备';
+      return `<tr><td class="mono">#${row.id}</td><td><div class="cell-title">${esc(row.title)}</div></td><td><div class="truncate" style="max-width:360px" title="${esc(row.body)}">${esc(row.body)}</div></td><td><div class="cell-sub" style="max-width:280px;white-space:normal" title="${esc(targets)}">${esc(targets)}</div></td><td>${row.sentDevices ?? row.receivedDevices ?? 0}</td><td>${row.deliveredDevices ?? 0}</td><td><span class="chip">${row.active ? '生效' : '停用'}</span></td><td>${formatDate(row.createdAt)}</td><td class="align-right"><button class="button ghost small" data-action="announcement-toggle" data-id="${row.id}" data-active="${row.active ? '1' : '0'}">${row.active ? '停用' : '启用'}</button><button class="button ghost small" data-action="announcement-delete" data-id="${row.id}">删除</button></td></tr>`;
+    }).join('') : emptyRow(9, '暂无公告');
+  } catch (error) { $('#announcements-body').innerHTML = emptyRow(6, error.message); throw error; }
+}
+
+async function loadAnalytics() {
+  $('#analytics-body').innerHTML = loadingRow(5);
+  try {
+    const query = new URLSearchParams(new FormData($('#analytics-filter')));
+    for (const [key, value] of [...query]) if (!value) query.delete(key);
+    query.set('limit', '200');
+    const data = await api(`/analytics/domains?${query}`);
+    const sort = $('#analytics-filter').elements.sort.value;
+    const items = [...data.items].sort((a, b) => (Number(b[sort]) || 0) - (Number(a[sort]) || 0));
+    $('#analytics-cards').innerHTML = [
+      ['连接次数', Number(data.total.requests).toLocaleString('zh-CN'), '所选日期范围', '⇅'],
+      ['下行流量', formatBytes(data.total.download), '全部网站', '↓'],
+      ['上行流量', formatBytes(data.total.upload), '全部网站', '↑'],
+      ['网站数量', items.length, '有记录的域名', '▤'],
+    ].map(([label, value, note, icon]) => `<article class="stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-note">${note}</div></article>`).join('');
+    $('#analytics-body').innerHTML = items.length ? items.map((row, index) => `<tr><td class="mono">#${index + 1}</td><td><div class="cell-title">${esc(row.host)}</div></td><td>${Number(row.requests).toLocaleString('zh-CN')}</td><td>${formatBytes(row.upload)}</td><td>${formatBytes(row.download)}</td></tr>`).join('') : emptyRow(5, '暂无网站流量数据');
+  } catch (error) { $('#analytics-body').innerHTML = emptyRow(5, error.message); throw error; }
+}
+
+function humanLogMessage(row) {
+  const raw = String(row.message || '');
+  if (!raw.startsWith('event:')) return raw || '无消息';
+  const body = raw.slice(6);
+  const [name, ...rest] = body.split(' ');
+  const extra = rest.join(' ');
+  const node = (extra.match(/node=([^ ]+)/) || [])[1];
+  const map = {
+    connect_click: node ? `点击了连接按钮（节点：${node}${/running=true/.test(extra) ? '，当时已连接' : '，当时未连接'}）` : '点击了连接按钮',
+    prepare: /already-granted/.test(extra) ? 'VPN 权限已具备' : '正在申请 VPN 权限',
+    core_loading: '正在加载 VPN 内核',
+    core_platform_done: '内核平台初始化完成',
+    core_touch_done: '内核启动流程完成',
+    core_server_created: '内核服务已创建',
+    core_setup_done: '内核初始化完成',
+    start_vpn: node ? `开始连接节点：${node}` : '开始连接 VPN',
+    connect_success: '连接成功',
+    connect_failed: `连接失败：${extra || '未知原因'}`,
+    service_on_start: 'VPN 服务已启动',
+    connect_again: '正在尝试重新连接',
+  };
+  if (name === 'connect_click' && /请升级到最新版/.test(extra)) {
+    return '连接失败：当前版本过低，请升级到最新版';
+  }
+  if (map[name]) return map[name];
+  if (name === 'prepare' && /already-granted/.test(extra)) return 'VPN 权限已具备';
+  return `连接过程：${name}${extra ? '（' + extra + '）' : ''}`;
+}
+
+async function loadCrashes() {
+  $('#crashes-body').innerHTML = loadingRow(7);
+  try {
+    const kind = $('#crash-kind-filter')?.value || 'result';
+    const query = new URLSearchParams({ page: String(state.pages.crashes || 1), pageSize: '30', kind });
+    const data = await api('/crashes?' + query);
+    const items = data.items;
+    $('#crashes-body').innerHTML = items.length ? items.map((row) => {
+      const messageText = String(row.message || '');
+      const isEvent = messageText.startsWith('event:');
+      const isUpgradeFailure = messageText.startsWith('event:connect_click') && /请升级到最新版/.test(messageText);
+      const isSuccess = messageText.startsWith('event:connect_success');
+      const outcomeLabel = row.firstConnect ? '首次连接' : isSuccess ? '连接成功' : isUpgradeFailure ? '连接失败' : messageText.startsWith('event:connect_failed') ? '连接失败' : '连接事件';
+      return `<tr><td>${formatDate(row.createdAt)}</td><td><div class="cell-title">${esc(row.platform || '—')}</div><div class="cell-sub">${esc(row.appVersion || '—')}</div></td><td>${esc(row.device || '—')}<div class="cell-sub">${esc(row.osVersion || '')}</div></td><td><span class="chip">${isEvent ? outcomeLabel : '崩溃'}</span></td><td><details><summary>${esc(row.firstConnect ? '首次连接成功' : humanLogMessage(row))}</summary><pre class="mono" style="white-space:pre-wrap;max-height:260px;overflow:auto">${esc(row.stack || row.message || '')}</pre></details></td><td class="mono">${esc(row.ip || '—')}</td><td class="align-right"><button class="button ghost small" data-action="crash-delete" data-id="${row.id}">删除</button></td></tr>`;
+    }).join('') : emptyRow(7, kind === 'crash' ? '暂无崩溃日志' : '暂无连接事件');
+    pagination('#crashes-pagination', data.pagination, 'crashes');
+  } catch (error) { $('#crashes-body').innerHTML = emptyRow(7, error.message); throw error; }
+}
+
+async function loadAudit() {
+  $('#audit-body').innerHTML = loadingRow(6);
+  try {
+    const query = new URLSearchParams(new FormData($('#audit-filter')));
+    for (const [key, value] of [...query]) if (!value) query.delete(key);
+    query.set('page', state.pages.audit); query.set('pageSize', 30);
+    const data = await api(`/audit?${query}`);
+    $('#audit-body').innerHTML = data.items.length ? data.items.map((row) => `<tr><td>${formatDate(row.createdAt)}</td><td><div class="cell-title">${esc(row.actorEmail || '系统')}</div><div class="cell-sub">ID ${row.actorId || '—'}</div></td><td><span class="chip">${esc(row.action)}</span></td><td>${esc(row.targetType)} #${esc(row.targetId || '—')}</td><td class="mono">${esc(row.ip || '—')}</td><td><span class="mono truncate" title="${esc(JSON.stringify(row.detail))}">${esc(JSON.stringify(row.detail))}</span></td></tr>`).join('') : emptyRow(6, '没有匹配的审计记录');
+    pagination('#audit-pagination', data.pagination, 'audit');
+  } catch (error) { $('#audit-body').innerHTML = emptyRow(6, error.message); throw error; }
+}
+
+$('#crash-kind-filter').addEventListener('change', () => { state.pages.crashes = 1; loadCrashes().catch(() => {}); });
+
+$('#client-config-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const formElement = event.currentTarget;
+  const form = new FormData(formElement);
+  try {
+    const body = {};
+    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays']) {
+      body[key] = Number(form.get(key));
+    }
+    body.notificationTitleTemplate = String(form.get('notificationTitleTemplate') || '{title}');
+    for (const key of ['generalAnnouncementsEnabled','nodeDisableNotificationsEnabled','uiHideAddNode','uiHideScanQr','uiHideSubscriptions','uiHideUpdateButton','uiHideHomeStats','uiHideAnnouncementEntry','privacyDeviceHeartbeatEnabled','privacyDomainStatsEnabled','privacyDiagnosticLogsEnabled']) {
+      body[key] = formElement.querySelector(`[name="${key}"]`)?.checked === true;
+    }
+    body.connectGateEnabled = formElement.querySelector('[name="connectGateEnabled"]')?.checked || false;
+    body.connectMinAndroidVersion = formElement.querySelector('[name="connectMinAndroidVersion"]')?.value || '';
+    body.connectMinIosVersion = formElement.querySelector('[name="connectMinIosVersion"]')?.value || '';
+    body.connectNoticeTitle = formElement.querySelector('[name="connectNoticeTitle"]')?.value || '';
+    body.connectNoticeBody = formElement.querySelector('[name="connectNoticeBody"]')?.value || '';
+    body.freeNodesGateEnabled = formElement.querySelector('[name="freeNodesGateEnabled"]')?.checked || false;
+    body.freeNodesMinAndroidVersion = formElement.querySelector('[name="freeNodesMinAndroidVersion"]')?.value || '';
+    body.freeNodesMinIosVersion = formElement.querySelector('[name="freeNodesMinIosVersion"]')?.value || '';
+    body.forceAndroidUpdate = formElement.querySelector('[name="forceAndroidUpdate"]')?.checked || false;
+    body.forceAndroidMinVersion = formElement.querySelector('[name="forceAndroidMinVersion"]')?.value || '';
+    body.forceIosUpdate = formElement.querySelector('[name="forceIosUpdate"]')?.checked || false;
+    body.forceIosMinVersion = formElement.querySelector('[name="forceIosMinVersion"]')?.value || '';
+    await api('/admin/client-config', { method: 'PUT', body });
+    await loadClientConfig();
+    toast('客户端配置已保存');
+  } catch (error) { toast(error.message, 'error'); }
+});
+
+$('#announcement-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const formElement = event.currentTarget;
+  const form = new FormData(formElement);
+  try {
+    const targetSelect = formElement.querySelector('[name="targetDeviceIds"]');
+    const targetDeviceIds = targetSelect ? [...targetSelect.selectedOptions].map((option) => option.value) : [];
+    const audience = form.get('audience');
+    await api('/announcements', { method: 'POST', body: { title: form.get('title'), body: form.get('body'), targetDeviceIds: audience === 'devices' ? targetDeviceIds : [] } });
+    formElement.reset(); toast('公告已发布'); await loadAnnouncements();
+  } catch (error) { toast(error.message, 'error'); }
+});
+
+$('#login-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $('[type="submit"]', event.currentTarget); button.disabled = true;
+  $('#login-error').textContent = '';
+  try {
+    const form = new FormData(event.currentTarget);
+    const payload = await api('/auth/login', { method: 'POST', body: { email: form.get('email'), password: form.get('password') }, retry: false });
+    saveSession(payload); showShell(); toast('登录成功');
+  } catch (error) { $('#login-error').textContent = error.message; }
+  finally { button.disabled = false; }
+});
+
+$('#logout-button').addEventListener('click', async () => {
+  try { await api('/auth/logout', { method: 'POST', body: { refreshToken: state.refreshToken } }); } catch { /* local logout still completes */ }
+  clearSession(); showLogin(); toast('已退出登录');
+});
+
+$('.nav').addEventListener('click', (event) => { const button = event.target.closest('[data-view]'); if (button) navigate(button.dataset.view); });
+$('#content').addEventListener('click', (event) => { const button = event.target.closest('[data-go]'); if (button) navigate(button.dataset.go); });
+for (const [selector, loader] of [['#user-filter', loadUsers], ['#node-filter', loadNodes], ['#patch-filter', loadPatches], ['#audit-filter', loadAudit], ['#analytics-filter', loadAnalytics]]) {
+  $(selector).addEventListener('submit', (event) => { event.preventDefault(); loader().catch((error) => toast(error.message, 'error')); });
+}
+
+$('#content').addEventListener('click', async (event) => {
+  const pageButton = event.target.closest('[data-page-kind]');
+  if (pageButton && !pageButton.disabled) {
+    const kind = pageButton.dataset.pageKind; state.pages[kind] = Number(pageButton.dataset.page);
+    return navigate(kind);
+  }
+  const button = event.target.closest('[data-action]'); if (!button) return;
+  const action = button.dataset.action; const itemId = Number(button.dataset.id);
+  try {
+    if (action === 'announcement-toggle') { const active = button.dataset.active === '1'; await api(`/announcements/${itemId}`, { method: 'PATCH', body: { active: !active } }); toast(active ? '公告已停用' : '公告已启用'); await loadAnnouncements(); return; }
+    if (action === 'announcement-delete') { if (await confirmAction('删除公告', '确认删除这条公告？', '删除')) { await api(`/announcements/${itemId}`, { method: 'DELETE' }); toast('公告已删除'); await loadAnnouncements(); } return; }
+    if (action === 'copy-download') { await copyText(button.dataset.url); return toast('下载直链已复制'); }
+    if (action === 'refresh-device-list') { await loadDeviceList(); return; }
+    if (action === 'device-policy') { openDevicePolicy(button.dataset.id); return; }
+    if (action === 'feedback-open') { await openFeedbackThread(Number(button.dataset.id)); return; }
+    if (action === 'feedback-open-device') { await openDeviceFromFeedback(button.dataset.id); return; }
+    if (action === 'clear-device-search') { state.deviceListSearch = ''; state.pages['device-list'] = 1; const input = $('#device-list-search'); if (input) input.value = ''; await loadDeviceList(); return; }
+    if (action === 'feedback-e2ee-key') { const key = await ensureAdminE2EEKey(); toast(`加密密钥已就绪 · ID ${key.id}`); return; }
+    if (action === 'feedback-types') { await openFeedbackTypes(); return; }
+    if (action === 'refresh-feedback') { await loadFeedback(); return; }
+    if (action === 'save-feedback-permissions') {
+      const active = state.feedback.active; if (!active) return;
+      const allowImage = $('#feedback-perm-image')?.checked === true; const allowFile = $('#feedback-perm-file')?.checked === true; const allowVideo = $('#feedback-perm-video')?.checked === true; const fileMaxMB = Number($('#feedback-perm-max')?.value) || 5; const videoMaxMB = Number($('#feedback-perm-video-max')?.value) || 30;
+      await api(`/admin/feedback/threads/${active.thread.id}/permissions`, { method: 'PATCH', body: { allowImage, allowFile, allowVideo, fileMaxMB, videoMaxMB } });
+      toast('发送权限已保存'); await openFeedbackThread(active.thread.id, { connect: false }); return;
+    }
+    if (action === 'device-notify') { openDeviceNotify(button.dataset.id); return; }
+    if (action === 'device-delete') {
+      const device = (state.deviceList || []).find((item) => item.deviceId === button.dataset.id);
+      if (await confirmAction('删除设备', `确认删除设备 ${device?.deviceModel || button.dataset.id}？历史统计仍保留。`, '删除')) {
+        await api(`/admin/devices/${encodeURIComponent(button.dataset.id)}`, { method: 'DELETE' }); toast('设备已删除'); await loadDeviceList();
+      }
+      return;
+    }
+    if (action === 'refresh-downloads') { await loadDownloads(); return; }
+    if (action === 'refresh-crashes') { location.reload(); return; }
+    if (action === 'traffic-query') { queryTraffic(); return; }
+    if (action === 'traffic-preset') { setTrafficPreset(Number(button.dataset.minutes) || 60); return; }
+    if (action === 'device-merge') { const source = button.dataset.source; const target = button.dataset.target; if (await confirmAction('合并设备', '确认把旧设备记录合并到最新设备？合并后旧设备 ID 不再显示，历史统计保留。', '确认合并')) { const result = await api('/admin/devices/merge', { method: 'POST', body: { sourceDeviceId: source, targetDeviceId: target } }); toast('设备已合并'); await loadDevices(); } return; }
+    if (action === 'crash-delete') { if (await confirmAction('删除崩溃日志', '确认删除这条记录？', '删除')) { await api(`/crashes/${itemId}`, { method: 'DELETE' }); toast('已删除'); await loadCrashes(); } return; }
+    if (action === 'user-create') return openUserForm();
+    if (action === 'user-edit') return openUserForm(state.users.find((item) => item.id === itemId));
+    if (action === 'user-password') return openPasswordForm(state.users.find((item) => item.id === itemId));
+    if (action === 'user-delete') {
+      const user = state.users.find((item) => item.id === itemId);
+      if (await confirmAction('删除用户', `将永久删除 ${user.email} 及其订阅，操作会写入审计。`, '删除用户')) { await api(`/users/${itemId}`, { method: 'DELETE' }); toast('用户已删除'); await loadUsers(); }
+      return;
+    }
+    if (action === 'node-create') return openNodeForm();
+    if (action === 'node-edit') return openNodeForm(state.nodes.find((item) => item.id === itemId));
+    if (action === 'node-toggle') {
+      const node = state.nodes.find((item) => item.id === itemId);
+      if (node.enabled) {
+        const reason = window.prompt('停用理由（会作为公告发给客户端）', '节点已停用，请切换其他节点');
+        if (reason === null) return;
+        await api(`/nodes/${itemId}`, { method: 'PATCH', body: { enabled: false, disableReason: reason } });
+        toast('节点已停用，公告已发布');
+      } else {
+        await api(`/nodes/${itemId}`, { method: 'PATCH', body: { enabled: true } });
+        toast('节点已启用');
+      }
+      return loadNodes();
+    }
+    if (action === 'node-delete') { const node = state.nodes.find((item) => item.id === itemId); if (await confirmAction('删除节点', `确认删除 ${node.name}？相关订阅将不再输出此节点。`, '删除节点')) { await api(`/nodes/${itemId}`, { method: 'DELETE' }); toast('节点已删除'); await loadNodes(); } return; }
+    if (action === 'subscription-create') return subscriptionForm();
+    if (action === 'subscription-edit') return subscriptionForm(state.subscriptions.find((item) => item.id === itemId));
+    if (action === 'subscription-copy') { const sub = state.subscriptions.find((item) => item.id === itemId); const token = state.tokens[itemId]; if (!token) return toast('原始 token 未保存在服务器，请点击“轮换”生成并复制新链接', 'error'); await copyText(publicSubscriptionUrl(token)); return toast('订阅链接已复制'); }
+    if (action === 'subscription-rotate') { const sub = state.subscriptions.find((item) => item.id === itemId); if (await confirmAction('轮换 Token', `${sub.name} 的旧公开链接将立即失效。`, '轮换并生成链接')) { const result = await api(`/subscriptions/${itemId}/rotate`, { method: 'POST' }); state.tokens[itemId] = result.token; showToken(result.subscription, result.token); await loadSubscriptions(); } return; }
+    if (action === 'subscription-delete') { const sub = state.subscriptions.find((item) => item.id === itemId); if (await confirmAction('删除订阅', `确认删除 ${sub.name}？公开链接将失效。`, '删除订阅')) { await api(`/subscriptions/${itemId}`, { method: 'DELETE' }); toast('订阅已删除'); await loadSubscriptions(); } return; }
+    if (action === 'patch-upload') return openPatchUpload();
+    if (action === 'patch-download') return downloadPatch(state.patches.find((item) => item.id === itemId));
+    if (action === 'patch-activate') { const patch = state.patches.find((item) => item.id === itemId); if (await confirmAction('发布补丁', `将 ${patch.channel} 通道切换到 v${patch.version}，当前激活版会成为历史版本。`, '发布版本')) { await api(`/patches/${itemId}/activate`, { method: 'POST' }); toast('补丁已发布'); await loadPatches(); } return; }
+    if (action === 'patch-rollback') { if (await confirmAction('回滚补丁', '当前激活版将回滚，系统会恢复最近的历史版本。', '确认回滚')) { await api(`/patches/${itemId}/rollback`, { method: 'POST' }); toast('补丁已回滚'); await loadPatches(); } return; }
+    if (action === 'patch-delete') { const patch = state.patches.find((item) => item.id === itemId); if (await confirmAction('删除补丁', `删除 v${patch.version} 的元数据和分发文件。`, '删除补丁')) { await api(`/patches/${itemId}`, { method: 'DELETE' }); toast('补丁已删除'); await loadPatches(); } return; }
+  } catch (error) { toast(error.message, 'error'); }
+});
+
+
+// ===== 问题反馈会话（反馈会话 · 客户支持工作台，WebSocket 实时） =====
+state.feedback = { threads: [], activeId: null, active: null, socket: null, retryTimer: null, pingTimer: null, connecting: false, sending: false, conn: 'idle', typing: {} };
+state.deviceListSearch = '';
+
+let fbwOpenSeq = 0;
+const FBW_PLATFORM = { ios: 'iOS', android: 'Android' };
+
+function fbwPad(value) { return String(value).padStart(2, '0'); }
+function fbwDate(value) { const date = new Date(value); return Number.isNaN(date.getTime()) ? null : date; }
+function fbwClock(value) {
+  const date = fbwDate(value); if (!date) return '—';
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return `${fbwPad(date.getHours())}:${fbwPad(date.getMinutes())}`;
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return '昨天';
+  return `${fbwPad(date.getMonth() + 1)}/${fbwPad(date.getDate())}`;
+}
+function fbwStamp(value) {
+  const date = fbwDate(value); if (!date) return '—';
+  const now = new Date(); const hm = `${fbwPad(date.getHours())}:${fbwPad(date.getMinutes())}`;
+  if (date.toDateString() === now.toDateString()) return hm;
+  return `${fbwPad(date.getMonth() + 1)}/${fbwPad(date.getDate())} ${hm}`;
+}
+function fbwPlatform(thread) {
+  const raw = String(thread?.platform || '').trim();
+  if (!raw) return '未知平台';
+  return FBW_PLATFORM[raw.toLowerCase()] || raw;
+}
+// 会话头像：当前会话用 M（MyVPN 品牌色），列表里其它 Android 显示 A，其余显示 ?
+function fbwAvatar(thread, active = true) {
+  if (active) return 'M';
+  const platform = String(thread?.platform || '').toLowerCase();
+  if (platform === 'android') return 'A';
+  const model = String(thread?.deviceModel || '');
+  if (/android/i.test(model)) return 'A';
+  return '?';
+}
+function fbwStatus(thread) {
+  const status = String(thread?.status || '').toLowerCase();
+  if (status === 'closed' || status === 'resolved' || status === 'done') return { text: '已完成', cls: 'done' };
+  if (status === 'open') return { text: '待处理', cls: '' };
+  return { text: '处理中', cls: '' };
+}
+function fbwThreadTitle(row) { return `${row.categoryName || '其他'} · ${row.deviceModel || '未知设备'}`; }
+function fbwPreview(row) {
+  const text = String(row.lastMessage || '').replace(/\s+/g, ' ').trim();
+  if (text) return text;
+  if (row.lastMessageAt) {
+    const type = row.lastMessageType;
+    if (type === 'image') return '[图片]';
+    if (type === 'video') return '[视频]';
+    if (type === 'file') return '[文件]';
+    if ((row.encryptionMode || 'server') === 'e2ee') return '[加密消息]';
+  }
+  return String(row.description || '').replace(/\s+/g, ' ').trim() || '暂无消息';
+}
+function fbwThreadMeta(row) {
+  const parts = [fbwClock(row.lastMessageAt || row.updatedAt)];
+  const images = Number(row.imageCount || 0);
+  const unread = Number(row.unreadAdmin || 0);
+  if (images > 0) parts.push(`${images} 张图片`);
+  else if (unread > 0) parts.push('未读');
+  return parts.join(' · ');
+}
+function fbwKv(label, value, cls = '') {
+  const text = value === undefined || value === null || value === '' ? '—' : String(value);
+  return `<div class="fbw-kv"><span>${esc(label)}</span><b class="${cls}" title="${esc(text)}">${esc(text)}</b></div>`;
+}
+
+function setFeedbackConnection(status) {
+  state.feedback.conn = status;
+  const pill = $('#feedback-conn'); const text = $('#feedback-conn-text');
+  if (!pill || !text) return;
+  pill.classList.toggle('online', status === 'online');
+  pill.classList.toggle('pending', status === 'pending');
+  pill.classList.toggle('offline', status === 'offline');
+  text.textContent = status === 'online' ? 'WebSocket 已连接 · 实时'
+    : status === 'pending' ? 'WebSocket 连接中…'
+      : status === 'offline' ? '连接已断开 · 重连中' : 'WebSocket 未连接';
+}
+function fbwScheduleReconnect() {
+  if (state.view !== 'feedback' || state.feedback.retryTimer) return;
+  state.feedback.retryTimer = setTimeout(() => { state.feedback.retryTimer = null; connectFeedbackSocket().catch(() => {}); }, 3000);
+}
+function closeFeedbackSocket() {
+  if (state.feedback.retryTimer) { clearTimeout(state.feedback.retryTimer); state.feedback.retryTimer = null; }
+  if (state.feedback.pingTimer) { clearInterval(state.feedback.pingTimer); state.feedback.pingTimer = null; }
+  if (state.feedback.socket) {
+    const socket = state.feedback.socket; state.feedback.socket = null;
+    try { socket.onopen = null; socket.onmessage = null; socket.onclose = null; socket.onerror = null; socket.close(); } catch {}
+  }
+  state.feedback.connecting = false;
+  setFeedbackConnection('idle');
+}
+
+async function openDeviceFromFeedback(deviceId) {
+  if (!deviceId) return;
+  state.feedback.deviceHighlight = deviceId;
+  state.deviceListSearch = deviceId;
+  state.pages['device-list'] = 1;
+  await navigate('device-list');
+  const input = $('#device-list-search'); if (input) input.value = deviceId;
+  const row = [...document.querySelectorAll('[data-device-row]')].find((el) => el.dataset.deviceRow === deviceId);
+  if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); row.classList.add('device-row-highlight'); }
+}
+
+async function loadFeedback() {
+  const data = await api('/admin/feedback/threads');
+  state.feedback.threads = data.items || [];
+  if (state.feedback.activeId && !state.feedback.threads.some((row) => row.id === state.feedback.activeId)) state.feedback.activeId = null;
+  if (!state.feedback.activeId && state.feedback.threads.length) state.feedback.activeId = state.feedback.threads[0].id;
+  renderFeedbackThreads();
+  if (state.feedback.activeId) await openFeedbackThread(state.feedback.activeId, { connect: false });
+  else { state.feedback.active = null; renderFeedbackEmpty(); }
+  connectFeedbackSocket().catch(() => {});
+}
+
+function renderFeedbackThreads() {
+  const q = ($('#feedback-search')?.value || '').trim().toLowerCase();
+  const items = state.feedback.threads.filter((row) => !q || [row.deviceModel, row.categoryName, row.description, row.lastMessage, row.deviceId, row.platform, row.appVersion].join(' ').toLowerCase().includes(q));
+  const box = $('#feedback-thread-list');
+  if (!box) return;
+  box.innerHTML = items.length ? items.map((row) => {
+    const active = row.id === state.feedback.activeId;
+    const typing = (state.feedback.typing[row.id] || 0) > Date.now();
+    const preview = typing ? '对方正在输入…' : fbwPreview(row);
+    const dot = active || Number(row.unreadAdmin || 0) > 0;
+    return `<button type="button" class="fbw-thread${active ? ' active' : ''}" data-action="feedback-open" data-id="${row.id}"><span class="fbw-tav">${esc(fbwAvatar(row, active))}</span><span class="fbw-tcopy"><span class="fbw-tname">${esc(fbwThreadTitle(row))}</span><span class="fbw-tpreview${typing ? ' typing' : ''}">${esc(preview)}</span><span class="fbw-tmeta">${esc(fbwThreadMeta(row))}</span></span>${dot ? `<span class="fbw-unread" title="${active ? '当前会话' : '有未读消息'}"></span>` : ''}</button>`;
+  }).join('') : `<div class="fbw-empty">${q ? '没有匹配的反馈会话' : '暂无用户反馈'}</div>`;
+  const active = state.feedback.active;
+  if (active) {
+    const hasTyping = (state.feedback.typing[active.thread.id] || 0) > Date.now();
+    const typingEl = $('#feedback-typing'); if (typingEl) typingEl.textContent = hasTyping ? '对方正在输入…' : '';
+  }
+}
+
+function feedbackMessageHtml(row) {
+  const isAdmin = row.sender === 'admin';
+  const role = isAdmin ? '管理员' : '用户';
+  const stamp = fbwStamp(row.createdAt);
+  const readStatus = isAdmin ? `<span class="fbw-read ${row.userReadAt ? 'read' : ''}">${row.userReadAt ? '已读' : '未读'}</span>` : '';
+  const label = `<span class="fbw-msg-label"><span>${role} · ${esc(stamp)}</span>${readStatus}</span>`;
+  const body = String(row.body || '');
+  let html = '';
+  if (body || !row.attachmentUrl) {
+    html += `<div class="fbw-msg ${isAdmin ? 'admin' : 'user'}${row._undecrypted ? ' undecrypted' : ''}" data-msg-id="${row.id}">${label}${body ? `<div class="fbw-msg-text">${esc(body)}</div>` : ''}</div>`;
+  }
+  if (row.attachmentUrl) {
+    const url = `${BASE_PATH}${esc(row.attachmentUrl)}`;
+    const name = esc(row.attachmentName || '附件');
+    if (!body) html += `<div class="fbw-attach-label">${role} · ${esc(stamp)}</div>`;
+    if (row.attachmentType === 'image') html += `<a class="fbw-image" href="${url}" target="_blank" rel="noopener" title="点击查看原图"><img src="${url}" alt="${name}" loading="lazy"></a>`;
+    else if (row.attachmentType === 'video') html += `<video class="fbw-video" controls preload="metadata" src="${url}"></video>`;
+    else html += `<a class="fbw-file" href="${url}" target="_blank" rel="noopener"><span aria-hidden="true">📎</span><span class="fbw-file-name">${name}</span><span class="fbw-file-size">${esc(formatBytes(row.attachmentSize))}</span></a>`;
+  }
+  return html;
+}
+function fbwBindImageFallbacks(root) {
+  $$('.fbw-image img', root).forEach((img) => {
+    const mark = () => img.closest('.fbw-image')?.classList.add('broken');
+    if (img.complete && img.naturalWidth === 0) mark();
+    img.addEventListener('error', mark, { once: true });
+  });
+}
+
+function feedbackPermissionsHtml(thread) {
+  const checked = (value) => value ? ' checked' : '';
+  const fileMax = Math.min(Math.max(Number(thread.fileMaxMB) || 5, 1), 50);
+  const videoMax = Math.min(Math.max(Number(thread.videoMaxMB) || 30, 1), 200);
+  return `<label class="fbw-perm-row"><span>允许发送图片</span><input id="feedback-perm-image" class="fbw-switch-input" type="checkbox"${checked(thread.filePermissionImage)}><span class="fbw-switch" aria-hidden="true"></span></label>`
+    + `<label class="fbw-perm-row"><span>允许发送文件</span><input id="feedback-perm-file" class="fbw-switch-input" type="checkbox"${checked(thread.filePermissionFile)}><span class="fbw-switch" aria-hidden="true"></span></label>`
+    + `<label class="fbw-perm-row"><span>允许发送视频</span><input id="feedback-perm-video" class="fbw-switch-input" type="checkbox"${checked(thread.filePermissionVideo)}><span class="fbw-switch" aria-hidden="true"></span></label>`
+    + `<div class="fbw-perm-size"><div class="fbw-size-head"><span>文件大小上限</span><span class="fbw-size-hint" title="最大 50MB">后台配置</span></div><label class="fbw-size-field"><span>默认</span><span class="fbw-size-val"><input id="feedback-perm-max" type="number" min="1" max="50" step="1" value="${fileMax}" aria-label="文件大小上限（MB）"><em>MB</em></span></label></div>`
+    + `<div class="fbw-perm-size"><div class="fbw-size-head"><span>视频大小上限</span><span class="fbw-size-hint" title="最大 200MB">后台配置</span></div><label class="fbw-size-field"><span>默认</span><span class="fbw-size-val"><input id="feedback-perm-video-max" type="number" min="1" max="200" step="1" value="${videoMax}" aria-label="视频大小上限（MB）"><em>MB</em></span></label></div>`
+    + `<button class="fbw-perm-save" type="button" data-action="save-feedback-permissions">保存权限</button>`;
+}
+
+function renderFeedbackActive() {
+  const active = state.feedback.active;
+  if (!active) { renderFeedbackEmpty(); return; }
+  const thread = active.thread || {};
+  const presence = active.presence || {};
+  const inChat = Boolean(presence.inChat && presence.lastSeen && Date.now() - presence.lastSeen < 15000);
+  const status = fbwStatus(thread);
+  const e2ee = (thread.encryptionMode || 'server') === 'e2ee';
+  $('#feedback-chat-head').innerHTML = `<div class="fbw-chat-av">${esc(fbwAvatar(thread))}</div><div class="fbw-chat-title"><div class="fbw-chat-namerow"><span class="fbw-chat-name">${esc(fbwThreadTitle(thread))}</span><span class="fbw-tag ${status.cls}">${esc(status.text)}</span>${e2ee ? '<span class="fbw-tag e2ee">🔒 端到端加密</span>' : ''}</div><div class="fbw-chat-sub"><span id="feedback-presence" class="fbw-presence ${inChat ? 'online' : ''}">● ${inChat ? '用户正在聊天页' : '用户未在聊天页'}</span><span id="feedback-typing" class="fbw-typing">${(state.feedback.typing[thread.id] || 0) > Date.now() ? '对方正在输入…' : ''}</span></div></div><span class="fbw-cid">#FB-${esc(String(thread.id ?? ''))}</span>`;
+  const msgBox = $('#feedback-messages');
+  msgBox.innerHTML = (active.messages || []).length ? (active.messages || []).map(feedbackMessageHtml).join('') : '<div class="fbw-empty">暂无消息</div>';
+  fbwBindImageFallbacks(msgBox);
+  msgBox.scrollTop = msgBox.scrollHeight;
+
+  const d = active.device || {};
+  const model = thread.deviceModel || d.deviceModel || '未知设备';
+  const platform = fbwPlatform(thread);
+  const version = thread.appVersion || d.appVersion || '';
+  const ip = thread.ip || d.lastIp || '—';
+  const nodeName = thread.nodeName || d.nodeName || '未连接';
+  const lastError = thread.lastError || '—';
+  $('#feedback-device').innerHTML = `<div class="fbw-device-name" title="${esc(model)}">${esc(model)}</div><div class="fbw-device-line">${esc(platform)}${version ? ` ${esc(version)}` : ''} · IP ${esc(ip)}</div><div class="fbw-kv"><span>当前节点</span><b title="${esc(nodeName)}">${esc(nodeName)}</b></div><div class="fbw-kv"><span>最近错误</span><b title="${esc(lastError)}">${esc(lastError)}</b></div>`;
+  $('#feedback-permissions').innerHTML = feedbackPermissionsHtml(thread);
+
+  const detail = [];
+  detail.push(fbwKv('设备 ID', thread.deviceId || d.deviceId || '—', 'mono'));
+  detail.push(fbwKv('平台 / 版本', `${platform} / ${version || '—'}`));
+  detail.push(fbwKv('IP / 属地', `${thread.ip || d.lastIp || '—'}${thread.ipLocation ? ' · ' + thread.ipLocation : ''}`));
+  detail.push(fbwKv('软件 / VPN', `${d.softwareOnline ? '软件在线' : '软件离线'} · ${d.vpnOnline ? 'VPN 在线' : 'VPN 离线'}`));
+  if (thread.contact) detail.push(fbwKv('联系方式', thread.contact));
+  detail.push(fbwKv('硬件指纹', d.fingerprint || '—', 'mono'));
+  detail.push(fbwKv('首次 / 最后在线', `${formatDate(d.firstSeenAt)} / ${formatDate(d.lastSeenAt)}`));
+  detail.push(fbwKv('最近连接错误', thread.lastError || '—'));
+  const deviceId = thread.deviceId || d.deviceId || '';
+  if (deviceId) detail.push(`<button class="fbw-extra-btn" type="button" data-action="feedback-open-device" data-id="${esc(deviceId)}">在设备列表查看该设备</button>`);
+  $('#feedback-device-extra').innerHTML = detail.join('');
+  const logs = active.logs || [];
+  const logCount = $('#feedback-log-count'); if (logCount) logCount.textContent = String(logs.length);
+  $('#feedback-logs').innerHTML = logs.length ? logs.map((row) => `<details class="fbw-log"><summary><span>${esc(formatDate(row.createdAt))} · ${esc(row.message?.startsWith('event:') ? humanLogMessage(row) : '崩溃')}</span></summary><pre>${esc(row.message || '')}</pre></details>`).join('') : '<div class="fbw-empty-side">暂无诊断日志</div>';
+  const input = $('#feedback-reply-input'); if (input) { input.disabled = false; input.placeholder = '回复用户…'; }
+  const send = $('#feedback-reply-form button[type="submit"]'); if (send) send.disabled = false;
+  renderFeedbackThreads();
+}
+
+function renderFeedbackEmpty() {
+  const head = $('#feedback-chat-head'); if (head) head.innerHTML = '<div class="fbw-chat-title"><div class="fbw-chat-namerow"><span class="fbw-chat-name">选择一个反馈会话</span></div><div class="fbw-chat-sub">消息会实时推送到这里</div></div>';
+  const box = $('#feedback-messages'); if (box) box.innerHTML = '<div class="fbw-empty">暂无反馈会话</div>';
+  const device = $('#feedback-device'); if (device) device.innerHTML = '<div class="fbw-empty-side">选择左侧会话查看设备信息</div>';
+  const perms = $('#feedback-permissions'); if (perms) perms.innerHTML = '<div class="fbw-empty-side">暂无权限配置</div>';
+  const extra = $('#feedback-device-extra'); if (extra) extra.innerHTML = '';
+  const logs = $('#feedback-logs'); if (logs) logs.innerHTML = '';
+  const count = $('#feedback-log-count'); if (count) count.textContent = '0';
+  const input = $('#feedback-reply-input'); if (input) { input.disabled = true; input.placeholder = '选择会话后回复…'; }
+  const send = $('#feedback-reply-form button[type="submit"]'); if (send) send.disabled = true;
+  renderFeedbackThreads();
+}
+
+async function openFeedbackThread(id, options = {}) {
+  const seq = ++fbwOpenSeq;
+  const data = await api(`/admin/feedback/threads/${id}`);
+  if (seq !== fbwOpenSeq || state.view !== 'feedback') return;
+  state.feedback.activeId = id; state.feedback.active = data; data._decrypted = false;
+  const idx = state.feedback.threads.findIndex((row) => row.id === id); if (idx >= 0) state.feedback.threads[idx] = { ...data.thread, unreadAdmin: 0 };
+  renderFeedbackActive();
+  if ((data.thread?.encryptionMode || 'server') === 'e2ee') decryptFeedbackE2EE(id).catch(() => {});
+  if (options.connect !== false) connectFeedbackSocket().catch(() => {});
+}
+
+async function loadFeedbackThreadsOnly() {
+  const data = await api('/admin/feedback/threads'); state.feedback.threads = data.items || [];
+  renderFeedbackThreads();
+}
+
+async function connectFeedbackSocket() {
+  if (state.view !== 'feedback' || state.feedback.socket || state.feedback.connecting) return;
+  state.feedback.connecting = true;
+  setFeedbackConnection('pending');
+  try {
+    const ticket = await api('/admin/feedback/ws-ticket', { method: 'POST' });
+    if (state.view !== 'feedback' || state.feedback.socket) return;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const socket = new WebSocket(`${proto}//${location.host}${BASE_PATH}/ws/feedback?ticket=${encodeURIComponent(ticket.ticket)}`);
+    state.feedback.socket = socket;
+    socket.onopen = () => { if (state.feedback.socket === socket) setFeedbackConnection('online'); };
+    socket.onerror = () => { if (state.feedback.socket === socket) setFeedbackConnection('offline'); };
+    socket.onclose = () => {
+      if (state.feedback.socket === socket) state.feedback.socket = null;
+      if (state.feedback.pingTimer) { clearInterval(state.feedback.pingTimer); state.feedback.pingTimer = null; }
+      if (state.view === 'feedback') { setFeedbackConnection('offline'); fbwScheduleReconnect(); }
+    };
+    socket.onmessage = async (event) => {
+      let data; try { data = JSON.parse(event.data); } catch { return; }
+      try {
+        if (data.type === 'connected') { if (state.feedback.socket === socket) setFeedbackConnection('online'); return; }
+        if (data.type === 'pong') return;
+        if (data.type === 'thread.typing') {
+          state.feedback.typing[data.threadId] = data.isTyping ? Date.now() + 3500 : 0;
+          renderFeedbackThreads();
+          clearTimeout(feedbackTypingTimer);
+          feedbackTypingTimer = setTimeout(() => { if (state.view === 'feedback') renderFeedbackThreads(); }, 3600);
+          return;
+        }
+        if (data.type === 'thread.created') { await loadFeedbackThreadsOnly(); return; }
+        if (data.type === 'message.new') { await loadFeedbackThreadsOnly(); if (state.feedback.activeId === data.threadId) await openFeedbackThread(data.threadId, { connect: false }); return; }
+        if (data.type === 'thread.read') {
+          const row = state.feedback.threads.find((item) => item.id === data.threadId);
+          if (data.reader === 'admin') { if (row) { row.unreadAdmin = 0; renderFeedbackThreads(); } return; }
+          if (row) row.unreadUser = 0;
+          if (state.feedback.activeId === data.threadId) await openFeedbackThread(data.threadId, { connect: false });
+          return;
+        }
+        if (data.type === 'thread.permissions') { if (state.feedback.active?.thread.id === data.threadId) { Object.assign(state.feedback.active.thread, { filePermissionImage: data.filePermissionImage, filePermissionFile: data.filePermissionFile, filePermissionVideo: data.filePermissionVideo, fileMaxMB: data.fileMaxMB, videoMaxMB: data.videoMaxMB }); renderFeedbackActive(); } return; }
+        if (data.type === 'thread.presence') {
+          if (state.feedback.active?.thread.id === data.threadId) {
+            state.feedback.active.presence = { inChat: data.inChat, lastSeen: data.at || 0 };
+            const el = $('#feedback-presence'); if (el) { el.textContent = data.inChat ? '● 用户正在聊天页' : '● 用户未在聊天页'; el.classList.toggle('online', !!data.inChat); }
+          }
+          return;
+        }
+        if (data.type === 'thread.e2ee') { await loadFeedbackThreadsOnly(); if (state.feedback.activeId === data.threadId) await openFeedbackThread(data.threadId, { connect: false }); return; }
+      } catch {}
+    };
+    if (state.feedback.pingTimer) clearInterval(state.feedback.pingTimer);
+    state.feedback.pingTimer = setInterval(() => { if (state.feedback.socket === socket && socket.readyState === 1) { try { socket.send(JSON.stringify({ type: 'ping' })); } catch {} } }, 20000);
+  } catch (error) {
+    if (state.view === 'feedback') { setFeedbackConnection('offline'); fbwScheduleReconnect(); }
+    throw error;
+  } finally {
+    state.feedback.connecting = false;
+  }
+}
+
+async function openFeedbackTypes() {
+  const data = await api('/admin/feedback/types');
+  openModal({ title: '问题反馈类型', subtitle: '每行一个类型；保存后客户端动态更新', submitText: '保存类型', testid: 'feedback-types-form', body: `<label class="field"><span>类型列表</span><textarea name="types" rows="8">${esc(data.items.map((item) => item.name).join('\n'))}</textarea></label><p class="muted compact">已停用或删除的类型不影响历史反馈；旧反馈保留提交时的类型名称。</p>`, onSubmit: async (form) => {
+    const names = String(form.get('types') || '').split('\n').map((v) => v.trim()).filter(Boolean);
+    const existing = await api('/admin/feedback/types');
+    for (const item of existing.items) if (!names.includes(item.name)) await api(`/admin/feedback/types/${item.id}`, { method: 'DELETE' });
+    for (const name of names) if (!existing.items.some((item) => item.name === name)) await api('/admin/feedback/types', { method: 'POST', body: { name } });
+    toast('问题类型已保存');
+  } });
+}
+
+$('#feedback-search')?.addEventListener('input', renderFeedbackThreads);
+const fbwReplyInput = $('#feedback-reply-input');
+fbwReplyInput?.addEventListener('input', () => { fbwReplyInput.style.height = 'auto'; fbwReplyInput.style.height = `${Math.min(Math.max(fbwReplyInput.scrollHeight, 34), 96)}px`; });
+fbwReplyInput?.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('#feedback-reply-form')?.requestSubmit(); }
+});
+$('#feedback-reply-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const active = state.feedback.active; const input = $('#feedback-reply-input'); const body = input?.value.trim();
+  if (!active) { toast('请先选择反馈会话', 'error'); return; }
+  if (!body) { toast('请输入回复内容', 'error'); return; }
+  if (state.feedback.sending) return;
+  const button = event.currentTarget.querySelector('button[type="submit"]');
+  state.feedback.sending = true; if (button) button.disabled = true;
+  try {
+    const payload = (active.thread.encryptionMode === 'e2ee') ? await encryptFeedbackForThread(active, body) : { body };
+    await api(`/admin/feedback/threads/${active.thread.id}/messages`, { method: 'POST', body: payload });
+    if (input) { input.value = ''; input.style.height = ''; }
+    await loadFeedbackThreadsOnly();
+    if (state.feedback.activeId === active.thread.id) await openFeedbackThread(active.thread.id, { connect: false });
+  } catch (error) { toast(error.message, 'error'); }
+  finally { state.feedback.sending = false; if (button && state.feedback.active) button.disabled = false; }
+});
+
+// ===== 后台 E2EE 管理员密钥与会话加解密 =====
+function b64(bytes) { let s = ''; bytes = new Uint8Array(bytes); for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s); }
+function unb64(value) { const raw = atob(value || ''); const out = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i); return out; }
+async function ensureAdminE2EEKey() {
+  let saved = null; try { saved = JSON.parse(localStorage.getItem('myvpn.e2ee.admin') || 'null'); } catch {}
+  if (saved?.id && saved?.privateJwk) return saved;
+  const pair = await crypto.subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
+  const pub = await crypto.subtle.exportKey('jwk', pair.publicKey); const priv = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  const res = await api('/admin/feedback/e2ee/keys', { method: 'POST', body: { label: '后台浏览器 ' + navigator.platform, publicKey: JSON.stringify(pub) } });
+  saved = { id: res.id, publicJwk: pub, privateJwk: priv }; localStorage.setItem('myvpn.e2ee.admin', JSON.stringify(saved));
+  return saved;
+}
+async function e2eePrivateKey() { const saved = await ensureAdminE2EEKey(); return crypto.subtle.importKey('jwk', saved.privateJwk, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']); }
+async function e2eeThreadKey(active) {
+  const saved = await ensureAdminE2EEKey(); const env = (active.envelopes || []).find((e) => Number(e.adminKeyId) === Number(saved.id));
+  if (!env) throw new Error('当前管理员没有该会话密钥信封');
+  const privateKey = await e2eePrivateKey(); const raw = await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, unb64(env.ciphertext));
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+async function decryptFeedbackE2EE(id) {
+  const active = state.feedback.active;
+  if (!active || active._decrypted) return;
+  if (id !== undefined && Number(active.thread?.id) !== Number(id)) return;
+  active._decrypted = true;
+  if ((active.thread?.encryptionMode || 'server') !== 'e2ee') return;
+  try {
+    const key = await e2eeThreadKey(active);
+    for (const msg of active.messages || []) {
+      if (!msg.ciphertext || !msg.nonce) continue;
+      try { const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(msg.nonce) }, key, unb64(msg.ciphertext)); msg.body = new TextDecoder().decode(plain); }
+      catch { msg.body = '[无法解密：密钥不匹配]'; msg._undecrypted = true; }
+    }
+  } catch (e) { for (const msg of active.messages || []) if (msg.ciphertext) { msg.body = '[无法解密：缺少会话密钥]'; msg._undecrypted = true; } }
+  if (state.feedback.active === active) renderFeedbackActive();
+}
+async function encryptFeedbackForThread(active, plaintext) {
+  const key = await e2eeThreadKey(active); const iv = crypto.getRandomValues(new Uint8Array(12)); const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));
+  return { ciphertext: b64(cipher), nonce: b64(iv) };
+}
+
+async function init() {
+  if (!state.accessToken || !state.refreshToken) { showLogin(); return; }
+  try { const { user } = await api('/auth/me'); state.user = user; showShell(); }
+  catch { if (!state.refreshToken) showLogin(); }
+}
+
+init();

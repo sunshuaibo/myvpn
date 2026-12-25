@@ -1,0 +1,32 @@
+{
+    "name": "vpn-admin-server",
+    "version": "1.0.0",
+    "private": true,
+    "type": "module",
+    "description": "Fastify + node:sqlite VPN subscription management server",
+    "engines": {
+        "node": ">=22.5"
+    },
+    "scripts": {
+        "start": "node src/server.js",
+        "dev": "node --watch src/server.js",
+        "test": "node --test --test-concurrency=1 test/auth.test.js test/users.test.js test/nodes.test.js test/subscriptions.test.js test/stats.test.js test/audit.test.js test/patches.test.js test/validation.test.js test/health.test.js test/crashes.test.js test/analytics.test.js test/announcements.test.js test/client-config.test.js test/devices.test.js test/feedback-workbench.test.js",
+        "test:coverage": "node --experimental-test-coverage --test --test-concurrency=1 test/auth.test.js test/users.test.js test/nodes.test.js test/subscriptions.test.js test/stats.test.js test/audit.test.js test/patches.test.js test/validation.test.js test/health.test.js test/crashes.test.js test/analytics.test.js test/announcements.test.js test/client-config.test.js test/devices.test.js test/feedback-workbench.test.js",
+        "test:ui": "node --test --test-concurrency=1 test/web-ui.test.js"
+    },
+    "dependencies": {
+        "@fastify/cors": "^11.1.0",
+        "@fastify/helmet": "^13.0.2",
+        "@fastify/jwt": "^10.2.9",
+        "@fastify/multipart": "^9.2.1",
+        "@fastify/rate-limit": "^10.3.0",
+        "@fastify/static": "^11.0.0",
+        "@fastify/websocket": "^11.3.8",
+        "fastify": "^5.6.1",
+        "ip2region": "^4.0.1",
+        "yauzl": "^3.2.0"
+    },
+    "devDependencies": {
+        "playwright": "^1.56.1"
+    }
+}

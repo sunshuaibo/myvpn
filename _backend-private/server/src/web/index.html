@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="MYVPN 节点、订阅与补丁管理后台">
+  <title>MYVPN · 管理后台</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="feedback-workbench.css">
+  <script src="app.js" type="module"></script>
+</head>
+<body>
+  <div class="ambient ambient-one"></div><div class="ambient ambient-two"></div>
+
+  <main id="login-view" class="login-view" data-testid="login-view">
+    <section class="login-card">
+      <div class="brand brand-large"><span class="brand-mark">M</span><span>MYVPN</span></div>
+      <p class="eyebrow">CONTROL CENTER</p>
+      <h1>欢迎回来</h1>
+      <p class="muted">登录以管理节点、订阅和客户端更新。</p>
+      <form id="login-form" data-testid="login-form" novalidate>
+        <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="username" required placeholder="admin@example.com" data-testid="login-email"></label>
+        <label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required minlength="8" placeholder="请输入密码" data-testid="login-password"></label>
+        <p class="form-error" id="login-error" role="alert" data-testid="login-error"></p>
+        <button class="button primary wide" type="submit" data-testid="login-submit"><span>进入控制台</span><span aria-hidden="true">→</span></button>
+      </form>
+      <div class="login-foot"><span class="status-dot"></span> 加密会话 · 安全连接</div>
+    </section>
+  </main>
+
+  <div id="app-shell" class="app-shell" hidden data-testid="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">M</span><span>MYVPN</span></div>
+      <nav class="nav" aria-label="主导航">
+        <button class="nav-item active" data-view="overview" data-testid="nav-overview"><span class="nav-icon">⌁</span><span>概览</span></button>
+        <button class="nav-item" data-view="device-list" data-testid="nav-device-list"><span class="nav-icon">▤</span><span>设备列表</span></button>
+        <button class="nav-item" data-view="devices" data-testid="nav-devices"><span class="nav-icon">◈</span><span>设备在线</span></button>
+        <button class="nav-item" data-view="nodes" data-testid="nav-nodes"><span class="nav-icon">⌘</span><span>节点</span></button>
+        <button class="nav-item" data-view="subscriptions" data-testid="nav-subscriptions"><span class="nav-icon">⇄</span><span>订阅</span></button>
+        <button class="nav-item" data-view="patches" data-testid="nav-patches"><span class="nav-icon">△</span><span>补丁</span></button>
+        <button class="nav-item" data-view="audit" data-testid="nav-audit"><span class="nav-icon">≡</span><span>审计</span></button>
+        <button class="nav-item" data-view="analytics" data-testid="nav-analytics"><span class="nav-icon">▤</span><span>网站排行</span></button>
+        <button class="nav-item" data-view="announcements" data-testid="nav-announcements"><span class="nav-icon">◉</span><span>公告通知</span></button>
+        <button class="nav-item" data-view="feedback" data-testid="nav-feedback"><span class="nav-icon">✉</span><span>问题反馈</span></button>
+        <button class="nav-item" data-view="downloads" data-testid="nav-downloads"><span class="nav-icon">↓</span><span>软件下载</span></button>
+        <button class="nav-item" data-view="client-config" data-testid="nav-client-config"><span class="nav-icon">⚙</span><span>客户端配置</span></button>
+        <button class="nav-item" data-view="crashes" data-testid="nav-crashes"><span class="nav-icon">!</span><span>诊断日志</span></button>
+      </nav>
+      <div class="sidebar-foot"><span class="status-dot"></span><span>服务运行中</span><small>FASTIFY · SQLITE</small></div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div><p class="eyebrow" id="page-eyebrow">DASHBOARD</p><h1 id="page-title">概览</h1></div>
+        <div class="account"><div class="avatar" id="user-avatar">A</div><div><strong id="user-email" data-testid="user-email"></strong><span id="user-role">管理员</span></div><button id="logout-button" class="icon-button" title="退出登录" data-testid="logout-button">↪</button></div>
+      </header>
+
+      <main class="content" id="content">
+        <section class="view" id="view-overview" data-testid="view-overview">
+          <div id="stats-cards" class="stats-cards" data-testid="stats-cards"></div>
+          <div class="dashboard-grid">
+            <article class="panel chart-panel"><div class="panel-head"><div><h2>设备数量趋势</h2><p>近 14 天活跃设备</p></div><span class="chip">14 DAYS</span></div><div id="registration-chart" class="chart" data-testid="registration-chart"></div></article>
+            <article class="panel"><div class="panel-head"><div><h2>协议分布</h2><p>全部节点</p></div></div><div id="protocol-distribution" class="protocol-list" data-testid="protocol-distribution"></div></article>
+          </div>
+          <article class="panel"><div class="panel-head"><div><h2>今日网站访问排行</h2><p>按今日代理节点访问次数统计</p></div><button class="text-button" data-go="analytics">查看全部 →</button></div><div class="table-wrap"><table><thead><tr><th>排名</th><th>网站</th><th>访问次数</th><th>流量</th></tr></thead><tbody id="site-ranking-body" data-testid="site-ranking-table"></tbody></table></div></article>
+        </section>
+
+        <section class="view" id="view-device-list" hidden data-testid="view-device-list">
+          <div class="toolbar"><div><p class="muted compact">所有匿名设备，包含离线设备、IP、型号、版本、在线状态、节点和指纹</p><div class="actions" style="margin-top:8px"><input id="device-list-search" class="feedback-search" style="margin:0;width:300px;max-width:100%" placeholder="搜索设备 ID / 型号 / 备注"><button class="button secondary small" type="button" data-action="clear-device-search">清除</button></div></div><button class="button secondary" type="button" data-action="refresh-device-list">刷新</button></div>
+          <article class="panel"><div class="table-wrap"><table><thead><tr><th>设备 ID</th><th>手机型号</th><th>平台 / 版本</th><th>IP</th><th>软件状态</th><th>VPN 状态</th><th>节点</th><th>指纹</th><th>首次出现</th><th>最后在线</th><th class="align-right">操作</th></tr></thead><tbody id="device-list-body" data-testid="device-list-table"></tbody></table></div><div id="device-list-pagination" class="pagination"></div></article>
+        </section>
+
+        <section class="view" id="view-devices" hidden data-testid="view-devices">
+          <div id="device-live-cards" class="stats-cards"></div>
+          <article class="panel"><div class="panel-head"><div><h2>实时流量折线图</h2><p>全部节点合计；每 15 秒心跳上报；滚轮缩放、拖动平移</p></div></div><div id="traffic-chart" class="chart-box echarts-box" data-testid="traffic-chart"></div></article>
+          <div class="dashboard-grid">
+            <article class="panel"><div class="panel-head"><div><h2>按节点在线</h2><p>当前已连接 VPN 的设备</p></div></div><div class="table-wrap"><table><thead><tr><th>节点</th><th>在线设备</th></tr></thead><tbody id="live-node-body"></tbody></table></div></article>
+            <article class="panel"><div class="panel-head"><div><h2>按版本在线</h2><p>软件在线 / VPN 在线</p></div></div><div class="table-wrap"><table><thead><tr><th>平台 / 版本</th><th>软件在线</th><th>VPN 在线</th></tr></thead><tbody id="live-version-body"></tbody></table></div></article>
+          </div>
+          <article class="panel"><div class="panel-head"><div><h2>在线设备明细</h2><p>5 秒自动刷新，当前在线设备</p></div></div><div class="table-wrap"><table><thead><tr><th>设备 ID</th><th>平台 / 版本</th><th>状态</th><th>节点</th><th>最后在线</th></tr></thead><tbody id="live-device-body"></tbody></table></div></article>
+          <article class="panel"><div class="panel-head"><div><h2>重复设备候选</h2><p>硬件指纹只作候选，需管理员确认后才合并</p></div></div><div class="table-wrap"><table><thead><tr><th>指纹</th><th>设备</th><th>平台 / 版本</th><th>最后在线</th><th class="align-right">操作</th></tr></thead><tbody id="merge-candidates-body"></tbody></table></div></article>
+          <article class="panel"><div class="panel-head"><div><h2>近 14 天设备趋势</h2></div></div><div class="table-wrap"><table><thead><tr><th>日期</th><th>新增设备</th><th>活跃设备</th><th>VPN 连接设备</th></tr></thead><tbody id="device-history-body"></tbody></table></div></article>
+        </section>
+
+        <section class="view" id="view-users" hidden data-testid="view-users">
+          <div class="toolbar"><form id="user-filter" class="filters"><input name="q" type="search" placeholder="搜索邮箱…" data-testid="user-search"><select name="role" aria-label="角色筛选" data-testid="user-role-filter"><option value="">全部角色</option><option value="admin">管理员</option><option value="user">用户</option></select><select name="status" aria-label="状态筛选" data-testid="user-status-filter"><option value="">全部状态</option><option value="active">正常</option><option value="disabled">禁用</option></select><button class="button secondary" type="submit">筛选</button></form><button class="button primary" data-action="user-create" data-testid="user-create">＋ 新建用户</button></div>
+          <article class="panel"><div class="table-wrap"><table><thead><tr><th>ID</th><th>邮箱</th><th>角色</th><th>状态</th><th>注册时间</th><th class="align-right">操作</th></tr></thead><tbody id="users-body" data-testid="users-table"></tbody></table></div><div id="users-pagination" class="pagination"></div></article>
+        </section>
+
+        <section class="view" id="view-nodes" hidden data-testid="view-nodes">
+          <div class="toolbar"><form id="node-filter" class="filters"><input name="q" type="search" placeholder="搜索名称、服务器…" data-testid="node-search"><select name="protocol" data-testid="node-protocol-filter"><option value="">全部协议</option><option value="vless">VLESS</option><option value="hysteria2">Hysteria2</option><option value="trojan">Trojan</option><option value="shadowsocks">Shadowsocks</option></select><button class="button secondary" type="submit">筛选</button></form><button class="button primary" data-action="node-create" data-testid="node-create">＋ 新增节点</button></div>
+          <article class="panel"><div class="table-wrap"><table><thead><tr><th>节点</th><th>协议</th><th>服务器</th><th>排序</th><th>状态</th><th class="align-right">操作</th></tr></thead><tbody id="nodes-body" data-testid="nodes-table"></tbody></table></div><div id="nodes-pagination" class="pagination"></div></article>
+        </section>
+
+        <section class="view" id="view-subscriptions" hidden data-testid="view-subscriptions">
+          <div class="toolbar"><div><p class="muted compact">原始 token 仅在创建和轮换时显示，请立即保存公开链接。</p></div><button class="button primary" data-action="subscription-create" data-testid="subscription-create">＋ 创建订阅</button></div>
+          <article class="panel"><div class="table-wrap"><table><thead><tr><th>订阅</th><th>所属用户</th><th>节点</th><th>到期时间</th><th>状态</th><th>Token</th><th class="align-right">操作</th></tr></thead><tbody id="subscriptions-body" data-testid="subscriptions-table"></tbody></table></div><div id="subscriptions-pagination" class="pagination"></div></article>
+        </section>
+
+        <section class="view" id="view-patches" hidden data-testid="view-patches">
+          <div class="notice"><span>i</span><p>远程配置可即时下发；IPA 仅提示下载安装。iOS 原生可执行代码不能热更新，上传内容只分发、不执行。</p></div>
+          <div class="toolbar"><form id="patch-filter" class="filters"><select name="channel" data-testid="patch-channel-filter"><option value="">全部通道</option><option value="stable">Stable</option><option value="beta">Beta</option></select><select name="status"><option value="">全部状态</option><option value="draft">待发布</option><option value="active">已激活</option><option value="superseded">历史版本</option><option value="rolled_back">已回滚</option></select><button class="button secondary" type="submit">筛选</button></form><button class="button primary" data-action="patch-upload" data-testid="patch-upload">↑ 上传补丁</button></div>
+          <article class="panel"><div class="table-wrap"><table><thead><tr><th>版本</th><th>通道 / 类型</th><th>大小</th><th>SHA256</th><th>上传者</th><th>状态</th><th class="align-right">操作</th></tr></thead><tbody id="patches-body" data-testid="patches-table"></tbody></table></div><div id="patches-pagination" class="pagination"></div></article>
+        </section>
+
+        <section class="view" id="view-audit" hidden data-testid="view-audit">
+          <div class="toolbar"><form id="audit-filter" class="filters"><input name="q" type="search" placeholder="搜索操作者、动作、详情…" data-testid="audit-search"><input name="action" placeholder="动作，如 auth.login" data-testid="audit-action-filter"><button class="button secondary" type="submit">筛选</button></form></div>
+          <article class="panel"><div class="table-wrap"><table><thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>目标</th><th>IP</th><th>详情</th></tr></thead><tbody id="audit-body" data-testid="audit-table"></tbody></table></div><div id="audit-pagination" class="pagination"></div></article>
+
+        </section>
+
+        <section class="view" id="view-analytics" hidden data-testid="view-analytics">
+          <div class="toolbar"><form id="analytics-filter" class="filters"><input name="from" type="date" aria-label="开始日期" data-testid="analytics-from"><input name="to" type="date" aria-label="结束日期" data-testid="analytics-to"><select name="sort" aria-label="排序方式" data-testid="analytics-sort"><option value="requests">按访问次数</option><option value="download">按下行流量</option><option value="upload">按上行流量</option></select><button class="button secondary" type="submit">查询</button></form></div>
+          <div id="analytics-cards" class="stats-cards" data-testid="analytics-cards"></div>
+          <article class="panel"><div class="panel-head"><div><h2>网站排行</h2><p>全部用户按天聚合的主域名连接次数与流量，已合并子域名并过滤系统探测噪声</p></div></div><div class="table-wrap"><table><thead><tr><th>排名</th><th>网站</th><th>连接次数</th><th>上行</th><th>下行</th></tr></thead><tbody id="analytics-body" data-testid="analytics-table"></tbody></table></div></article>
+        </section>
+
+        <section class="view" id="view-feedback" hidden data-testid="view-feedback">
+          <div class="fbw-shell" data-testid="feedback-workbench">
+            <div class="fbw-top">
+              <div class="fbw-logo" aria-hidden="true">M</div>
+              <div class="fbw-heading"><span class="fbw-ttl">反馈会话</span><span class="fbw-sub">客户支持工作台</span></div>
+              <div class="fbw-tools">
+                <button class="fbw-tool" type="button" data-action="feedback-e2ee-key" title="查看或创建当前浏览器的管理员加密密钥">加密密钥</button>
+                <button class="fbw-tool" type="button" data-action="feedback-types">问题类型</button>
+                <button class="fbw-tool" type="button" data-action="refresh-feedback">刷新</button>
+              </div>
+              <div id="feedback-conn" class="fbw-conn pending" title="实时消息通道"><span class="fbw-live"></span><span id="feedback-conn-text">WebSocket 连接中…</span></div>
+            </div>
+            <div class="fbw-main">
+              <aside class="fbw-list" aria-label="反馈会话列表">
+                <label class="fbw-search"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="feedback-search" type="search" placeholder="搜索设备 / 反馈内容" autocomplete="off" aria-label="搜索设备或反馈内容"></label>
+                <div id="feedback-thread-list" class="fbw-threads" data-testid="feedback-thread-list"></div>
+              </aside>
+              <main class="fbw-chat" aria-label="反馈会话">
+                <div id="feedback-chat-head" class="fbw-chat-head"><div class="fbw-chat-title"><div class="fbw-chat-namerow"><span class="fbw-chat-name">选择一个反馈会话</span></div><div class="fbw-chat-sub">消息会实时推送到这里</div></div></div>
+                <div id="feedback-messages" class="fbw-messages" data-testid="feedback-messages"><div class="fbw-empty">暂无反馈会话</div></div>
+                <form id="feedback-reply-form" class="fbw-composer" autocomplete="off">
+                  <div class="fbw-inputwrap"><textarea id="feedback-reply-input" rows="1" placeholder="回复用户…" maxlength="4000" aria-label="回复用户"></textarea></div>
+                  <button class="fbw-send" type="submit"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg><span>发送</span></button>
+                </form>
+              </main>
+              <aside class="fbw-side" aria-label="当前反馈详情">
+                <div class="fbw-side-title">当前反馈</div>
+                <div id="feedback-device" class="fbw-device-card"><div class="fbw-empty-side">选择左侧会话查看设备信息</div></div>
+                <div class="fbw-side-title">发送权限</div>
+                <div id="feedback-permissions" class="fbw-perm-box"><div class="fbw-empty-side">暂无权限配置</div></div>
+                <div class="fbw-note">图片默认上限 3MB；文件权限关闭时，用户端只显示文本输入。</div>
+                <div class="fbw-extra">
+                  <details id="feedback-extra">
+                    <summary>设备详情与诊断日志<span id="feedback-log-count" class="fbw-extra-count">0</span></summary>
+                    <div id="feedback-device-extra" class="fbw-extra-body"></div>
+                    <div id="feedback-logs" class="fbw-logs"></div>
+                  </details>
+                </div>
+              </aside>
+            </div>
+          </div>
+        </section>
+
+        <section class="view" id="view-announcements" hidden data-testid="view-announcements">
+          <div class="toolbar"><div><p class="muted compact">发布后客户端会定时拉取并弹出系统通知</p></div></div>
+          <article class="panel"><div class="panel-head"><div><h2>发布公告</h2><p>客户端运行或连接 VPN 时自动检查新公告</p></div></div><form id="announcement-form" class="filters" style="align-items:flex-start"><input name="title" placeholder="公告标题" maxlength="120" required><textarea name="body" placeholder="公告内容" maxlength="2000" required rows="3" style="min-width:320px;flex:1"></textarea><select name="audience" aria-label="发送范围"><option value="all">全部设备</option><option value="devices">指定设备</option></select><select name="targetDeviceIds" multiple size="3" aria-label="选择设备" title="按住 Ctrl 可多选设备" style="min-width:260px"></select><button class="button primary" type="submit">发布</button></form></article>
+          <article class="panel"><div class="table-wrap"><table><thead><tr><th>ID</th><th>标题</th><th>内容</th><th>发送对象</th><th>发送设备</th><th>已显示设备</th><th>状态</th><th>时间</th><th class="align-right">操作</th></tr></thead><tbody id="announcements-body" data-testid="announcements-table"></tbody></table></div></article>
+          <article class="panel"><div class="panel-head"><div><h2>节点停用系统通知历史</h2><p>只发给停用当时在线连接该节点的设备</p></div></div><div class="table-wrap"><table><thead><tr><th>时间</th><th>设备</th><th>节点</th><th>内容</th><th>已送达</th></tr></thead><tbody id="system-history-body" data-testid="system-history-table"></tbody></table></div></article>
+        </section>
+
+        <section class="view" id="view-downloads" hidden data-testid="view-downloads">
+          <div class="toolbar"><div><p class="muted compact">当前从 GitHub 拉取并缓存到本后台代理；以后换成独立下载服务器只改地址</p></div><button class="button secondary" type="button" data-action="refresh-downloads">刷新</button></div>
+          <div id="download-cards" class="stats-cards" data-testid="download-cards"></div>
+          <article class="panel"><div class="panel-head"><div><h2>下载说明</h2></div></div><p class="muted compact">Android 下载后可直接安装更新；iOS IPA 未签名，需要重新签名后安装。后台直链不经过节点，也不受免费节点门禁影响。</p></article>
+        </section>
+
+        <section class="view" id="view-client-config" hidden data-testid="view-client-config">
+          <article class="panel"><div class="panel-head"><div><h2>节点停用检查与强制更新</h2><p>修改后客户端下一次拉取通告时自动生效；强制更新低于最低版本的客户端</p></div></div><form id="client-config-form" class="config-form">
+          <section class="config-section"><div class="config-section-title"><h3>基础与心跳</h3><p>统计口径、在线判定与数据保留</p></div><div class="config-grid"><label class="field"><span>节点检查间隔（秒）</span><input name="nodeCheckIntervalSeconds" type="number" min="3" max="3600"></label><label class="field"><span>软件心跳间隔（秒）</span><input name="appHeartbeatIntervalSeconds" type="number" min="15" max="3600"></label><label class="field"><span>VPN 心跳间隔（秒）</span><input name="vpnHeartbeatIntervalSeconds" type="number" min="5" max="3600"></label><label class="field"><span>在线超时（秒）</span><input name="onlineTimeoutSeconds" type="number" min="15" max="7200"></label><label class="field"><span>设备保留天数</span><input name="deviceRetentionDays" type="number" min="1" max="3650"></label><label class="field"><span>实时保留小时</span><input name="liveRetentionHours" type="number" min="1" max="168"></label></div></section>
+          <section class="config-section"><div class="config-section-title"><h3>版本与门禁</h3><p>旧版连接拦截、免费节点门禁和强制更新</p></div><div class="config-grid"><label class="check-label"><input type="checkbox" name="connectGateEnabled"> 旧版连接拦截通知</label><label class="field"><span>Android 最低可连版本</span><input name="connectMinAndroidVersion" type="text" ></label><label class="field"><span>iOS 最低可连版本</span><input name="connectMinIosVersion" type="text" ></label><label class="field"><span>拦截通知标题</span><input name="connectNoticeTitle" type="text" ></label><label class="field"><span>拦截通知内容</span><input name="connectNoticeBody" type="text" ></label><label class="check-label"><input type="checkbox" name="freeNodesGateEnabled"> 免费节点门禁</label><label class="field"><span>Android 免费节点最低版</span><input name="freeNodesMinAndroidVersion" type="text" ></label><label class="field"><span>iOS 免费节点最低版</span><input name="freeNodesMinIosVersion" type="text" ></label><label class="check-label"><input type="checkbox" name="forceAndroidUpdate"> Android 强制更新</label><label class="field"><span>Android 强制最低版本</span><input name="forceAndroidMinVersion" type="text" ></label><label class="check-label"><input type="checkbox" name="forceIosUpdate"> iOS 强制更新</label><label class="field"><span>iOS 强制最低版本</span><input name="forceIosMinVersion" type="text" ></label></div></section>
+          <section class="config-section"><div class="config-section-title"><h3>公告与通知</h3><p>公告轮询、通知开关和标题模板</p></div><div class="config-grid"><label class="field"><span>公告轮询间隔（秒）</span><input name="announcementPollIntervalSeconds" type="number" min="5" max="3600"></label><label class="field"><span>反馈会话保留天数</span><input name="feedbackRetentionDays" type="number" min="1" max="3650"></label><label class="field"><span>通知标题模板（{title}）</span><input name="notificationTitleTemplate" type="text" maxlength="120"></label><label class="check-label"><input type="checkbox" name="generalAnnouncementsEnabled"> 普通公告通知</label><label class="check-label"><input type="checkbox" name="nodeDisableNotificationsEnabled"> 节点停用通知</label></div></section>
+          <section class="config-section"><div class="config-section-title"><h3>界面显示</h3><p>后台强制隐藏指定客户端入口</p></div><div class="config-check-grid"><label class="check-label"><input type="checkbox" name="uiHideAddNode"> 隐藏添加节点</label><label class="check-label"><input type="checkbox" name="uiHideScanQr"> 隐藏扫码入口</label><label class="check-label"><input type="checkbox" name="uiHideSubscriptions"> 隐藏订阅页</label><label class="check-label"><input type="checkbox" name="uiHideUpdateButton"> 隐藏更新按钮</label><label class="check-label"><input type="checkbox" name="uiHideHomeStats"> 隐藏首页统计</label><label class="check-label"><input type="checkbox" name="uiHideAnnouncementEntry"> 隐藏公告入口</label></div></section>
+          <section class="config-section"><div class="config-section-title"><h3>隐私与日志</h3><p>关闭后服务端不再接收对应数据</p></div><div class="config-check-grid"><label class="check-label"><input type="checkbox" name="privacyDeviceHeartbeatEnabled"> 允许设备心跳上报</label><label class="check-label"><input type="checkbox" name="privacyDomainStatsEnabled"> 允许域名统计上报</label><label class="check-label"><input type="checkbox" name="privacyDiagnosticLogsEnabled"> 允许诊断日志上报</label></div></section>
+          <div class="config-actions"><button class="button primary" type="submit">保存客户端配置</button></div>
+        </form></article>
+        </section>
+
+        <section class="view" id="view-crashes" hidden data-testid="view-crashes">
+          <div class="toolbar"><div><p class="muted compact">客户端崩溃、连接结果与诊断事件</p></div><select id="crash-kind-filter" aria-label="日志类型"><option value="result">连接结果</option><option value="crash">仅崩溃</option></select><button class="button secondary" type="button" data-action="refresh-crashes">刷新</button></div>
+          <article class="panel"><div class="table-wrap"><table><thead><tr><th>时间</th><th>平台 / 版本</th><th>设备</th><th>类型</th><th>内容</th><th>IP</th><th class="align-right">操作</th></tr></thead><tbody id="crashes-body" data-testid="crashes-table"></tbody></table></div><div id="crashes-pagination" class="pagination"></div></article>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="modal" class="modal" data-testid="modal"><div id="modal-content"></div></dialog>
+  <dialog id="confirm-dialog" class="modal confirm-modal" data-testid="confirm-dialog"><form method="dialog"><div class="confirm-icon">!</div><h2 id="confirm-title">确认操作</h2><p id="confirm-message" class="muted"></p><div class="modal-actions"><button class="button secondary" value="cancel" data-testid="confirm-cancel">取消</button><button class="button danger" id="confirm-ok" value="ok" data-testid="confirm-ok">确认</button></div></form></dialog>
+  <div id="toast-region" class="toast-region" aria-live="polite" data-testid="toast-region"></div>
+</body>
+</html>
