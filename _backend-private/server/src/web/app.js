@@ -798,7 +798,7 @@ $('#content').addEventListener('click', async (event) => {
     if (action === 'feedback-open') { await openFeedbackThread(Number(button.dataset.id)); return; }
     if (action === 'feedback-open-device') { await openDeviceFromFeedback(button.dataset.id); return; }
     if (action === 'clear-device-search') { state.deviceListSearch = ''; state.pages['device-list'] = 1; const input = $('#device-list-search'); if (input) input.value = ''; await loadDeviceList(); return; }
-    if (action === 'feedback-e2ee-key') { const key = await ensureAdminE2EEKey(); toast(`加密密钥已就绪 · ID ${key.id}`); return; }
+    if (action === 'feedback-e2ee-key') { await openAdminE2eeModal(); return; }
     if (action === 'feedback-types') { await openFeedbackTypes(); return; }
     if (action === 'refresh-feedback') { await loadFeedback(); return; }
     if (action === 'save-feedback-permissions') {
@@ -1002,9 +1002,21 @@ function feedbackMessageHtml(row) {
   const readStatus = isAdmin ? `<span class="fbw-read ${row.userReadAt ? 'read' : ''}">${row.userReadAt ? '已读' : '未读'}</span>` : '';
   const label = `<span class="fbw-msg-label"><span>${role} · ${esc(stamp)}</span>${readStatus}</span>`;
   const body = String(row.body || '');
+  const encrypted = Boolean(row.ciphertext);
   let html = '';
   if (body || !row.attachmentUrl) {
-    html += `<div class="fbw-msg ${isAdmin ? 'admin' : 'user'}${row._undecrypted ? ' undecrypted' : ''}" data-msg-id="${row.id}">${label}${body ? `<div class="fbw-msg-text">${esc(body)}</div>` : ''}</div>`;
+    let content = body ? `<div class="fbw-msg-text">${esc(body)}</div>` : '';
+    let stateClass = '';
+    if (encrypted && !body) {
+      if (row._undecrypted) {
+        stateClass = ' locked';
+        content = '<div class="fbw-locked-text" data-testid="e2ee-locked" title="当前浏览器缺少该会话的管理员私钥，或密文已损坏"><span class="fbw-locked-ico" aria-hidden="true">🔒</span><span>加密消息 · 无法解密</span></div>';
+      } else {
+        stateClass = ' pending';
+        content = '<div class="fbw-locked-text" data-testid="e2ee-decrypting"><span class="fbw-locked-ico" aria-hidden="true">🔒</span><span>正在解密…</span></div>';
+      }
+    }
+    html += `<div class="fbw-msg ${isAdmin ? 'admin' : 'user'}${stateClass}" data-msg-id="${row.id}">${label}${content}</div>`;
   }
   if (row.attachmentUrl) {
     const url = `${BASE_PATH}${esc(row.attachmentUrl)}`;
@@ -1045,6 +1057,7 @@ function renderFeedbackActive() {
   const status = fbwStatus(thread);
   const e2ee = (thread.encryptionMode || 'server') === 'e2ee';
   $('#feedback-chat-head').innerHTML = `<div class="fbw-chat-av">${esc(fbwAvatar(thread))}</div><div class="fbw-chat-title"><div class="fbw-chat-namerow"><span class="fbw-chat-name">${esc(fbwThreadTitle(thread))}</span><span class="fbw-tag ${status.cls}">${esc(status.text)}</span>${e2ee ? '<span class="fbw-tag e2ee">🔒 端到端加密</span>' : ''}</div><div class="fbw-chat-sub"><span id="feedback-presence" class="fbw-presence ${inChat ? 'online' : ''}">● ${inChat ? '用户正在聊天页' : '用户未在聊天页'}</span><span id="feedback-typing" class="fbw-typing">${(state.feedback.typing[thread.id] || 0) > Date.now() ? '对方正在输入…' : ''}</span></div></div><span class="fbw-cid">#FB-${esc(String(thread.id ?? ''))}</span>`;
+  updateFeedbackE2eeAlert(active);
   const msgBox = $('#feedback-messages');
   msgBox.innerHTML = (active.messages || []).length ? (active.messages || []).map(feedbackMessageHtml).join('') : '<div class="fbw-empty">暂无消息</div>';
   fbwBindImageFallbacks(msgBox);
@@ -1075,8 +1088,14 @@ function renderFeedbackActive() {
   const logs = active.logs || [];
   const logCount = $('#feedback-log-count'); if (logCount) logCount.textContent = String(logs.length);
   $('#feedback-logs').innerHTML = logs.length ? logs.map((row) => `<details class="fbw-log"><summary><span>${esc(formatDate(row.createdAt))} · ${esc(row.message?.startsWith('event:') ? humanLogMessage(row) : '崩溃')}</span></summary><pre>${esc(row.message || '')}</pre></details>`).join('') : '<div class="fbw-empty-side">暂无诊断日志</div>';
-  const input = $('#feedback-reply-input'); if (input) { input.disabled = false; input.placeholder = '回复用户…'; }
-  const send = $('#feedback-reply-form button[type="submit"]'); if (send) send.disabled = false;
+  const input = $('#feedback-reply-input');
+  const send = $('#feedback-reply-form button[type="submit"]');
+  const blocked = fbwReplyBlocked(active);
+  if (input) {
+    input.disabled = blocked;
+    input.placeholder = blocked ? '无法回复：缺少该会话的管理员私钥' : (e2ee ? '回复用户…（内容将端到端加密）' : '回复用户…');
+  }
+  if (send) send.disabled = blocked;
   renderFeedbackThreads();
 }
 
@@ -1088,6 +1107,7 @@ function renderFeedbackEmpty() {
   const extra = $('#feedback-device-extra'); if (extra) extra.innerHTML = '';
   const logs = $('#feedback-logs'); if (logs) logs.innerHTML = '';
   const count = $('#feedback-log-count'); if (count) count.textContent = '0';
+  const alert = $('#feedback-e2ee-alert'); if (alert) { alert.hidden = true; alert.innerHTML = ''; alert.className = 'fbw-e2ee-alert'; }
   const input = $('#feedback-reply-input'); if (input) { input.disabled = true; input.placeholder = '选择会话后回复…'; }
   const send = $('#feedback-reply-form button[type="submit"]'); if (send) send.disabled = true;
   renderFeedbackThreads();
@@ -1098,9 +1118,11 @@ async function openFeedbackThread(id, options = {}) {
   const data = await api(`/admin/feedback/threads/${id}`);
   if (seq !== fbwOpenSeq || state.view !== 'feedback') return;
   state.feedback.activeId = id; state.feedback.active = data; data._decrypted = false;
+  const isE2ee = (data.thread?.encryptionMode || 'server') === 'e2ee';
+  data._e2ee = isE2ee ? { state: 'decrypting' } : { state: 'none' };
   const idx = state.feedback.threads.findIndex((row) => row.id === id); if (idx >= 0) state.feedback.threads[idx] = { ...data.thread, unreadAdmin: 0 };
   renderFeedbackActive();
-  if ((data.thread?.encryptionMode || 'server') === 'e2ee') decryptFeedbackE2EE(id).catch(() => {});
+  if (isE2ee) decryptFeedbackE2EE(id).catch(() => {});
   if (options.connect !== false) connectFeedbackSocket().catch(() => {});
 }
 
@@ -1189,58 +1211,233 @@ $('#feedback-reply-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const active = state.feedback.active; const input = $('#feedback-reply-input'); const body = input?.value.trim();
   if (!active) { toast('请先选择反馈会话', 'error'); return; }
+  if (fbwReplyBlocked(active)) { toast(active._e2ee?.message || '正在解密会话密钥，请稍候再试', 'error'); return; }
   if (!body) { toast('请输入回复内容', 'error'); return; }
   if (state.feedback.sending) return;
   const button = event.currentTarget.querySelector('button[type="submit"]');
   state.feedback.sending = true; if (button) button.disabled = true;
   try {
-    const payload = (active.thread.encryptionMode === 'e2ee') ? await encryptFeedbackForThread(active, body) : { body };
+    const payload = fbwIsE2ee(active.thread) ? await encryptFeedbackForThread(active, body) : { body };
     await api(`/admin/feedback/threads/${active.thread.id}/messages`, { method: 'POST', body: payload });
     if (input) { input.value = ''; input.style.height = ''; }
     await loadFeedbackThreadsOnly();
     if (state.feedback.activeId === active.thread.id) await openFeedbackThread(active.thread.id, { connect: false });
   } catch (error) { toast(error.message, 'error'); }
-  finally { state.feedback.sending = false; if (button && state.feedback.active) button.disabled = false; }
+  finally {
+    state.feedback.sending = false;
+    const sendButton = $('#feedback-reply-form button[type="submit"]');
+    if (sendButton && state.feedback.active) sendButton.disabled = fbwReplyBlocked(state.feedback.active);
+  }
 });
 
 // ===== 后台 E2EE 管理员密钥与会话加解密 =====
+// 私钥只保存在当前浏览器：myvpn.e2ee.admin.keys = [{ id, label, publicJwk, privateJwk, createdAt }]；
+// myvpn.e2ee.admin 是旧版单密钥对象，只用于一次性迁移读取。
+const E2EE_STORAGE_KEY = 'myvpn.e2ee.admin';
+const E2EE_RING_KEY = 'myvpn.e2ee.admin.keys';
+class E2eeError extends Error {
+  constructor(code, message) { super(message); this.name = 'E2eeError'; this.code = code; }
+}
 function b64(bytes) { let s = ''; bytes = new Uint8Array(bytes); for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s); }
 function unb64(value) { const raw = atob(value || ''); const out = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i); return out; }
-async function ensureAdminE2EEKey() {
-  let saved = null; try { saved = JSON.parse(localStorage.getItem('myvpn.e2ee.admin') || 'null'); } catch {}
-  if (saved?.id && saved?.privateJwk) return saved;
+function fbwIsE2ee(thread) { return (thread?.encryptionMode || 'server') === 'e2ee'; }
+function fbwNewKeyLabel() { return `后台浏览器 · ${navigator.platform || 'Web'}`; }
+// 无密钥/解密失败/解密中时禁止回复：不能在没有会话密钥的情况下把明文发进加密会话，也不能用错误密钥继续加密
+function fbwReplyBlocked(active) {
+  if (!active?.thread) return true;
+  if (!fbwIsE2ee(active.thread)) return false;
+  const stateName = active._e2ee?.state || 'decrypting';
+  return !(stateName === 'ready' || stateName === 'partial');
+}
+function e2eeWriteRing(ring) { try { localStorage.setItem(E2EE_RING_KEY, JSON.stringify(ring)); } catch {} }
+function e2eeReadRing() {
+  let ring = [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(E2EE_RING_KEY) || '[]');
+    if (Array.isArray(parsed)) ring = parsed.filter((item) => item && Number.isInteger(Number(item.id)) && Number(item.id) > 0 && item.privateJwk && typeof item.privateJwk === 'object');
+  } catch {}
+  if (!ring.length) {
+    try {
+      const legacy = JSON.parse(localStorage.getItem(E2EE_STORAGE_KEY) || 'null');
+      if (legacy?.id && legacy.privateJwk) {
+        ring = [{ id: Number(legacy.id), label: legacy.label || '', publicJwk: legacy.publicJwk || null, privateJwk: legacy.privateJwk, createdAt: legacy.createdAt || '' }];
+        e2eeWriteRing(ring);
+      }
+    } catch {}
+  }
+  return ring;
+}
+
+// 生成新的管理员密钥对：公钥上传服务器（下发给客户端），私钥只留在本机私钥环
+async function createAdminE2eeKey(label) {
   const pair = await crypto.subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['encrypt', 'decrypt']);
   const pub = await crypto.subtle.exportKey('jwk', pair.publicKey); const priv = await crypto.subtle.exportKey('jwk', pair.privateKey);
-  const res = await api('/admin/feedback/e2ee/keys', { method: 'POST', body: { label: '后台浏览器 ' + navigator.platform, publicKey: JSON.stringify(pub) } });
-  saved = { id: res.id, publicJwk: pub, privateJwk: priv }; localStorage.setItem('myvpn.e2ee.admin', JSON.stringify(saved));
-  return saved;
+  const name = String(label || '').trim().slice(0, 80) || fbwNewKeyLabel();
+  const res = await api('/admin/feedback/e2ee/keys', { method: 'POST', body: { label: name, publicKey: JSON.stringify(pub) } });
+  const entry = { id: Number(res.id), label: name, publicJwk: pub, privateJwk: priv, createdAt: new Date().toISOString() };
+  const ring = e2eeReadRing().filter((item) => Number(item.id) !== entry.id); ring.push(entry); e2eeWriteRing(ring);
+  try { localStorage.setItem(E2EE_STORAGE_KEY, JSON.stringify({ id: entry.id, label: entry.label, publicJwk: pub, privateJwk: priv })); } catch {}
+  return entry;
 }
-async function e2eePrivateKey() { const saved = await ensureAdminE2EEKey(); return crypto.subtle.importKey('jwk', saved.privateJwk, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']); }
-async function e2eeThreadKey(active) {
-  const saved = await ensureAdminE2EEKey(); const env = (active.envelopes || []).find((e) => Number(e.adminKeyId) === Number(saved.id));
-  if (!env) throw new Error('当前管理员没有该会话密钥信封');
-  const privateKey = await e2eePrivateKey(); const raw = await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, unb64(env.ciphertext));
-  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+
+// 用本机私钥环里与信封匹配的私钥解开线程 AES-256 密钥（不自动生成新密钥：新密钥解不开旧会话，只会造成误解）
+async function e2eeUnwrapThreadKey(active) {
+  const envelopes = Array.isArray(active?.envelopes) ? active.envelopes : [];
+  const ring = e2eeReadRing();
+  if (!ring.length) throw new E2eeError('missing-local-key', '当前浏览器没有保存管理员私钥，无法解密该会话');
+  const candidates = [];
+  for (const entry of ring) {
+    const env = envelopes.find((item) => Number(item.adminKeyId) === Number(entry.id));
+    if (env) candidates.push({ entry, env });
+  }
+  if (!candidates.length) throw new E2eeError('no-envelope', '当前管理员密钥没有该会话的密钥信封');
+  let raw = null;
+  for (const { entry, env } of candidates) {
+    try {
+      const privateKey = await crypto.subtle.importKey('jwk', entry.privateJwk, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
+      const unwrapped = new Uint8Array(await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, unb64(env.ciphertext)));
+      if (unwrapped.byteLength !== 32) throw new Error('会话密钥长度不是 256 位');
+      raw = unwrapped; break;
+    } catch { /* 尝试私钥环里的下一把 */ }
+  }
+  if (!raw) throw new E2eeError('unwrap-failed', '会话密钥无法用本机私钥解开（密钥不匹配或本机私钥已损坏）');
+  const key = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  return { key, raw };
 }
+
+// 持有线程密钥的管理员为「后来新增且尚无信封的启用公钥」补发信封（服务端只增不改），让多管理员/密钥轮换后新密钥也能解密旧会话
+async function fbwBackfillEnvelopes(active, rawKey) {
+  try {
+    const id = Number(active.thread?.id);
+    if (!Number.isInteger(id) || id < 1) return;
+    const keys = (await api('/feedback/e2ee/keys')).items || [];
+    const existing = new Set((active.envelopes || []).map((item) => Number(item.adminKeyId)));
+    const missing = keys.filter((item) => !existing.has(Number(item.id)));
+    if (!missing.length) return;
+    const envelopes = [];
+    for (const item of missing) {
+      try {
+        const pub = await crypto.subtle.importKey('jwk', JSON.parse(item.publicKey), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+        const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, pub, rawKey));
+        envelopes.push({ adminKeyId: Number(item.id), ephemeralKey: 'rsa-oaep-256', nonce: b64(crypto.getRandomValues(new Uint8Array(12))), ciphertext: b64(cipher) });
+      } catch (error) { console.warn('为管理员密钥补发信封失败', item.id, error); }
+    }
+    if (!envelopes.length) return;
+    const res = await api(`/admin/feedback/threads/${id}/e2ee/envelopes`, { method: 'POST', body: { envelopes } });
+    if (Number(res?.added || 0) > 0 && state.feedback.active === active) active.envelopes = [...(active.envelopes || []), ...envelopes.filter((item) => !existing.has(item.adminKeyId))];
+  } catch (error) { console.warn('补发管理员密钥信封失败（不影响本次解密）', error); }
+}
+
+function updateFeedbackE2eeAlert(active) {
+  const alert = $('#feedback-e2ee-alert');
+  if (!alert) return;
+  const st = active?._e2ee || { state: 'none' };
+  const clear = () => { alert.hidden = true; alert.innerHTML = ''; alert.className = 'fbw-e2ee-alert'; delete alert.dataset.state; };
+  if (!fbwIsE2ee(active?.thread) || ['none', 'decrypting', 'ready'].includes(st.state)) { clear(); return; }
+  let tone = 'error'; let title = '无法解密此会话'; let detail = '当前浏览器无法解密该会话的加密消息。';
+  if (st.state === 'no-key') {
+    title = st.reason === 'no-envelope' ? '当前管理员密钥没有该会话的密钥信封' : '当前浏览器没有该会话的管理员私钥';
+    detail = st.reason === 'no-envelope'
+      ? '该会话的密钥信封只发给了其他管理员密钥（例如当前密钥是在会话创建之后生成的）。可请持有该会话密钥的管理员打开一次会话补发信封，或换回创建会话时的浏览器。'
+      : '加密消息只能在使用原浏览器（保存着原管理员私钥）时查看。请换回原来的浏览器，或让仍持有该会话密钥的管理员打开一次会话补发信封。';
+  } else if (st.state === 'partial') {
+    tone = 'warn'; title = '部分加密消息无法解密'; detail = st.message || '有加密消息无法用当前会话密钥解开。';
+  } else if (st.state === 'error') {
+    title = '会话密钥解密失败';
+    detail = st.reason === 'unexpected' ? (st.message || detail) : '本机管理员私钥无法解开该会话的密钥信封（密钥不匹配或本机私钥已损坏）。加密消息无法显示，回复也已暂停，避免用错误的密钥继续发送。';
+  }
+  alert.className = `fbw-e2ee-alert ${tone}`;
+  alert.dataset.state = st.state;
+  alert.innerHTML = `<span class="fbw-e2ee-alert-ico" aria-hidden="true">🔒</span><div class="fbw-e2ee-alert-text"><strong>${esc(title)}</strong><span>${esc(detail)}</span></div><button type="button" class="fbw-e2ee-alert-btn" data-action="feedback-e2ee-key">管理加密密钥</button>`;
+  alert.hidden = false;
+}
+
 async function decryptFeedbackE2EE(id) {
   const active = state.feedback.active;
   if (!active || active._decrypted) return;
   if (id !== undefined && Number(active.thread?.id) !== Number(id)) return;
   active._decrypted = true;
-  if ((active.thread?.encryptionMode || 'server') !== 'e2ee') return;
+  if (!fbwIsE2ee(active.thread)) { active._e2ee = { state: 'none' }; return; }
   try {
-    const key = await e2eeThreadKey(active);
-    for (const msg of active.messages || []) {
-      if (!msg.ciphertext || !msg.nonce) continue;
-      try { const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(msg.nonce) }, key, unb64(msg.ciphertext)); msg.body = new TextDecoder().decode(plain); }
-      catch { msg.body = '[无法解密：密钥不匹配]'; msg._undecrypted = true; }
+    let bundle;
+    try { bundle = await e2eeUnwrapThreadKey(active); }
+    catch (error) {
+      const code = error instanceof E2eeError ? error.code : 'unwrap-failed';
+      active._e2ee = { state: code === 'unwrap-failed' ? 'error' : 'no-key', reason: code, message: error?.message || '无法解密该会话' };
+      for (const msg of active.messages || []) if (msg.ciphertext && !msg.body) msg._undecrypted = true;
+      return;
     }
-  } catch (e) { for (const msg of active.messages || []) if (msg.ciphertext) { msg.body = '[无法解密：缺少会话密钥]'; msg._undecrypted = true; } }
-  if (state.feedback.active === active) renderFeedbackActive();
+    fbwBackfillEnvelopes(active, bundle.raw).catch(() => {});
+    let failed = 0; let decrypted = 0;
+    for (const msg of active.messages || []) {
+      if (!msg.ciphertext) continue;
+      try {
+        const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(msg.nonce) }, bundle.key, unb64(msg.ciphertext));
+        msg.body = new TextDecoder().decode(plain); delete msg._undecrypted; decrypted += 1;
+      } catch { failed += 1; msg.body = ''; msg._undecrypted = true; }
+    }
+    active._e2ee = failed > 0
+      ? { state: 'partial', failed, decrypted, message: `共 ${failed} 条加密消息无法解密（密钥不匹配或密文损坏），其余 ${decrypted} 条已正常显示。` }
+      : { state: 'ready', decrypted };
+  } catch (error) {
+    active._e2ee = { state: 'error', reason: 'unexpected', message: `解密会话时出现异常：${error?.message || '未知错误'}` };
+    for (const msg of active.messages || []) if (msg.ciphertext && !msg.body) msg._undecrypted = true;
+  } finally {
+    if (state.feedback.active === active) renderFeedbackActive();
+  }
 }
 async function encryptFeedbackForThread(active, plaintext) {
-  const key = await e2eeThreadKey(active); const iv = crypto.getRandomValues(new Uint8Array(12)); const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));
+  const { key } = await e2eeUnwrapThreadKey(active);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));
   return { ciphertext: b64(cipher), nonce: b64(iv) };
+}
+
+async function openAdminE2eeModal() {
+  let keys = []; let loadError = '';
+  try { const data = await api('/admin/feedback/e2ee/keys'); keys = data.items || []; }
+  catch (error) { loadError = error.message; }
+  const ring = e2eeReadRing();
+  const localIds = new Set(ring.map((item) => Number(item.id)));
+  const activeKeys = keys.filter((item) => !item.revokedAt);
+  const activeLocal = activeKeys.filter((item) => localIds.has(Number(item.id)));
+  const rows = keys.length ? keys.map((item) => {
+    const local = localIds.has(Number(item.id));
+    return `<div class="e2ee-key-row${item.revokedAt ? ' revoked' : ''}" data-key-id="${esc(item.id)}" data-testid="e2ee-key-row"><div class="e2ee-key-main"><div class="e2ee-key-title"><b>#${esc(item.id)}</b><span class="e2ee-key-label">${esc(item.label || '管理员设备')}</span>${item.revokedAt ? '<span class="e2ee-key-tag revoked">已吊销</span>' : '<span class="e2ee-key-tag active">启用中</span>'}${local ? '<span class="e2ee-key-tag local">本机有私钥</span>' : ''}</div><div class="e2ee-key-meta">创建于 ${esc(formatDate(item.createdAt))}${item.revokedAt ? ` · 吊销于 ${esc(formatDate(item.revokedAt))}` : ''}</div></div>${item.revokedAt ? '' : `<button type="button" class="e2ee-key-revoke" data-action="e2ee-revoke-key" data-id="${esc(item.id)}">吊销</button>`}</div>`;
+  }).join('') : '<div class="e2ee-keys-empty">尚未创建管理员密钥。生成后，客户端新建的加密反馈才会把会话密钥加密给管理员。</div>';
+  const warnings = [];
+  if (!keys.length) warnings.push('尚无管理员密钥：客户端暂时无法创建端到端加密反馈（会明确说明原因，由用户决定是否改用明文）。');
+  else if (!activeLocal.length) warnings.push('当前浏览器没有启用中的管理员私钥：新的加密会话暂时无法发给此浏览器。点击「生成新密钥」即可；新密钥只对之后创建的会话生效，历史会话需要原私钥。');
+  const modal = $('#modal'); if (modal.open) modal.close();
+  openModal({
+    title: '管理员加密密钥',
+    subtitle: '端到端加密会话的管理员密钥（私钥只保存在当前浏览器）',
+    submitText: '生成新密钥',
+    testid: 'admin-e2ee-form',
+    body: `<div class="e2ee-modal-note">🔐 管理员公钥会下发给客户端，用于加密每个加密会话的会话密钥；<b>私钥只保存在当前浏览器（localStorage），不会上传服务器</b>。吊销后该公钥不再下发给新会话，历史加密会话仍可用本机原私钥解密。请勿在公用电脑上生成密钥。</div>${loadError ? `<p class="e2ee-modal-error" data-testid="e2ee-keys-error">读取密钥列表失败：${esc(loadError)}</p>` : ''}${warnings.map((item) => `<p class="e2ee-modal-warn" data-testid="e2ee-keys-warning">⚠️ ${esc(item)}</p>`).join('')}<div class="e2ee-keys-head"><span>当前管理员密钥</span><span class="e2ee-keys-count">启用 ${activeKeys.length} · 共 ${keys.length}</span></div><div class="e2ee-key-list" data-testid="e2ee-key-list">${rows}</div><label class="field e2ee-label-field"><span>新密钥名称（可选）</span><input name="label" type="text" maxlength="80" placeholder="${esc(fbwNewKeyLabel())}" autocomplete="off"></label><p class="muted compact e2ee-modal-foot">生成后请保留本机浏览器数据：清除站点数据或使用无痕窗口会导致私钥丢失，历史加密消息将无法解密。</p>`,
+    onSubmit: async (form) => {
+      const label = String(form.get('label') || '').trim();
+      const entry = await createAdminE2eeKey(label);
+      toast(`已生成管理员密钥 #${entry.id}`);
+      return () => { openAdminE2eeModal().catch((error) => toast(error.message, 'error')); };
+    },
+  });
+  const fields = $('#modal-fields');
+  if (fields) fields.addEventListener('click', async (event) => {
+    const button = event.target.closest?.('[data-action="e2ee-revoke-key"]');
+    if (!button) return;
+    event.preventDefault();
+    const id = Number(button.dataset.id);
+    const confirmed = await confirmAction('吊销管理员密钥', `吊销后 #${id} 将不再收到新会话的密钥信封；历史加密会话仍可用本机原私钥解密。确定吊销？`, '确认吊销');
+    if (!confirmed) return;
+    button.disabled = true;
+    try {
+      await api(`/admin/feedback/e2ee/keys/${id}`, { method: 'DELETE' });
+      toast(`管理员密钥 #${id} 已吊销`);
+      modal.close();
+      openAdminE2eeModal().catch((error) => toast(error.message, 'error'));
+    } catch (error) { button.disabled = false; toast(error.message, 'error'); }
+  });
 }
 
 async function init() {

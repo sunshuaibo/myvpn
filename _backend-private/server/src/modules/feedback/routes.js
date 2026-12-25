@@ -15,6 +15,106 @@ const ATTACHMENT_NAME_RX = /^[a-f0-9-]+(\.(jpg|jpeg|png|webp|mp4|mov|webm|bin|[a
 const presence = new Map();
 const IMAGE_MAX = 3 * 1024 * 1024;
 const sockets = { devices: new Map(), admins: new Set() };
+const MAX_E2EE_ENVELOPES = 100;
+const E2EE_ENVELOPE_ALG = 'rsa-oaep-256';
+const BASE64_RX = /^[A-Za-z0-9+/]+={0,2}$/;
+const BASE64URL_RX = /^[A-Za-z0-9_-]+$/;
+
+function decodeBase64Field(value, label) {
+  if (typeof value !== 'string') throw badRequest(`${label}格式无效`);
+  const raw = value.trim();
+  if (!raw || raw.length > 65536 || raw.length % 4 !== 0 || !BASE64_RX.test(raw)) throw badRequest(`${label}必须是标准 Base64`);
+  return { raw, buffer: Buffer.from(raw, 'base64') };
+}
+
+function decodeBase64UrlField(value, label) {
+  if (typeof value !== 'string') throw badRequest(`${label}格式无效`);
+  const raw = value.trim();
+  if (!raw || raw.length > 2048 || !BASE64URL_RX.test(raw)) throw badRequest(`${label}格式无效`);
+  return Buffer.from(raw, 'base64url');
+}
+
+// 管理员公钥：只接受 RSA-OAEP-256 公钥 JWK（2048–4096 位），拒绝私钥参数
+function normalizeAdminPublicKey(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) throw badRequest('公钥不能为空');
+  if (raw.length > 4096) throw badRequest('公钥过长');
+  let jwk;
+  try { jwk = JSON.parse(raw); } catch { throw badRequest('公钥必须是有效的 JWK JSON'); }
+  if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk) || jwk.kty !== 'RSA') throw badRequest('公钥必须是 RSA JWK');
+  for (const secretPart of ['d', 'p', 'q', 'dp', 'dq', 'qi']) if (jwk[secretPart] !== undefined) throw badRequest('只能上传公钥，不能包含私钥参数');
+  if (jwk.alg !== undefined && jwk.alg !== 'RSA-OAEP-256') throw badRequest('仅支持 RSA-OAEP-256 公钥');
+  if (jwk.key_ops !== undefined && (!Array.isArray(jwk.key_ops) || !jwk.key_ops.includes('encrypt'))) throw badRequest('公钥用途必须支持 encrypt');
+  const modulus = decodeBase64UrlField(jwk.n, '公钥模数');
+  if (modulus.length < 256) throw badRequest('RSA 公钥长度不能低于 2048 位');
+  if (modulus.length > 512) throw badRequest('RSA 公钥长度不能超过 4096 位');
+  const exponent = decodeBase64UrlField(jwk.e, '公钥指数');
+  if (exponent.length < 3 || exponent.length > 8) throw badRequest('公钥指数无效');
+  const exponentValue = BigInt(`0x${exponent.toString('hex')}`);
+  if (exponentValue < 65537n || exponentValue % 2n === 0n || exponentValue > 0xffffffffn) throw badRequest('公钥指数无效');
+  return {
+    publicKey: JSON.stringify({ kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RSA-OAEP-256', ext: true, key_ops: ['encrypt'] }),
+    modulusBytes: modulus.length, n: jwk.n, e: jwk.e,
+  };
+}
+
+// 端到端加密消息：AES-256-GCM，WebCrypto/JCE 的「密文+16 字节 tag」与 12 字节 nonce
+function parseEncryptedContent(source, label = '端到端加密消息') {
+  if (!source || typeof source !== 'object') throw badRequest(`${label}缺少密文或 nonce`);
+  if (typeof source.ciphertext !== 'string' || typeof source.nonce !== 'string' || !source.ciphertext.trim() || !source.nonce.trim()) throw badRequest(`${label}缺少密文或 nonce`);
+  const cipher = decodeBase64Field(source.ciphertext, `${label}密文`);
+  if (source.ciphertext.trim().length > 16384) throw badRequest(`${label}密文过长`);
+  const nonce = decodeBase64Field(source.nonce, 'nonce');
+  if (nonce.buffer.length !== 12) throw badRequest(`${label} nonce 必须为 12 字节`);
+  if (cipher.buffer.length < 17) throw badRequest(`${label}密文长度无效`);
+  return { ciphertext: cipher.raw, nonce: nonce.raw };
+}
+
+function activeAdminE2eeKeys(db) {
+  return db.prepare(`SELECT k.id, k.admin_id, k.label, k.public_key FROM feedback_e2ee_keys k
+    JOIN users u ON u.id = k.admin_id
+    WHERE k.revoked_at IS NULL AND u.role = 'admin' AND u.status = 'active' ORDER BY k.id ASC`).all();
+}
+
+// 校验信封：必须指向当前启用且账号正常的管理员公钥；密文长度必须等于该 RSA 公钥模长
+function parseEnvelopes(db, input, { requireAllActive = true } = {}) {
+  if (!Array.isArray(input) || input.length === 0 || input.length > MAX_E2EE_ENVELOPES) throw badRequest('必须提供管理员密钥信封');
+  const activeRows = activeAdminE2eeKeys(db);
+  if (!activeRows.length) throw badRequest('管理员尚未配置加密密钥');
+  const activeById = new Map(activeRows.map((row) => [Number(row.id), row]));
+  const seen = new Set();
+  const envelopes = [];
+  for (const env of input) {
+    if (!env || typeof env !== 'object' || Array.isArray(env)) throw badRequest('加密钥信封格式无效');
+    const rawKeyId = env.adminKeyId;
+    if (typeof rawKeyId !== 'number' && typeof rawKeyId !== 'string') throw badRequest('加密钥信封格式无效：adminKeyId 无效');
+    const adminKeyId = typeof rawKeyId === 'number' ? rawKeyId : Number(rawKeyId.trim() || NaN);
+    if (!Number.isInteger(adminKeyId) || adminKeyId < 1) throw badRequest('加密钥信封格式无效：adminKeyId 无效');
+    if (seen.has(adminKeyId)) throw badRequest(`加密钥信封重复：adminKeyId ${adminKeyId}`);
+    seen.add(adminKeyId);
+    const keyRow = activeById.get(adminKeyId);
+    if (!keyRow) throw badRequest(`信封引用的管理员密钥不可用（ID ${adminKeyId}）`);
+    if (String(env.ephemeralKey ?? '').trim() !== E2EE_ENVELOPE_ALG) throw badRequest('加密钥信封算法无效，仅支持 rsa-oaep-256');
+    const nonce = decodeBase64Field(env.nonce, '信封 nonce');
+    if (nonce.buffer.length !== 12) throw badRequest('加密钥信封 nonce 必须为 12 字节');
+    const cipher = decodeBase64Field(env.ciphertext, '信封密文');
+    let modulusBytes = 256;
+    try { modulusBytes = decodeBase64UrlField(JSON.parse(keyRow.public_key).n, '公钥模数').length; } catch {}
+    if (cipher.buffer.length !== modulusBytes) throw badRequest('加密钥信封密文长度与管理员公钥不匹配');
+    envelopes.push({ adminKeyId, ephemeralKey: E2EE_ENVELOPE_ALG, nonce: nonce.raw, ciphertext: cipher.raw });
+  }
+  if (requireAllActive) {
+    const missing = activeRows.filter((row) => !seen.has(Number(row.id)));
+    if (missing.length) throw badRequest(`管理员密钥已更新，请重新获取公钥后重试（缺少 ${missing.length} 把启用密钥的信封）`);
+  }
+  return envelopes;
+}
+
+function inTransaction(db, fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try { const result = fn(); db.exec('COMMIT'); return result; }
+  catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
+}
 
 function send(socket, payload) { try { if (socket.readyState === 1) socket.send(JSON.stringify(payload)); } catch {} }
 function toDevice(deviceId, payload) { for (const socket of sockets.devices.get(deviceId) || []) send(socket, payload); }
@@ -155,7 +255,8 @@ export async function publicFeedbackRoutes(app) {
   });
 
   app.get('/api/feedback/e2ee/keys', async () => ({
-    items: db.prepare('SELECT id, admin_id AS adminId, label, public_key AS publicKey FROM feedback_e2ee_keys WHERE revoked_at IS NULL ORDER BY id ASC').all().map((row) => ({ id: Number(row.id), adminId: Number(row.adminId), label: row.label, publicKey: row.publicKey }))
+    // 只下发「启用中 + 管理员账号正常」的公钥；吊销或禁用账号的密钥不再收到新会话的信封
+    items: activeAdminE2eeKeys(db).map((row) => ({ id: Number(row.id), adminId: Number(row.admin_id), label: row.label, publicKey: row.public_key }))
   }));
 
   app.get('/api/feedback/threads', async (request) => {
@@ -169,6 +270,10 @@ export async function publicFeedbackRoutes(app) {
     const { fields, file } = await parseUpload(request, IMAGE_MAX + 1024);
     const deviceId = text(fields.deviceId, 128);
     if (!deviceRx.test(deviceId)) throw badRequest('deviceId 无效');
+    // 明文创建接口绝不接收密文字段：客户端若带着密文/信封走到这里，必须明确报错而不是静默存成明文
+    if (text(fields.ciphertext, 1) || text(fields.nonce, 1) || (Array.isArray(fields.envelopes) ? fields.envelopes.length > 0 : Boolean(fields.envelopes))) {
+      throw badRequest('该接口仅创建明文反馈；端到端加密反馈请使用端到端加密创建接口');
+    }
     if (file && !IMAGE_TYPES[file.mimetype]) throw badRequest('只允许上传 JPG / PNG / WebP 图片');
     const description = text(fields.description, 500);
     const categoryId = Number(fields.categoryId || 0) || null;
@@ -198,17 +303,17 @@ export async function publicFeedbackRoutes(app) {
     if (!deviceRx.test(deviceId)) throw badRequest('deviceId 无效');
     const categoryId = Number(b.categoryId || 0); const category = categoryId ? db.prepare('SELECT name FROM feedback_types WHERE id = ?').get(categoryId) : null;
     if (!category) throw badRequest('请选择问题类型');
-    const ciphertext = text(b.ciphertext, 16384); const nonce = text(b.nonce, 256);
-    if (!ciphertext || !nonce) throw badRequest('端到端加密首条消息缺少密文或 nonce');
-    const envelopes = Array.isArray(b.envelopes) ? b.envelopes : [];
-    if (!envelopes.length || envelopes.length > 100) throw badRequest('必须提供管理员密钥信封');
-    for (const env of envelopes) if (!Number.isInteger(Number(env.adminKeyId)) || !text(env.ephemeralKey, 4096) || !text(env.nonce, 256) || !text(env.ciphertext, 8192)) throw badRequest('加密钥信封格式无效');
+    const { ciphertext, nonce } = parseEncryptedContent(b, '端到端加密首条消息');
+    const envelopes = parseEnvelopes(db, b.envelopes, { requireAllActive: true });
     const now = new Date().toISOString();
-    const result = db.prepare(`INSERT INTO feedback_threads (device_id, platform, app_version, device_model, ip, node_name, last_error, category_id, category_name, description, contact, encryption_mode, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'e2ee', ?, ?)`).run(deviceId, text(b.platform, 16), text(b.appVersion, 64), text(b.deviceModel, 120), text(request.ip, 64), text(b.nodeName, 160), text(b.lastError, 500), categoryId, category.name, text(b.contact, 120), now, now);
-    const id = Number(result.lastInsertRowid);
-    for (const env of envelopes) db.prepare('INSERT INTO feedback_e2ee_envelopes (thread_id, admin_key_id, ephemeral_key, nonce, ciphertext) VALUES (?, ?, ?, ?, ?)').run(id, Number(env.adminKeyId), text(env.ephemeralKey, 4096), text(env.nonce, 256), text(env.ciphertext, 8192));
-    db.prepare("INSERT INTO feedback_messages (thread_id, sender, body, ciphertext, nonce, encryption_mode, created_at, admin_read_at) VALUES (?, 'user', '', ?, ?, 'e2ee', ?, NULL)").run(id, ciphertext, nonce, now);
+    const id = inTransaction(db, () => {
+      const result = db.prepare(`INSERT INTO feedback_threads (device_id, platform, app_version, device_model, ip, node_name, last_error, category_id, category_name, description, contact, encryption_mode, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'e2ee', ?, ?)`).run(deviceId, text(b.platform, 16), text(b.appVersion, 64), text(b.deviceModel, 120), text(request.ip, 64), text(b.nodeName, 160), text(b.lastError, 500), categoryId, category.name, text(b.contact, 120), now, now);
+      const threadId = Number(result.lastInsertRowid);
+      for (const env of envelopes) db.prepare('INSERT INTO feedback_e2ee_envelopes (thread_id, admin_key_id, ephemeral_key, nonce, ciphertext) VALUES (?, ?, ?, ?, ?)').run(threadId, env.adminKeyId, env.ephemeralKey, env.nonce, env.ciphertext);
+      db.prepare("INSERT INTO feedback_messages (thread_id, sender, body, ciphertext, nonce, encryption_mode, created_at, admin_read_at) VALUES (?, 'user', '', ?, ?, 'e2ee', ?, NULL)").run(threadId, ciphertext, nonce, now);
+      return threadId;
+    });
     const row = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(id);
     broadcast({ type: 'thread.created', thread: threadItem(row, true) }, deviceId);
     reply.code(201).send({ thread: threadItem(row) });
@@ -248,16 +353,25 @@ export async function publicFeedbackRoutes(app) {
     const id = Number(request.params.id); const deviceId = text(request.body?.deviceId, 128);
     const thread = db.prepare('SELECT * FROM feedback_threads WHERE id = ? AND device_id = ?').get(id, deviceId);
     if (!thread) throw badRequest('反馈会话不存在');
-    const envelopes = Array.isArray(request.body?.envelopes) ? request.body.envelopes : [];
-    if (!envelopes.length || envelopes.length > 100) throw badRequest('必须提供管理员密钥信封');
-    for (const env of envelopes) {
-      if (!Number.isInteger(Number(env.adminKeyId)) || !text(env.ephemeralKey, 4096) || !text(env.nonce, 256) || !text(env.ciphertext, 8192)) throw badRequest('加密钥信封格式无效');
+    // 升级边界：已有明文消息的会话无法追溯加密，绝不能把 encryption_mode 直接翻成 e2ee（否则整段历史会被误标为端到端加密）。
+    if ((thread.encryption_mode || 'server') !== 'e2ee') {
+      throw badRequest('明文会话不能升级为端到端加密：历史明文消息无法追溯加密，请新建端到端加密会话');
     }
-    for (const env of envelopes) db.prepare(`INSERT INTO feedback_e2ee_envelopes (thread_id, admin_key_id, ephemeral_key, nonce, ciphertext) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(thread_id, admin_key_id) DO UPDATE SET ephemeral_key = excluded.ephemeral_key, nonce = excluded.nonce, ciphertext = excluded.ciphertext`).run(id, Number(env.adminKeyId), text(env.ephemeralKey, 4096), text(env.nonce, 256), text(env.ciphertext, 8192));
-    db.prepare("UPDATE feedback_threads SET encryption_mode = 'e2ee', updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
-    broadcast({ type: 'thread.e2ee', threadId: id, encryptionMode: 'e2ee' }, deviceId);
-    reply.code(200).send({ ok: true, encryptionMode: 'e2ee' });
+    const plain = db.prepare("SELECT COUNT(*) AS count FROM feedback_messages WHERE thread_id = ? AND (encryption_mode != 'e2ee' OR ciphertext = '')").get(id);
+    if (Number(plain?.count || 0) > 0) throw badRequest('该会话包含非加密消息，不能作为端到端加密会话继续使用');
+    // 已加密会话只允许「补充」缺失的信封（例如管理员轮换了公钥），已有信封一律不覆盖（同一线程密钥重复提交无副作用）
+    const envelopes = parseEnvelopes(db, request.body?.envelopes, { requireAllActive: false });
+    let added = 0;
+    inTransaction(db, () => {
+      for (const env of envelopes) {
+        const result = db.prepare(`INSERT INTO feedback_e2ee_envelopes (thread_id, admin_key_id, ephemeral_key, nonce, ciphertext) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(thread_id, admin_key_id) DO NOTHING`).run(id, env.adminKeyId, env.ephemeralKey, env.nonce, env.ciphertext);
+        added += Number(result.changes || 0);
+      }
+      if (added > 0) db.prepare('UPDATE feedback_threads SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), id);
+    });
+    if (added > 0) broadcast({ type: 'thread.e2ee', threadId: id, encryptionMode: 'e2ee' }, deviceId);
+    reply.code(200).send({ ok: true, encryptionMode: 'e2ee', added });
   });
 
   app.post('/api/feedback/threads/:id/messages', async (request, reply) => {
@@ -268,8 +382,9 @@ export async function publicFeedbackRoutes(app) {
     if (!thread) throw badRequest('反馈会话不存在');
     if ((thread.encryption_mode || 'server') === 'e2ee') {
       if (file) throw badRequest('端到端加密模式下暂不支持附件');
-      const ciphertext = text(fields.ciphertext, 16384); const nonce = text(fields.nonce, 256);
-      if (!ciphertext || !nonce) throw badRequest('端到端加密消息缺少密文或 nonce');
+      // 加密会话里绝不落明文：带着 body 发过来直接拒绝，而不是悄悄忽略 body 或把明文存进去
+      if (text(fields.body, 1)) throw badRequest('端到端加密会话不接受明文消息，请加密后发送');
+      const { ciphertext, nonce } = parseEncryptedContent(fields, '端到端加密消息');
       const nowE = new Date().toISOString();
       const resE = db.prepare("INSERT INTO feedback_messages (thread_id, sender, body, ciphertext, nonce, encryption_mode, created_at, admin_read_at) VALUES (?, 'user', '', ?, ?, 'e2ee', ?, NULL)").run(id, ciphertext, nonce, nowE);
       db.prepare('UPDATE feedback_threads SET updated_at = ? WHERE id = ?').run(nowE, id);
@@ -279,6 +394,7 @@ export async function publicFeedbackRoutes(app) {
       reply.code(201).send({ message: msgE });
       return;
     }
+    if (text(fields.ciphertext, 1) || text(fields.nonce, 1)) throw badRequest('该会话未启用端到端加密，不能发送加密消息');
     const body = text(fields.body, 2000);
     if (!body && !file) throw badRequest('消息内容为空');
     let stored = null;
@@ -373,18 +489,28 @@ export async function feedbackAdminRoutes(app) {
     reply.code(201).send({ ticket, expiresIn: 60 });
   });
 
-  app.get('/e2ee/keys', async (request) => ({ items: db.prepare('SELECT id, admin_id AS adminId, label, public_key AS publicKey, created_at AS createdAt, revoked_at AS revokedAt FROM feedback_e2ee_keys WHERE admin_id = ? ORDER BY id DESC').all(request.user.id) }));
+  app.get('/e2ee/keys', async (request) => ({ items: db.prepare('SELECT id, admin_id AS adminId, label, public_key AS publicKey, created_at AS createdAt, revoked_at AS revokedAt FROM feedback_e2ee_keys WHERE admin_id = ? ORDER BY id DESC').all(request.user.id).map((row) => ({ ...row, active: !row.revokedAt })) }));
   app.post('/e2ee/keys', async (request, reply) => {
-    const publicKey = text(request.body?.publicKey, 4096); const label = text(request.body?.label, 80) || '管理员设备';
-    if (!publicKey) throw badRequest('公钥不能为空');
+    const { publicKey, n, e } = normalizeAdminPublicKey(request.body?.publicKey);
+    const label = text(request.body?.label, 80) || '管理员设备';
+    const activeRows = db.prepare(`SELECT k.id, k.public_key FROM feedback_e2ee_keys k JOIN users u ON u.id = k.admin_id
+      WHERE k.admin_id = ? AND k.revoked_at IS NULL AND u.status = 'active'`).all(request.user.id);
+    for (const row of activeRows) {
+      try { const jwk = JSON.parse(row.public_key); if (jwk.n === n && jwk.e === e) { reply.code(200).send({ ok: true, id: Number(row.id), existing: true }); return; } } catch {}
+    }
+    const totalActive = Number(db.prepare(`SELECT COUNT(*) AS count FROM feedback_e2ee_keys k JOIN users u ON u.id = k.admin_id WHERE k.revoked_at IS NULL AND u.role = 'admin' AND u.status = 'active'`).get().count || 0);
+    if (totalActive >= MAX_E2EE_ENVELOPES) throw badRequest(`启用的管理员密钥不能超过 ${MAX_E2EE_ENVELOPES} 把`);
     const result = db.prepare('INSERT INTO feedback_e2ee_keys (admin_id, label, public_key) VALUES (?, ?, ?)').run(request.user.id, label, publicKey);
     reply.code(201).send({ ok: true, id: Number(result.lastInsertRowid) });
   });
   app.delete('/e2ee/keys/:id', async (request, reply) => {
-    const id = Number(request.params.id); const row = db.prepare('SELECT * FROM feedback_e2ee_keys WHERE id = ? AND admin_id = ?').get(id, request.user.id);
+    const id = Number(request.params.id); if (!Number.isInteger(id) || id < 1) throw badRequest('密钥 ID 无效');
+    const row = db.prepare('SELECT * FROM feedback_e2ee_keys WHERE id = ? AND admin_id = ?').get(id, request.user.id);
     if (!row) throw badRequest('密钥不存在');
-    db.prepare('UPDATE feedback_e2ee_keys SET revoked_at = ? WHERE id = ?').run(new Date().toISOString(), id);
-    reply.code(200).send({ ok: true });
+    if (row.revoked_at) { reply.code(200).send({ ok: true, revokedAt: row.revoked_at }); return; }
+    const revokedAt = new Date().toISOString();
+    db.prepare('UPDATE feedback_e2ee_keys SET revoked_at = ? WHERE id = ?').run(revokedAt, id);
+    reply.code(200).send({ ok: true, revokedAt });
   });
 
   app.get('/types', async () => ({ items: db.prepare('SELECT id, name, enabled, sort_order AS sortOrder FROM feedback_types ORDER BY sort_order ASC, id ASC').all().map((row) => ({ id: Number(row.id), name: row.name, enabled: row.enabled === 1, sortOrder: Number(row.sortOrder) })) }));
@@ -453,9 +579,11 @@ export async function feedbackAdminRoutes(app) {
     const row = db.prepare('SELECT * FROM feedback_threads WHERE id = ?').get(id);
     if (!row) throw badRequest('反馈会话不存在');
     const e2ee = (row.encryption_mode || 'server') === 'e2ee';
-    const ciphertext = text(request.body?.ciphertext, 16384); const nonce = text(request.body?.nonce, 256);
+    if (!e2ee && (text(request.body?.ciphertext, 1) || text(request.body?.nonce, 1))) throw badRequest('该会话未启用端到端加密，不能发送加密回复');
+    if (e2ee && text(request.body?.body, 1)) throw badRequest('端到端加密会话不接受明文回复，请加密后发送');
+    const encrypted = e2ee ? parseEncryptedContent(request.body, '端到端加密回复') : null;
+    const ciphertext = encrypted?.ciphertext || ''; const nonce = encrypted?.nonce || '';
     const body = e2ee ? '' : text(request.body?.body, 4000);
-    if (e2ee && (!ciphertext || !nonce)) throw badRequest('端到端加密回复缺少密文或 nonce');
     if (!e2ee && !body) throw badRequest('回复内容不能为空');
     const now = new Date().toISOString();
     const result = e2ee
@@ -466,6 +594,25 @@ export async function feedbackAdminRoutes(app) {
     const updated = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(id);
     broadcast({ type: 'message.new', threadId: id, message, thread: threadItem(updated, true) }, row.device_id);
     reply.code(201).send({ message });
+  });
+
+  // 已持有线程密钥的管理员，可为后来新增/轮换的管理员公钥补充信封（只增不改，已有信封不可覆盖）
+  app.post('/threads/:id/e2ee/envelopes', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id) || id < 1) throw badRequest('反馈会话不存在');
+    const row = db.prepare('SELECT * FROM feedback_threads WHERE id = ?').get(id);
+    if (!row) throw badRequest('反馈会话不存在');
+    if ((row.encryption_mode || 'server') !== 'e2ee') throw badRequest('该会话尚未启用端到端加密');
+    const envelopes = parseEnvelopes(db, request.body?.envelopes, { requireAllActive: false });
+    let added = 0;
+    inTransaction(db, () => {
+      for (const env of envelopes) {
+        const result = db.prepare(`INSERT INTO feedback_e2ee_envelopes (thread_id, admin_key_id, ephemeral_key, nonce, ciphertext) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(thread_id, admin_key_id) DO NOTHING`).run(id, env.adminKeyId, env.ephemeralKey, env.nonce, env.ciphertext);
+        added += Number(result.changes || 0);
+      }
+    });
+    reply.code(200).send({ ok: true, added });
   });
 
   app.patch('/threads/:id/permissions', async (request, reply) => {

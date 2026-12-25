@@ -154,3 +154,48 @@
 
 @media(max-width:1320px){.fbw-main{grid-template-columns:224px minmax(0,1fr) 252px}}
 @media(max-width:1120px){.fbw-shell{height:auto;max-height:none;min-height:0}.fbw-main{grid-template-columns:1fr}.fbw-list{border-right:0;border-bottom:1px solid #202a39;max-height:280px}.fbw-chat{min-height:520px;border-bottom:1px solid #202a39}.fbw-side{border-left:0;overflow:visible}}
+
+/* ===== E2EE：解密中 / 无法解密 / 部分失败 / 无密钥提示 ===== */
+.fbw-e2ee-alert{flex:none;display:flex;align-items:flex-start;gap:9px;margin:10px 15px 0;padding:9px 11px;border-radius:11px;border:1px solid rgba(240,138,154,.22);background:rgba(240,138,154,.07);color:#f3c2c9;font-size:10.5px;line-height:1.55}
+.fbw-e2ee-alert[hidden]{display:none}
+.fbw-e2ee-alert.warn{border-color:rgba(224,190,112,.24);background:rgba(224,190,112,.07);color:#ecd3a3}
+.fbw-e2ee-alert-ico{flex:none;font-size:11px;line-height:1.55}
+.fbw-e2ee-alert-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.fbw-e2ee-alert-text strong{font-size:11px;font-weight:650;color:inherit;letter-spacing:.1px}
+.fbw-e2ee-alert-text span{color:inherit;opacity:.84;word-break:break-word}
+.fbw-e2ee-alert-btn{flex:none;align-self:center;height:26px;padding:0 9px;border-radius:8px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:inherit;font-size:10px;font-weight:600;font-family:inherit;white-space:nowrap;transition:background .15s}
+.fbw-e2ee-alert-btn:hover{background:rgba(255,255,255,.12)}
+.fbw-e2ee-alert-btn:focus-visible{outline:2px solid #b4a8ff;outline-offset:2px}
+.fbw-msg.pending .fbw-locked-text{opacity:.62}
+.fbw-msg.locked{color:#f0c98f}
+.fbw-msg.admin.locked{color:#fff}
+.fbw-msg.admin.locked .fbw-locked-text{opacity:.9}
+.fbw-msg.admin.pending .fbw-locked-text{opacity:.85}
+.fbw-locked-text{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:11.5px;line-height:1.5;letter-spacing:.1px}
+.fbw-locked-ico{font-size:11px;line-height:1;filter:saturate(.85)}
+
+/* ===== 管理员加密密钥弹窗（#modal 在 .fbw-shell 之外，使用全局选择器） ===== */
+.e2ee-modal-note{font-size:12px;line-height:1.7;color:#aab6c8;background:rgba(124,108,245,.08);border:1px solid rgba(148,132,255,.18);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.e2ee-modal-note b{color:#d9d3ff;font-weight:600}
+.e2ee-modal-warn{font-size:12px;line-height:1.65;color:#ecd3a3;background:rgba(224,190,112,.07);border:1px solid rgba(224,190,112,.18);border-radius:9px;padding:8px 10px;margin:0 0 10px}
+.e2ee-modal-error{font-size:12px;line-height:1.6;color:#f3a6b1;margin:0 0 10px}
+.e2ee-keys-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600;color:#c8d3e4;margin:4px 0 6px}
+.e2ee-keys-count{font-size:11px;color:#7e8ca1;font-weight:500}
+.e2ee-key-list{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto;margin-bottom:12px}
+.e2ee-key-row{display:flex;align-items:center;gap:10px;border:1px solid #263142;background:#0e141e;border-radius:10px;padding:8px 10px}
+.e2ee-key-row.revoked{opacity:.62}
+.e2ee-key-main{flex:1;min-width:0}
+.e2ee-key-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:#dbe4f1;line-height:1.5}
+.e2ee-key-title b{font-weight:700;color:#b9aaff;font-family:"Cascadia Code",ui-monospace,monospace;font-size:11px}
+.e2ee-key-label{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+.e2ee-key-tag{font-size:10px;line-height:1.4;padding:1px 6px;border-radius:999px;border:1px solid transparent;white-space:nowrap}
+.e2ee-key-tag.active{color:#7ef2c4;background:rgba(59,227,164,.08);border-color:rgba(59,227,164,.2)}
+.e2ee-key-tag.revoked{color:#f08a9a;background:rgba(240,138,154,.06);border-color:rgba(240,138,154,.16)}
+.e2ee-key-tag.local{color:#c3b9ff;background:rgba(124,108,245,.12);border-color:rgba(148,132,255,.22)}
+.e2ee-key-meta{font-size:11px;color:#73869d;margin-top:2px;line-height:1.5}
+.e2ee-key-revoke{flex:none;height:28px;padding:0 11px;border-radius:8px;border:1px solid rgba(240,138,154,.28);background:rgba(240,138,154,.08);color:#f3a6b1;font-size:11px;font-weight:600;font-family:inherit;transition:background .15s;white-space:nowrap}
+.e2ee-key-revoke:hover{background:rgba(240,138,154,.16)}
+.e2ee-key-revoke:disabled{opacity:.5;cursor:not-allowed}
+.e2ee-keys-empty{font-size:12px;color:#8fa0b7;border:1px dashed #2b3849;border-radius:10px;padding:12px;line-height:1.6}
+.e2ee-label-field{margin-top:2px}
+.e2ee-modal-foot{margin:8px 0 0}
