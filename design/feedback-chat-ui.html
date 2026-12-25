@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyVPN 反馈会话 UI</title>
+<style>
+  :root {
+    --green:#3be3a4; --green2:#76f4c3; --purple:#8a7cff; --purple2:#b0a6ff;
+    --bg:#050807; --panel:#0d1412; --line:rgba(176,224,208,.11);
+    --text:#eef7f3; --muted:#8fa39b; --dim:#61766d;
+    --admin-bg:#090d14; --admin-panel:#111722; --admin-line:#202a39; --admin-text:#e7edf7; --admin-muted:#7e8ca1;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;width:100%;height:100%}
+  body{background:radial-gradient(760px 560px at 12% 8%,rgba(59,227,164,.11),transparent 62%),radial-gradient(800px 620px at 90% 88%,rgba(124,108,245,.14),transparent 66%),#040706;font-family:"SF Pro Display","PingFang SC","Microsoft YaHei",-apple-system,BlinkMacSystemFont,sans-serif;color:#eef7f3;display:grid;place-items:center;padding:26px}
+  .board{display:flex;align-items:center;gap:52px}
+  .caption{position:absolute;top:24px;left:32px;font-size:11px;letter-spacing:2.4px;color:#5b756a;font-weight:700}
+  .caption b{color:#73d8b1}
+
+  /* phone */
+  .phone{position:relative;width:432px;height:930px;border-radius:52px;padding:12px;background:linear-gradient(145deg,#303c38,#0c1210 34%,#1b2823 72%,#090e0c);box-shadow:0 50px 120px rgba(0,0,0,.62),0 0 0 1px rgba(255,255,255,.07),inset 0 0 0 1px rgba(255,255,255,.04);flex:none}
+  .screen{position:relative;height:100%;border-radius:42px;overflow:hidden;background:radial-gradient(520px 320px at 82% -6%,rgba(59,227,164,.15),transparent 68%),linear-gradient(180deg,#07100d 0%,#050807 100%);border:1px solid rgba(255,255,255,.05)}
+  .island{position:absolute;top:18px;left:50%;transform:translateX(-50%);width:112px;height:31px;border-radius:20px;background:#000;z-index:6}
+  .status{height:58px;padding:20px 27px 0;display:flex;align-items:center;justify-content:space-between;font-size:14px;font-weight:700;position:relative;z-index:5}
+  .status-icons{display:flex;gap:6px;align-items:center}
+  .m-header{position:relative;z-index:5;padding:4px 18px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid rgba(176,224,208,.07);background:rgba(6,12,10,.55);backdrop-filter:blur(14px)}
+  .round{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.075);color:#d6e6df;flex:none}
+  .m-title{font-size:15px;font-weight:720;line-height:1.25}
+  .m-title small{display:flex;align-items:center;gap:5px;font-size:10px;color:#7ca38f;font-weight:500;margin-top:3px}
+  .live{width:6px;height:6px;border-radius:50%;background:#3be3a4;box-shadow:0 0 8px #3be3a4}
+  .m-type{margin-left:auto;font-size:10px;color:#b9e9d5;background:rgba(59,227,164,.08);border:1px solid rgba(59,227,164,.18);border-radius:999px;padding:5px 9px;white-space:nowrap}
+  .m-messages{position:absolute;left:0;right:0;top:112px;bottom:124px;padding:14px 16px 10px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+  .day{align-self:center;font-size:9px;color:#52685e;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.05);padding:4px 10px;border-radius:999px;margin-bottom:2px}
+  .msg{max-width:82%;padding:11px 13px;border-radius:16px;font-size:12px;line-height:1.65;position:relative}
+  .msg .time{display:block;font-size:8px;opacity:.45;margin-top:4px;text-align:right}
+  .admin{background:linear-gradient(145deg,#18221f,#111a17);border:1px solid rgba(176,224,208,.10);color:#d7e6df;border-bottom-left-radius:5px;align-self:flex-start}
+  .user{background:linear-gradient(135deg,#5eecb6,#31d898);color:#042017;border-bottom-right-radius:5px;align-self:flex-end;font-weight:560}
+  .user .time{color:#0a4635;opacity:.62}
+  .who{display:flex;align-items:center;gap:6px;font-size:9px;color:#7da18f;margin-bottom:6px}
+  .who .av{width:20px;height:20px;border-radius:7px;background:linear-gradient(135deg,#7f72f4,#a799ff);display:grid;place-items:center;font-size:9px;font-weight:800;color:#fff}
+  .img-bubble{padding:5px 5px 4px;max-width:74%;background:linear-gradient(145deg,#14231e,#0c1512);border:1px solid rgba(140,231,196,.16);border-radius:17px;border-bottom-right-radius:5px;align-self:flex-end}
+  .shot{height:118px;border-radius:12px;overflow:hidden;background:linear-gradient(150deg,#12261f,#0a1512);position:relative;border:1px solid rgba(255,255,255,.05)}
+  .shot:before{content:"";position:absolute;left:14px;top:14px;width:34px;height:7px;border-radius:4px;background:#39dfa2;opacity:.75}
+  .shot:after{content:"";position:absolute;left:14px;right:14px;top:34px;height:47px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:repeating-linear-gradient(0deg,rgba(255,255,255,.055) 0 1px,transparent 1px 10px)}
+  .img-bubble .cap{font-size:9px;color:#8eab9e;padding:6px 6px 3px}
+  .diag-msg{display:flex;align-items:center;gap:9px;background:rgba(89,103,255,.09);border:1px solid rgba(129,141,255,.15);border-radius:14px;padding:10px 11px;font-size:10px;color:#aab8d9}
+  .diag-msg .ic{width:27px;height:27px;border-radius:8px;background:rgba(116,127,255,.16);display:grid;place-items:center;color:#b8c3ff;flex:none}
+  .diag-msg strong{display:block;color:#dce5ff;font-size:10px;margin-bottom:2px}
+  .perm-note{align-self:center;font-size:9px;color:#d1bb78;background:rgba(238,190,92,.07);border:1px solid rgba(238,190,92,.16);border-radius:999px;padding:5px 10px;margin-top:1px}
+  .m-composer{position:absolute;left:0;right:0;bottom:0;padding:10px 14px 21px;background:linear-gradient(180deg,rgba(5,8,7,0),#050807 28%,#050807);z-index:4}
+  .input-row{display:flex;align-items:center;gap:8px;background:#0f1714;border:1px solid rgba(176,224,208,.13);border-radius:19px;padding:7px 8px 7px 12px;box-shadow:0 10px 25px rgba(0,0,0,.2)}
+  .input-row .placeholder{flex:1;font-size:12px;color:#61786d}
+  .tool{width:31px;height:31px;border-radius:11px;display:grid;place-items:center;background:rgba(59,227,164,.09);color:#65d9b0;flex:none}
+  .tool.off{background:rgba(255,255,255,.035);color:#465a51}
+  .send{width:33px;height:33px;border-radius:12px;display:grid;place-items:center;background:linear-gradient(135deg,#65efbc,#29c98f);color:#042017;flex:none}
+  .composer-note{display:flex;justify-content:space-between;padding:7px 4px 0;color:#4d6358;font-size:9px}
+  .locked{display:flex;align-items:center;gap:4px}
+
+  /* admin */
+  .admin-shell{width:930px;height:668px;border-radius:20px;overflow:hidden;background:linear-gradient(160deg,#0c111a,#080c13);border:1px solid #263142;box-shadow:0 36px 90px rgba(0,0,0,.6);display:flex;flex-direction:column;color:var(--admin-text)}
+  .a-top{height:56px;border-bottom:1px solid var(--admin-line);display:flex;align-items:center;padding:0 20px;gap:12px;background:rgba(12,17,25,.85)}
+  .a-logo{width:27px;height:27px;border-radius:9px;background:linear-gradient(135deg,#8878ff,#6e5ce6);display:grid;place-items:center;font-size:12px;font-weight:800;color:#fff}
+  .a-top .ttl{font-size:14px;font-weight:700;letter-spacing:.2px}
+  .a-top .sub{font-size:10px;color:var(--admin-muted);margin-left:4px}
+  .a-conn{margin-left:auto;font-size:10px;color:#7dd6b8;display:flex;align-items:center;gap:6px;background:rgba(63,209,165,.07);border:1px solid rgba(63,209,165,.14);border-radius:999px;padding:5px 9px}
+  .a-main{flex:1;display:grid;grid-template-columns:220px 1fr 224px;min-height:0}
+  .a-list{border-right:1px solid var(--admin-line);background:rgba(10,14,22,.6);padding:12px 9px;display:flex;flex-direction:column;gap:7px;min-width:0}
+  .a-search{height:32px;border-radius:9px;background:#0b111a;border:1px solid var(--admin-line);display:flex;align-items:center;gap:7px;padding:0 9px;color:#617086;font-size:10px;margin-bottom:2px}
+  .thread{border:1px solid transparent;border-radius:11px;padding:10px 9px;display:flex;gap:8px;align-items:flex-start}
+  .thread.active{background:#171d2c;border-color:#31324e}
+  .t-av{width:27px;height:27px;border-radius:9px;background:linear-gradient(135deg,#3e4f68,#28364c);display:grid;place-items:center;font-size:10px;color:#b7c6de;flex:none}
+  .thread.active .t-av{background:linear-gradient(135deg,#7b6cf2,#9a8dff);color:#fff}
+  .t-copy{flex:1;min-width:0}
+  .t-name{font-size:11px;font-weight:650;color:#d8e2f1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .t-preview{font-size:9px;color:#68778e;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .t-meta{font-size:8px;color:#5b6a80;margin-top:4px;display:flex;gap:6px;align-items:center}
+  .unread{width:6px;height:6px;border-radius:50%;background:#9f8eff;box-shadow:0 0 8px #9f8eff;flex:none;margin-top:6px}
+  .a-chat{display:flex;flex-direction:column;min-width:0;background:radial-gradient(360px 240px at 70% 0,rgba(94,80,211,.10),transparent 70%),#0a0f17}
+  .chat-head{height:51px;border-bottom:1px solid var(--admin-line);padding:0 15px;display:flex;align-items:center;gap:9px;flex:none}
+  .chat-head .name{font-size:12px;font-weight:650}
+  .chat-head .tag{font-size:9px;color:#e0c786;background:rgba(224,190,112,.08);border:1px solid rgba(224,190,112,.16);padding:3px 7px;border-radius:999px}
+  .chat-head .cid{margin-left:auto;font-size:9px;color:#5f6f86;font-family:ui-monospace,monospace}
+  .chat-body{flex:1;padding:14px 17px;display:flex;flex-direction:column;gap:11px;overflow:hidden}
+  .a-msg{max-width:82%;font-size:11px;line-height:1.65;padding:9px 11px;border-radius:13px;position:relative}
+  .a-msg .t{display:block;font-size:8px;opacity:.42;margin-top:3px;text-align:right}
+  .a-msg.user{background:#151c29;border:1px solid #252f40;color:#d2dae8;border-bottom-left-radius:4px;align-self:flex-start}
+  .a-msg.admin{background:linear-gradient(135deg,#6d5fe5,#8b7af4);color:#fff;border-bottom-right-radius:4px;align-self:flex-end}
+  .a-msg .label{font-size:8px;opacity:.55;margin-bottom:4px;display:block}
+  .a-attach{border-radius:12px;padding:6px;max-width:66%;align-self:flex-start;background:#111823;border:1px solid #263144}
+  .a-attach .mini-shot{height:74px;border-radius:8px;background:linear-gradient(150deg,#173128,#0c1713);border:1px solid rgba(133,223,190,.16);position:relative;overflow:hidden}
+  .a-attach .mini-shot:before{content:"截图 · 节点连接超时";position:absolute;left:9px;top:9px;font-size:8px;color:#7fd7b5}
+  .a-attach .mini-shot:after{content:"";position:absolute;left:9px;right:9px;top:32px;height:31px;border:1px solid rgba(255,255,255,.1);border-radius:5px;background:repeating-linear-gradient(0deg,rgba(255,255,255,.05) 0 1px,transparent 1px 8px)}
+  .a-attach .fn{font-size:8px;color:#73869c;padding:5px 3px 2px;display:flex;justify-content:space-between}
+  .chat-input{height:62px;border-top:1px solid var(--admin-line);padding:10px 13px;display:flex;align-items:center;gap:8px;background:#0c1119;flex:none}
+  .a-input{flex:1;height:38px;border-radius:11px;border:1px solid #263144;background:#111824;display:flex;align-items:center;padding:0 12px;color:#68798e;font-size:10px}
+  .a-send{height:38px;border-radius:11px;padding:0 15px;background:linear-gradient(135deg,#8574f5,#6a59dd);color:#fff;font-size:11px;font-weight:650;display:flex;align-items:center;gap:6px}
+  .a-side{border-left:1px solid var(--admin-line);padding:13px 12px;background:rgba(10,14,22,.55);overflow:hidden}
+  .s-title{font-size:10px;letter-spacing:.8px;color:#708198;font-weight:700;text-transform:uppercase;margin-bottom:8px}
+  .device-card{border:1px solid var(--admin-line);background:#0e141e;border-radius:11px;padding:10px;margin-bottom:12px}
+  .device-card .dn{font-size:12px;font-weight:650;color:#e0e8f3;margin-bottom:3px}
+  .device-card .di{font-size:9px;color:#73869d;line-height:1.7}
+  .kv{display:flex;justify-content:space-between;gap:8px;font-size:9px;color:#73869d;line-height:1.8}
+  .kv b{color:#a9b7cb;font-weight:500;text-align:right}
+  .perm-box{border:1px solid var(--admin-line);background:#0e141e;border-radius:11px;padding:10px;margin-bottom:12px}
+  .perm-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;font-size:10px;color:#b3c0d3}
+  .perm-row + .perm-row{border-top:1px solid #1a2433}
+  .switch{width:32px;height:18px;border-radius:999px;background:#253145;position:relative;flex:none}
+  .switch:after{content:"";position:absolute;width:14px;height:14px;border-radius:50%;background:#8c9bb1;top:2px;left:2px}
+  .switch.on{background:rgba(128,111,244,.42);border:1px solid rgba(152,137,255,.55)}
+  .switch.on:after{left:15px;background:#c3b9ff}
+  .switch.green{background:rgba(59,227,164,.18);border:1px solid rgba(59,227,164,.36)}
+  .switch.green:after{left:15px;background:#59e4b2}
+  .size-field{height:30px;border-radius:8px;background:#0a1018;border:1px solid #263144;display:flex;align-items:center;justify-content:space-between;padding:0 9px;font-size:10px;color:#c1ccdc;margin-top:4px}
+  .size-field span{color:#66798f}
+  .s-note{font-size:9px;color:#5f7086;line-height:1.65;padding:0 2px}
+  .small-btn{margin-top:8px;height:30px;border-radius:8px;background:rgba(124,108,245,.16);border:1px solid rgba(148,132,255,.23);display:grid;place-items:center;color:#b4a8ff;font-size:10px;font-weight:600}
+
+  .chat-image{display:block;align-self:flex-end;max-width:69%;max-height:205px;width:auto;height:auto;border-radius:13px;object-fit:cover;margin-right:1px;box-shadow:0 6px 18px rgba(0,0,0,.22)}
+  .admin-chat-image{display:block;align-self:flex-start;max-width:220px;max-height:150px;width:auto;height:auto;border-radius:10px;object-fit:cover;margin:1px 0 0 1px}
+</style>
+</head>
+<body>
+<div class="caption">MYVPN <b>·</b> FEEDBACK CONVERSATION</div>
+<div class="board">
+  <!-- mobile -->
+  <div class="phone"><div class="screen">
+    <div class="island"></div>
+    <div class="status"><span>9:41</span><div class="status-icons">
+      <svg width="17" height="12" viewBox="0 0 17 12" fill="currentColor"><rect y="8" width="3" height="4" rx="1"/><rect x="4.5" y="6" width="3" height="6" rx="1"/><rect x="9" y="3" width="3" height="9" rx="1"/><rect x="13.5" width="3" height="12" rx="1"/></svg>
+      <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 4.2a9.2 9.2 0 0 1 13 0M4 6.8a5.8 5.8 0 0 1 8 0M6.4 9.3a2.4 2.4 0 0 1 3.2 0"/><circle cx="8" cy="10.4" r=".8" fill="currentColor" stroke="none"/></svg>
+      <svg width="25" height="12" viewBox="0 0 25 12" fill="none"><rect x=".8" y="1" width="21" height="10" rx="3" stroke="currentColor" stroke-opacity=".65"/><rect x="2.8" y="3" width="16" height="6" rx="1.5" fill="currentColor"/><path d="M23 4.2v3.6a2 2 0 0 0 0-3.6Z" fill="currentColor" fill-opacity=".7"/></svg>
+    </div></div>
+    <div class="m-header">
+      <div class="round"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></div>
+      <div class="m-title">问题反馈<small><span class="live"></span>管理员在线 · 实时会话</small></div>
+      <div class="m-type">连接失败</div>
+    </div>
+    <div class="m-messages">
+      <div class="day">今天 14:32</div>
+      <div class="msg admin"><div class="who"><span class="av">M</span>MyVPN 管理员</div>你好，已收到你的反馈。是只有这个节点失败，还是所有节点都连接不上？</div>
+      <div class="msg user">只有 US-Reality 连不上，其他节点可以。截图给你看。<span class="time">14:34</span></div>
+      <img class="chat-image" src="feedback-sample-screenshot.svg" alt="问题截图">
+      <div class="diag-msg"><div class="ic"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg></div><div><strong>已附带诊断信息</strong>iPhone Air · iOS 1.0.38 · 最近错误：节点握手超时</div></div>
+      <div class="msg admin"><div class="who"><span class="av">M</span>MyVPN 管理员</div>看到了，日志显示节点握手超时，我们已经处理。已为你打开图片发送权限，可以继续补充截图。<span class="time">14:38</span></div>
+      <div class="perm-note">管理员已允许发送图片 · 文件发送未开启</div>
+    </div>
+    <div class="m-composer">
+      <div class="input-row"><div class="placeholder">输入消息…</div><div class="tool"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9" r="1.6"/><path d="m4 17 5-4 4 3 3-2 4 4"/></svg></div><div class="tool off"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.5 12.5 21a6 6 0 0 1-9-8l9-8a4 4 0 0 1 6 5.5l-9 9a2 2 0 0 1-3-2.8l8-8"/></svg></div><div class="send"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></div></div>
+      <div class="composer-note"><span>WebSocket 已连接</span><span class="locked">文件权限未开启</span></div>
+    </div>
+  </div></div>
+
+  <!-- admin -->
+  <div class="admin-shell">
+    <div class="a-top"><div class="a-logo">M</div><div><span class="ttl">反馈会话</span><span class="sub">客户支持工作台</span></div><div class="a-conn"><span class="live"></span>WebSocket 已连接 · 实时</div></div>
+    <div class="a-main">
+      <div class="a-list">
+        <div class="a-search"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>搜索设备 / 反馈内容</div>
+        <div class="thread active"><div class="t-av">M</div><div class="t-copy"><div class="t-name">连接失败 · iPhone Air</div><div class="t-preview">看到了，正在处理...</div><div class="t-meta">14:38 · 1 张图片</div></div><span class="unread"></span></div>
+        <div class="thread"><div class="t-av">A</div><div class="t-copy"><div class="t-name">通知问题 · Android 1.0.40</div><div class="t-preview">通知没有出现在通知栏</div><div class="t-meta">13:20 · 未读</div></div><span class="unread"></span></div>
+        <div class="thread"><div class="t-av">?</div><div class="t-copy"><div class="t-name">速度慢 · iPhone 18 Pro</div><div class="t-preview">晚上速度特别慢</div><div class="t-meta">昨天</div></div></div>
+      </div>
+      <div class="a-chat">
+        <div class="chat-head"><div class="chat-head-av t-av">M</div><div><div class="name">连接失败 · iPhone Air</div></div><span class="tag">处理中</span><span class="cid">#FB-1024</span></div>
+        <div class="chat-body">
+          <div class="a-msg admin"><span class="label">管理员 · 14:33</span>你好，已收到你的反馈。是只有这个节点失败，还是所有节点都连接不上？</div>
+          <div class="a-msg user"><span class="label">用户 · 14:34</span>只有 US-Reality 连不上，其他节点可以。截图给你看。</div>
+          <img class="admin-chat-image" src="feedback-sample-screenshot.svg" alt="用户反馈截图">
+          <div class="a-msg admin"><span class="label">管理员 · 14:38</span>看到了，日志显示节点握手超时，我们已经处理。已为你打开图片发送权限，可以继续补充截图。</div>
+        </div>
+        <div class="chat-input"><div class="a-input">回复用户…</div><div class="a-send"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>发送</div></div>
+      </div>
+      <div class="a-side">
+        <div class="s-title">当前反馈</div>
+        <div class="device-card"><div class="dn">iPhone Air</div><div class="di">iOS 1.0.38 · IP 120.216.224.230</div><div class="kv"><span>当前节点</span><b>US-Reality</b></div><div class="kv"><span>最近错误</span><b>握手超时</b></div></div>
+        <div class="s-title">发送权限</div>
+        <div class="perm-box">
+          <div class="perm-row"><span>允许发送图片</span><div class="switch on"></div></div>
+          <div class="perm-row"><span>允许发送文件</span><div class="switch"></div></div>
+          <div class="perm-row" style="display:block"><div style="display:flex;justify-content:space-between;margin-bottom:4px"><span>文件大小上限</span><span style="color:#7f8da2">后台配置</span></div><div class="size-field"><span>默认</span><b>5 MB</b></div></div>
+          <div class="small-btn">保存权限</div>
+        </div>
+        <div class="s-note">图片默认上限 3MB；文件权限关闭时，用户端只显示文本输入。</div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

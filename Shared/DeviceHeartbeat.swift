@@ -86,6 +86,20 @@ enum DeviceHeartbeat {
             AppGroup.defaults.set((ios["enabled"] as? Bool) ?? false, forKey: "vpn.forceIosUpdateEnabled")
             AppGroup.defaults.set((ios["minimumVersion"] as? String) ?? "", forKey: "vpn.forceIosMinVersion")
         }
+        if let announcement = root["announcement"] as? [String: Any] {
+            let interval = (announcement["pollIntervalSeconds"] as? NSNumber)?.intValue ?? 60
+            AppGroup.defaults.set(min(max(interval, 5), 3600), forKey: "vpn.announcementPollIntervalSeconds")
+        }
+        if let ui = root["ui"] as? [String: Any] {
+            for (key, storage) in [("hideAddNode", "vpn.uiHideAddNode"), ("hideScanQr", "vpn.uiHideScanQr"), ("hideSubscriptions", "vpn.uiHideSubscriptions"), ("hideUpdateButton", "vpn.uiHideUpdateButton"), ("hideHomeStats", "vpn.uiHideHomeStats"), ("hideAnnouncementEntry", "vpn.uiHideAnnouncementEntry")] {
+                AppGroup.defaults.set((ui[key] as? Bool) ?? false, forKey: storage)
+            }
+        }
+        if let privacy = root["privacy"] as? [String: Any] {
+            for (key, storage) in [("deviceHeartbeatEnabled", "vpn.privacyDeviceHeartbeatEnabled"), ("domainStatsEnabled", "vpn.privacyDomainStatsEnabled"), ("diagnosticLogsEnabled", "vpn.privacyDiagnosticLogsEnabled")] {
+                AppGroup.defaults.set((privacy[key] as? Bool) ?? true, forKey: storage)
+            }
+        }
         if let gate = root["connectGate"] as? [String: Any] {
             AppGroup.defaults.set((gate["enabled"] as? Bool) ?? false, forKey: "vpn.connectGateEnabled")
             AppGroup.defaults.set((gate["minIosVersion"] as? String) ?? "", forKey: "vpn.connectGateMinIosVersion")
@@ -116,6 +130,7 @@ enum DeviceHeartbeat {
     }
 
     static func send(appForeground: Bool = false, vpnConnected: Bool = false) {
+        if let enabled = AppGroup.defaults.object(forKey: "vpn.privacyDeviceHeartbeatEnabled") as? Bool, !enabled { return }
         guard let url = URL(string: ServiceEndpoint.backendBase + "/api/telemetry/device") else { return }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         var payload: [String: Any] = [
@@ -162,7 +177,7 @@ enum DeviceHeartbeat {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func modelIdentifier() -> String {
+    static func modelIdentifier() -> String {
         var systemInfo = utsname()
         uname(&systemInfo)
         return withUnsafePointer(to: &systemInfo.machine) {
@@ -170,6 +185,16 @@ enum DeviceHeartbeat {
                 String(cString: $0)
             }
         }
+    }
+
+    static func ackAnnouncementRead(_ id: Int) {
+        guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/\(id)/read") else { return }
+        guard let body = try? JSONSerialization.data(withJSONObject: ["deviceId": deviceID()]) else { return }
+        var request = URLRequest(url: url, timeoutInterval: 6)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        URLSession.shared.dataTask(with: request).resume()
     }
 
     static func ackSystemNotification(_ id: Int) {
@@ -183,9 +208,9 @@ enum DeviceHeartbeat {
         URLSession.shared.dataTask(with: request).resume()
     }
 
-    static func ack(announcementId: Int) {
+    static func ack(announcementId: Int, delivered: Bool = true, error: String = "") {
         guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/\(announcementId)/receipt") else { return }
-        let payload = ["deviceId": deviceID()]
+        let payload: [String: Any] = ["deviceId": deviceID(), "delivered": delivered, "error": error]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
         var request = URLRequest(url: url, timeoutInterval: 6)
         request.httpMethod = "POST"

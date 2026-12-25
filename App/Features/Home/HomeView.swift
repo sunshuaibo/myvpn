@@ -33,7 +33,7 @@ struct HomeView: View {
 
                     nodeCard
 
-                    if store.settings.showTrafficStats {
+                    if store.settings.showTrafficStats && !AppGroup.defaults.bool(forKey: "vpn.uiHideHomeStats") {
                         trafficCard
                     }
 

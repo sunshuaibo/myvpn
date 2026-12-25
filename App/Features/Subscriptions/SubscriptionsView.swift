@@ -61,6 +61,7 @@ struct SubscriptionsView: View {
             .navigationTitle(appLocalized("订阅", locale: locale))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if !AppGroup.defaults.bool(forKey: "vpn.uiHideScanQr") {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showScanner = true
@@ -81,6 +82,7 @@ struct SubscriptionsView: View {
                         }
                     }
                     .accessibilityLabel("扫描订阅二维码")
+                }
                 }
             }
             .sheet(isPresented: $showScanner) {

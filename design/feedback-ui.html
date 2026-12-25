@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyVPN 问题反馈 UI</title>
+<style>
+  :root {
+    --bg: #050807; --surface: #0d1412; --surface-2: #121b18; --line: rgba(176, 224, 208, .11);
+    --text: #eef7f3; --muted: #8fa39b; --dim: #61766d; --accent: #3be3a4; --accent-2: #76f4c3;
+    --danger: #ff8b8b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 100%; height: 100%; }
+  body {
+    background:
+      radial-gradient(700px 520px at 18% 8%, rgba(59, 227, 164, .13), transparent 65%),
+      radial-gradient(620px 540px at 86% 90%, rgba(80, 120, 255, .10), transparent 70%),
+      #050807;
+    font-family: "SF Pro Display", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--text); display: grid; place-items: center; padding: 30px;
+  }
+  .board { display: flex; align-items: center; gap: 72px; }
+  .phone {
+    position: relative; width: 440px; height: 952px; border-radius: 52px; padding: 12px;
+    background: linear-gradient(145deg, #303c38, #0c1210 34%, #1b2823 72%, #090e0c);
+    box-shadow: 0 50px 120px rgba(0, 0, 0, .62), 0 0 0 1px rgba(255, 255, 255, .07), inset 0 0 0 1px rgba(255,255,255,.04);
+  }
+  .screen {
+    position: relative; height: 100%; border-radius: 42px; overflow: hidden;
+    background: radial-gradient(500px 300px at 82% -6%, rgba(59, 227, 164, .15), transparent 68%), linear-gradient(180deg, #07100d 0%, #050807 100%);
+    border: 1px solid rgba(255,255,255,.05);
+  }
+  .island { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); width: 112px; height: 31px; border-radius: 20px; background: #000; z-index: 5; }
+  .status { height: 58px; padding: 20px 27px 0; display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 700; letter-spacing: .1px; }
+  .status-icons { display: flex; gap: 6px; align-items: center; opacity: .95; }
+  .scroll { position: absolute; top: 58px; bottom: 104px; left: 0; right: 0; padding: 12px 22px 24px; overflow: hidden; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; height: 42px; margin-bottom: 12px; }
+  .icon-btn { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.055); border: 1px solid rgba(255,255,255,.075); color: #d6e6df; }
+  .top-title { font-size: 17px; font-weight: 700; letter-spacing: .2px; }
+  .top-link { font-size: 12px; color: var(--accent); font-weight: 600; padding: 8px 10px; }
+  .hero { margin: 2px 2px 17px; }
+  .hero h1 { margin: 0 0 6px; font-size: 28px; letter-spacing: -.5px; line-height: 1.18; font-weight: 760; }
+  .hero h1 em { font-style: normal; color: var(--accent); }
+  .hero p { margin: 0; font-size: 12px; line-height: 1.65; color: var(--muted); }
+  .card { background: linear-gradient(145deg, rgba(21, 32, 28, .92), rgba(11, 18, 16, .95)); border: 1px solid var(--line); border-radius: 19px; box-shadow: 0 12px 30px rgba(0,0,0,.18), inset 0 1px 0 rgba(255,255,255,.035); }
+  .section { padding: 16px 16px 15px; margin-bottom: 12px; }
+  .sec-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 11px; }
+  .sec-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 680; color: #e5f2ec; }
+  .sec-title .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 9px rgba(59,227,164,.75); }
+  .sec-hint { font-size: 10px; color: var(--dim); }
+  .chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .chip { display: flex; align-items: center; justify-content: center; gap: 5px; height: 36px; border-radius: 11px; border: 1px solid rgba(176,224,208,.10); background: rgba(255,255,255,.028); color: #a9bcb3; font-size: 11px; font-weight: 560; white-space: nowrap; }
+  .chip svg { width: 12px; height: 12px; opacity: .75; }
+  .chip.active { color: #052118; font-weight: 720; background: linear-gradient(135deg, #52e9b0, #2fd695); border-color: transparent; box-shadow: 0 5px 18px rgba(59,227,164,.20); }
+  .chip.active svg { opacity: .9; }
+  .textarea-wrap { margin-top: 0; padding: 13px 14px 10px; border-radius: 14px; background: rgba(4, 10, 8, .52); border: 1px solid rgba(176,224,208,.095); }
+  .textarea-wrap .placeholder { color: #7e9389; font-size: 12px; line-height: 1.7; min-height: 51px; }
+  .textarea-wrap .meta { display: flex; justify-content: space-between; align-items: center; margin-top: 5px; color: #5e746a; font-size: 10px; }
+  .field-row { display: flex; align-items: center; gap: 9px; height: 39px; padding: 0 12px; background: rgba(4,10,8,.48); border: 1px solid rgba(176,224,208,.085); border-radius: 12px; }
+  .field-row svg { color: #739087; width: 14px; height: 14px; }
+  .field-row span { font-size: 12px; color: #748e82; }
+  .field-row .optional { margin-left: auto; font-size: 10px; color: #52685e; }
+  .attach-grid { display: grid; grid-template-columns: 112px 1fr; gap: 11px; align-items: stretch; }
+  .thumb { position: relative; height: 108px; border-radius: 13px; overflow: hidden; border: 1px solid rgba(140, 231, 196, .20); background: linear-gradient(155deg, #10251e, #0a1512); }
+  .thumb-art { position: absolute; inset: 0; background: linear-gradient(160deg, rgba(59,227,164,.18), transparent 55%), repeating-linear-gradient(0deg, transparent 0 14px, rgba(255,255,255,.035) 14px 15px); }
+  .thumb-art:before { content: ""; position: absolute; left: 11px; top: 12px; width: 28px; height: 6px; border-radius: 4px; background: var(--accent); opacity: .75; }
+  .thumb-art:after { content: ""; position: absolute; left: 11px; right: 12px; top: 29px; height: 42px; border-radius: 7px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.045); box-shadow: 0 30px 0 -8px rgba(255,255,255,.05); }
+  .thumb-label { position: absolute; left: 8px; bottom: 7px; padding: 3px 6px; background: rgba(0,0,0,.42); border-radius: 5px; font-size: 9px; color: #bfe8d8; }
+  .thumb-remove { position: absolute; top: 7px; right: 7px; width: 22px; height: 22px; border-radius: 50%; background: rgba(3,8,6,.72); border: 1px solid rgba(255,255,255,.14); display: grid; place-items: center; color: #d9e6df; font-size: 13px; line-height: 1; }
+  .upload-slot { border-radius: 13px; border: 1px dashed rgba(124, 209, 175, .29); background: rgba(59,227,164,.035); display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 5px; padding: 10px; text-align: center; }
+  .upload-slot .plus { width: 25px; height: 25px; border-radius: 8px; display: grid; place-items: center; background: rgba(59,227,164,.12); color: var(--accent); font-size: 18px; line-height: 1; }
+  .upload-slot strong { font-size: 11px; font-weight: 620; color: #c7e7da; }
+  .upload-slot span { font-size: 9px; color: #6f8c7e; }
+  .diag { padding: 13px 14px; display: flex; gap: 11px; align-items: flex-start; }
+  .diag-icon { width: 28px; height: 28px; flex: none; border-radius: 9px; display: grid; place-items: center; background: rgba(112, 143, 255, .13); color: #aebcff; }
+  .diag-copy { flex: 1; min-width: 0; }
+  .diag-copy strong { display: block; font-size: 12px; font-weight: 650; color: #e1eef0; margin-bottom: 4px; }
+  .diag-copy p { margin: 0; color: #81988d; font-size: 10px; line-height: 1.55; }
+  .diag-badge { margin-left: auto; font-size: 9px; color: var(--accent); background: rgba(59,227,164,.09); border: 1px solid rgba(59,227,164,.16); border-radius: 99px; padding: 4px 7px; white-space: nowrap; }
+  .privacy { display: flex; align-items: flex-start; gap: 7px; padding: 1px 3px 0; color: #61776d; font-size: 10px; line-height: 1.55; }
+  .privacy svg { flex: none; color: #6aa991; width: 12px; height: 12px; margin-top: 1px; }
+  .bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 15px 22px 23px; background: linear-gradient(180deg, rgba(5,8,7,0), #050807 28%, #050807); z-index: 3; }
+  .submit { width: 100%; height: 52px; border: none; border-radius: 16px; color: #041d14; font-size: 14px; font-weight: 760; letter-spacing: .2px; background: linear-gradient(135deg, #65efbc, #32d99c 67%, #24c38d); box-shadow: 0 12px 30px rgba(46, 216, 158, .18), inset 0 1px 0 rgba(255,255,255,.35); display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .note { text-align: center; color: #4e645a; font-size: 9px; margin: 9px 0 0; }
+  .side { width: 370px; color: #b4c7be; }
+  .side .eyebrow { font-size: 11px; letter-spacing: 2.3px; color: #57cfa1; font-weight: 700; margin-bottom: 15px; }
+  .side h2 { margin: 0 0 12px; color: #effaf5; font-size: 32px; line-height: 1.2; letter-spacing: -1px; font-weight: 760; }
+  .side > p { margin: 0 0 25px; font-size: 13px; line-height: 1.8; color: #7f9a8d; }
+  .note-card { border: 1px solid rgba(255,255,255,.075); background: rgba(13,20,18,.55); border-radius: 17px; padding: 15px 16px; margin-bottom: 10px; display: flex; gap: 12px; align-items: flex-start; }
+  .note-card .n { flex: none; width: 25px; height: 25px; border-radius: 8px; display: grid; place-items: center; background: rgba(59,227,164,.1); color: var(--accent); font-weight: 750; font-size: 11px; }
+  .note-card strong { display: block; color: #dcece5; font-size: 12px; margin-bottom: 4px; }
+  .note-card p { margin: 0; font-size: 11px; line-height: 1.65; color: #718c7f; }
+  .swatches { display: flex; gap: 8px; margin-top: 22px; align-items: center; }
+  .sw { width: 19px; height: 19px; border-radius: 50%; border: 1px solid rgba(255,255,255,.15); }
+  .sw-label { font-size: 10px; color: #557066; margin-left: 3px; letter-spacing: 1px; }
+  @media (max-width: 1100px) { .side { display: none; } body { padding: 15px; } .board { gap: 0; } .phone { transform: scale(.9); transform-origin: center; } }
+</style>
+</head>
+<body>
+<div class="board">
+  <div class="phone">
+    <div class="screen">
+      <div class="island"></div>
+      <div class="status"><span>9:41</span><div class="status-icons">
+        <svg width="17" height="12" viewBox="0 0 17 12" fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="4.5" y="6" width="3" height="6" rx="1"/><rect x="9" y="3" width="3" height="9" rx="1"/><rect x="13.5" y="0" width="3" height="12" rx="1"/></svg>
+        <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 4.2a9.2 9.2 0 0 1 13 0M4 6.8a5.8 5.8 0 0 1 8 0M6.4 9.3a2.4 2.4 0 0 1 3.2 0"/><circle cx="8" cy="10.4" r=".8" fill="currentColor" stroke="none"/></svg>
+        <svg width="25" height="12" viewBox="0 0 25 12" fill="none"><rect x=".8" y="1" width="21" height="10" rx="3" stroke="currentColor" stroke-opacity=".65"/><rect x="2.8" y="3" width="16" height="6" rx="1.5" fill="currentColor"/><path d="M23 4.2v3.6a2 2 0 0 0 0-3.6Z" fill="currentColor" fill-opacity=".7"/></svg>
+      </div></div>
+      <div class="scroll">
+        <div class="topbar">
+          <div class="icon-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></div>
+          <div class="top-title">问题反馈</div>
+          <div class="top-link">诊断报告</div>
+        </div>
+        <div class="hero">
+          <h1>遇到什么<em>问题</em>了吗？</h1>
+          <p>选一个问题类型，简单描述一下。我们会带上必要的连接诊断信息，帮你尽快排查。</p>
+        </div>
+
+        <div class="card section">
+          <div class="sec-head"><div class="sec-title"><span class="dot"></span>问题类型</div><span class="sec-hint">必选</span></div>
+          <div class="chips">
+            <div class="chip active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v10m0 0 4-4m-4 4-4-4"/><path d="M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"/></svg>连接失败</div>
+            <div class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 16a10 10 0 0 1 16 0M8 19a5 5 0 0 1 8 0"/><circle cx="12" cy="21" r=".8" fill="currentColor"/></svg>速度慢</div>
+            <div class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2.5"/></svg>节点不可用</div>
+            <div class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4"/></svg>通知问题</div>
+            <div class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M8 12h.01M12 12h.01M16 12h.01"/></svg>其他</div>
+          </div>
+        </div>
+
+        <div class="section" style="padding:0;margin-bottom:12px">
+          <div class="textarea-wrap">
+            <div class="placeholder">请描述一下具体现象，例如：什么时候开始、操作了什么、有没有错误提示……</div>
+            <div class="meta"><span>已输入 0 字</span><span>最多 500 字</span></div>
+          </div>
+        </div>
+
+        <div class="section" style="padding:0;margin-bottom:12px">
+          <div class="field-row">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>
+            <span>联系方式</span><span class="optional">选填 · 邮箱 / 微信</span>
+          </div>
+        </div>
+
+        <div class="card section">
+          <div class="sec-head"><div class="sec-title"><span class="dot"></span>图片附件</div><span class="sec-hint">单张，可选</span></div>
+          <div class="attach-grid">
+            <div class="thumb">
+              <div class="thumb-art"></div>
+              <div class="thumb-remove">×</div>
+              <div class="thumb-label">截图预览</div>
+            </div>
+            <div class="upload-slot">
+              <div class="plus">＋</div>
+              <strong>更换图片</strong>
+              <span>JPG / PNG / WebP<br>不超过 3MB</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card diag">
+          <div class="diag-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg></div>
+          <div class="diag-copy">
+            <strong>附带诊断信息</strong>
+            <p>设备型号、App 版本、当前节点、最近一次连接错误</p>
+          </div>
+          <div class="diag-badge">自动附带</div>
+        </div>
+
+        <div class="privacy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+          <span>不会上传浏览记录、定位或其他相册图片。图片仅用于本次问题排查。</span>
+        </div>
+      </div>
+      <div class="bottom">
+        <button class="submit"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>提交反馈</button>
+        <div class="note">提交后我们会尽快查看 · MyVPN 支持</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="side">
+    <div class="eyebrow">MYVPN · FEEDBACK</div>
+    <h2>把问题说清楚，<br>把隐私留在本地。</h2>
+    <p>面向 iOS / Android 的问题反馈页设计。延续 App 的深色玻璃与青绿色强调色，表单尽量轻量，不让用户填太多。</p>
+    <div class="note-card"><div class="n">01</div><div><strong>只选一张图片</strong><p>系统照片选择器单选，选完可预览、删除、重新选择；超过 3MB 先压缩。</p></div></div>
+    <div class="note-card"><div class="n">02</div><div><strong>诊断信息透明</strong><p>只附带设备型号、版本、当前节点和最近连接错误，不采集浏览记录或定位。</p></div></div>
+    <div class="note-card"><div class="n">03</div><div><strong>提交后后台可查看</strong><p>反馈类型、文字、可选联系方式、单张图片和诊断摘要统一进入后台反馈列表。</p></div></div>
+    <div class="swatches"><span class="sw" style="background:#3be3a4"></span><span class="sw" style="background:#0d1412"></span><span class="sw" style="background:#8fa39b"></span><span class="sw" style="background:#eef7f3"></span><span class="sw-label">ACCENT / SURFACE / TEXT</span></div>
+  </div>
+</div>
+</body>
+</html>

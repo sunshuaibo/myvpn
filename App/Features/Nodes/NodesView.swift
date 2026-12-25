@@ -67,11 +67,13 @@ struct NodesView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button {
-                            editingNode = nil
-                            showEditor = true
-                        } label: {
-                            Label("手动添加", systemImage: "plus")
+                        if !AppGroup.defaults.bool(forKey: "vpn.uiHideAddNode") {
+                            Button {
+                                editingNode = nil
+                                showEditor = true
+                            } label: {
+                                Label("手动添加", systemImage: "plus")
+                            }
                         }
                         Button(action: importFromClipboard) {
                             Label("从剪贴板导入", systemImage: "doc.on.clipboard")

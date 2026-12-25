@@ -1,0 +1,248 @@
+package com.myvpn.android
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+
+/** 本地系统通知：VPN 状态、版本更新、后台公告。 */
+object Notifications {
+    const val CHANNEL_STATUS = "myvpn_status"
+    const val CHANNEL_ANNOUNCEMENTS = "myvpn_announcements"
+    const val CHANNEL_UPDATE = "myvpn_update"
+    const val STATUS_CONNECTED_ID = 1001
+    const val STATUS_DISCONNECTED_ID = 1002
+    const val UPDATE_ID = 1003
+
+    fun ensureChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_STATUS, "VPN 状态", NotificationManager.IMPORTANCE_DEFAULT))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ANNOUNCEMENTS, "公告通知", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_UPDATE, "版本更新", NotificationManager.IMPORTANCE_HIGH))
+    }
+
+    fun cancel(context: Context, id: Int) {
+        runCatching { context.getSystemService(NotificationManager::class.java).cancel(id) }
+    }
+
+    fun post(context: Context, id: Int, channel: String, title: String, body: String, openUpdate: Boolean = false, announcementId: Int? = null, feedbackThreadId: Int? = null): Boolean {
+        ensureChannels(context)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val importance = manager.getNotificationChannel(channel)?.importance ?: NotificationManager.IMPORTANCE_NONE
+            if (importance == NotificationManager.IMPORTANCE_NONE) return false
+        }
+        val intent = Intent(context, MainActivity::class.java).apply {
+            if (openUpdate) putExtra("open_update", true)
+            if (announcementId != null) putExtra("announcement_id", announcementId)
+            if (feedbackThreadId != null) putExtra("feedback_thread_id", feedbackThreadId)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val open = PendingIntent.getActivity(
+            context, id, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.appicon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        return runCatching {
+            manager.notify(id, notification)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                manager.activeNotifications.any { it.id == id && it.packageName == context.packageName }
+            } else true
+        }.getOrDefault(false)
+    }
+}
+
+object ClientConfig {
+    @Volatile var nodeCheckIntervalSeconds: Int = 5
+    @Volatile var appHeartbeatIntervalSeconds: Int = 30
+    @Volatile var vpnHeartbeatIntervalSeconds: Int = 15
+    @Volatile var onlineTimeoutSeconds: Int = 60
+    @Volatile var forceAndroidUpdate: Boolean = false
+    @Volatile var forceAndroidMinVersion: String = ""
+    @Volatile var connectGateEnabled: Boolean = false
+    @Volatile var connectGateMinAndroidVersion: String = ""
+    @Volatile var connectGateNoticeTitle: String = "请升级后使用"
+    @Volatile var connectGateNoticeBody: String = "当前版本已停止支持，请更新到最新版后再连接"
+    @Volatile var announcementPollIntervalSeconds: Int = 60
+    @Volatile var uiHideAddNode: Boolean = false
+    @Volatile var uiHideScanQr: Boolean = false
+    @Volatile var uiHideSubscriptions: Boolean = false
+    @Volatile var uiHideUpdateButton: Boolean = false
+    @Volatile var uiHideHomeStats: Boolean = false
+    @Volatile var uiHideAnnouncementEntry: Boolean = false
+    @Volatile var privacyDeviceHeartbeatEnabled: Boolean = true
+    @Volatile var privacyDomainStatsEnabled: Boolean = true
+    @Volatile var privacyDiagnosticLogsEnabled: Boolean = true
+    @Volatile var deviceBlocked: Boolean = false
+}
+
+object ConnectGatePolicy {
+    fun blocked(context: Context): Boolean {
+        if (!ClientConfig.connectGateEnabled) return false
+        val current = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
+        }.getOrDefault("0")
+        val minimum = ClientConfig.connectGateMinAndroidVersion
+        return minimum.isBlank() || Net.compareVersion(current, minimum) < 0
+    }
+
+    fun notifyBlocked(context: Context) {
+        Notifications.post(
+            context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE,
+            ClientConfig.connectGateNoticeTitle, ClientConfig.connectGateNoticeBody,
+            openUpdate = true
+        )
+    }
+}
+
+object ForceUpdatePolicy {
+    fun required(context: Context): Boolean {
+        if (!ClientConfig.forceAndroidUpdate) return false
+        val current = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
+        }.getOrDefault("0")
+        val minimum = ClientConfig.forceAndroidMinVersion
+        return minimum.isBlank() || Net.compareVersion(current, minimum) < 0
+    }
+
+    fun minimumVersion(): String = ClientConfig.forceAndroidMinVersion
+}
+
+/** 拉取后台公告；只保存最后一条 ID，用于避免重复通知。 */
+object Announcements {
+    private const val PREFS = "myvpn_announcements"
+    private const val LAST_ID = "last_id"
+
+    fun poll(context: Context) {
+        runCatching {
+            val deviceId = java.net.URLEncoder.encode(DeviceHeartbeat.deviceId(context), "UTF-8")
+            val root = org.json.JSONObject(Net.get("${Net.BACKEND}/api/announcements/active?deviceId=$deviceId", "application/json"))
+            ClientConfig.nodeCheckIntervalSeconds = root.optInt("nodeCheckIntervalSeconds", 5).coerceIn(3, 3600)
+            ClientConfig.appHeartbeatIntervalSeconds = root.optInt("appHeartbeatIntervalSeconds", 30).coerceIn(15, 3600)
+            ClientConfig.vpnHeartbeatIntervalSeconds = root.optInt("vpnHeartbeatIntervalSeconds", 15).coerceIn(5, 3600)
+            ClientConfig.onlineTimeoutSeconds = root.optInt("onlineTimeoutSeconds", 60).coerceIn(15, 7200)
+            val force = root.optJSONObject("forceUpdate")?.optJSONObject("android")
+            ClientConfig.forceAndroidUpdate = force?.optBoolean("enabled", false) == true
+            ClientConfig.forceAndroidMinVersion = force?.optString("minimumVersion", "") ?: ""
+            val announcement = root.optJSONObject("announcement")
+            ClientConfig.announcementPollIntervalSeconds = announcement?.optInt("pollIntervalSeconds", 60)?.coerceIn(5, 3600) ?: 60
+            val ui = root.optJSONObject("ui")
+            ClientConfig.uiHideAddNode = ui?.optBoolean("hideAddNode", false) == true
+            ClientConfig.uiHideScanQr = ui?.optBoolean("hideScanQr", false) == true
+            ClientConfig.uiHideSubscriptions = ui?.optBoolean("hideSubscriptions", false) == true
+            ClientConfig.uiHideUpdateButton = ui?.optBoolean("hideUpdateButton", false) == true
+            ClientConfig.uiHideHomeStats = ui?.optBoolean("hideHomeStats", false) == true
+            ClientConfig.uiHideAnnouncementEntry = ui?.optBoolean("hideAnnouncementEntry", false) == true
+            val privacy = root.optJSONObject("privacy")
+            ClientConfig.privacyDeviceHeartbeatEnabled = privacy?.optBoolean("deviceHeartbeatEnabled", true) != false
+            ClientConfig.privacyDomainStatsEnabled = privacy?.optBoolean("domainStatsEnabled", true) != false
+            ClientConfig.privacyDiagnosticLogsEnabled = privacy?.optBoolean("diagnosticLogsEnabled", true) != false
+            val policy = runCatching { org.json.JSONObject(Net.get("${Net.BACKEND}/api/device-policy?deviceId=$deviceId", "application/json")) }.getOrNull()
+            ClientConfig.deviceBlocked = policy?.optBoolean("banConnect", false) == true || policy?.optBoolean("banned", false) == true
+            val gate = root.optJSONObject("connectGate")
+            ClientConfig.connectGateEnabled = gate?.optBoolean("enabled", false) == true
+            ClientConfig.connectGateMinAndroidVersion = gate?.optString("minAndroidVersion", "") ?: ""
+            ClientConfig.connectGateNoticeTitle = gate?.optString("noticeTitle", "").orEmpty().ifBlank { "请升级后使用" }
+            ClientConfig.connectGateNoticeBody = gate?.optString("noticeBody", "").orEmpty().ifBlank { "当前版本已停止支持，请更新到最新版后再连接" }
+            val items = root.optJSONArray("items") ?: return
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val lastId = prefs.getLong(LAST_ID, 0)
+            var newest = lastId
+            val fresh = ArrayList<org.json.JSONObject>()
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val id = item.optLong("id", 0)
+                if (id > lastId) fresh.add(item)
+                if (id > newest) newest = id
+            }
+            fresh.sortedBy { it.optLong("id", 0) }.forEach { item ->
+                val id = item.optLong("id", 0).toInt()
+                val delivered = Notifications.post(
+                    context,
+                    channel = Notifications.CHANNEL_ANNOUNCEMENTS,
+                    id = 2000 + (id % 1000),
+                    title = item.optString("title", "MyVPN 公告"),
+                    body = item.optString("body", ""),
+                    announcementId = id
+                )
+                ack(context, id, delivered, if (delivered) "" else "notification_not_displayed_or_permission_denied")
+            }
+            if (newest > lastId) prefs.edit().putLong(LAST_ID, newest).apply()
+        }
+    }
+
+    fun ack(context: Context, announcementId: Int, delivered: Boolean = true, error: String = "") {
+        runCatching {
+            val connection = (java.net.URL("${Net.BACKEND}/api/announcements/$announcementId/receipt").openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 5000; readTimeout = 5000
+                requestMethod = "POST"; doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            val body = org.json.JSONObject().put("deviceId", DeviceHeartbeat.deviceId(context)).put("delivered", delivered).put("error", error).toString().toByteArray(Charsets.UTF_8)
+            try { connection.outputStream.use { it.write(body) }; connection.responseCode } finally { connection.disconnect() }
+        }
+    }
+
+    fun ackRead(context: Context, id: Int) {
+        kotlin.concurrent.thread {
+            runCatching {
+                val connection = (java.net.URL("${Net.BACKEND}/api/announcements/$id/read").openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 5000; readTimeout = 5000
+                    requestMethod = "POST"; doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                val body = org.json.JSONObject().put("deviceId", DeviceHeartbeat.deviceId(context)).toString().toByteArray(Charsets.UTF_8)
+                try { connection.outputStream.use { it.write(body) }; connection.responseCode } finally { connection.disconnect() }
+            }
+        }
+    }
+}
+
+/** 节点停用等系统通知：设备已在停用瞬间被定向写入，只处理自己的通知。 */
+object SystemNotifications {
+    fun poll(context: Context, onNodeDisabled: ((String) -> Unit)? = null) {
+        runCatching {
+            val deviceId = java.net.URLEncoder.encode(DeviceHeartbeat.deviceId(context), "UTF-8")
+            val root = org.json.JSONObject(Net.get("${Net.BACKEND}/api/system-notifications/active?deviceId=$deviceId", "application/json"))
+            val items = root.optJSONArray("items") ?: return
+            val current = Store.selected()?.let { "${it.server}:${it.port}" }
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val nodeKey = item.optString("nodeKey", "")
+                if (current != nodeKey) continue
+                val id = item.optLong("id", 0).toInt()
+                Notifications.post(
+                    context,
+                    Notifications.STATUS_DISCONNECTED_ID,
+                    Notifications.CHANNEL_ANNOUNCEMENTS,
+                    item.optString("title", "节点已停用"),
+                    item.optString("body", "节点已停用，请切换其他节点")
+                )
+                runCatching {
+                    val connection = (java.net.URL("${Net.BACKEND}/api/system-notifications/$id/receipt").openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 5000; readTimeout = 5000
+                        requestMethod = "POST"; doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    val body = org.json.JSONObject().put("deviceId", DeviceHeartbeat.deviceId(context)).toString().toByteArray(Charsets.UTF_8)
+                    try { connection.outputStream.use { it.write(body) }; connection.responseCode } finally { connection.disconnect() }
+                }
+                onNodeDisabled?.invoke(item.optString("body", "节点已停用，请切换其他节点"))
+            }
+        }
+    }
+}

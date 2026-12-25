@@ -78,6 +78,7 @@ final class TunnelManager: ObservableObject {
     private var previousCounters: TrafficCounters?
     private let store: ConfigStore
     private var userInitiatedDisconnect = false
+    private var isBootstrapping = false
 
     /// App Group 是否真的可用；轻松签等工具漏签 entitlements 时会变成 false。
     var appGroupAvailable: Bool {
@@ -120,7 +121,9 @@ final class TunnelManager: ObservableObject {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             if let existing = managers.first(where: { isOurs($0) }) {
                 manager = existing
+                isBootstrapping = true
                 apply(status: existing.connection.status)
+                isBootstrapping = false
                 let status = existing.connection.status
                 if status != .connected && status != .connecting && status != .reasserting {
                     if applyOnDemandSettings(existing, settings: store.settings) {
@@ -149,6 +152,10 @@ final class TunnelManager: ObservableObject {
     // MARK: - 连接
 
     func connect() async {
+        if AppGroup.defaults.bool(forKey: "vpn.deviceBlocked") {
+            lastError = "该设备已被后台禁止连接"
+            return
+        }
         if ConnectGatePolicy.isBlocked() {
             lastError = ConnectGatePolicy.body
             SystemNotificationManager.shared.notifyConnectBlocked()
@@ -382,7 +389,7 @@ final class TunnelManager: ObservableObject {
         case .connected:
             phase = .connected
             startStatsPolling()
-            if previous != .connected {
+            if previous != .connected && !isBootstrapping {
                 SystemNotificationManager.shared.notifyVPNConnected(node: store.selectedNode?.name ?? "")
             }
         case .reasserting:

@@ -1,0 +1,458 @@
+﻿package com.myvpn.android
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.system.OsConstants
+import androidx.core.app.NotificationCompat
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.InterfaceUpdateListener
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.NeighborUpdateListener
+import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.PlatformUser
+import io.nekohasekai.libbox.RoutePrefixIterator
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.SystemProxyStatus
+import io.nekohasekai.libbox.TunOptions
+import io.nekohasekai.libbox.WIFIState
+import kotlinx.coroutines.flow.MutableStateFlow
+
+object VpnState {
+    val running = MutableStateFlow(false)
+    val starting = MutableStateFlow(false)
+    val error = MutableStateFlow<String?>(null)
+    val uplink = MutableStateFlow(0L)
+    val downlink = MutableStateFlow(0L)
+}
+
+class MyVpnService : VpnService(), CommandServerHandler {
+    private var commandServer: CommandServer? = null
+    private var commandClient: io.nekohasekai.libbox.CommandClient? = null
+    private var coreThread: Thread? = null
+    private var tun: ParcelFileDescriptor? = null
+    private var platform: AndroidPlatform? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        Store.init(this)
+        createChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopVpn()
+            return START_NOT_STICKY
+        }
+        CrashReporter.event(this, "service_on_start", "action=${intent?.action ?: "none"}")
+        startForegroundCompat()
+        val config = intent?.getStringExtra(EXTRA_CONFIG)
+        val name = intent?.getStringExtra(EXTRA_NAME) ?: "MyVPN"
+        if (config.isNullOrBlank()) {
+            VpnState.error.value = "缺少节点配置"
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startCore(config, name)
+        return START_STICKY
+    }
+
+    private fun startCore(config: String, name: String) {
+        if (coreThread?.isAlive == true) return
+        coreThread = kotlin.concurrent.thread(name = "myvpn-core") {
+            try {
+                CrashReporter.event(this, "core_loading")
+                Libbox.touch()
+                CrashReporter.event(this, "core_touch_done")
+                val base = filesDir.absolutePath
+                val working = "$base/working"
+                java.io.File(working).mkdirs()
+                val setup = SetupOptions().apply {
+                    basePath = base
+                    workingPath = working
+                    tempPath = cacheDir.absolutePath
+                    logMaxLines = 500
+                    debug = false
+                    fixAndroidStack = true
+                    crashReportSource = "VpnService"
+                    appVersion = "15"
+                    appMarketingVersion = "1.0.14"
+                    oomKillerEnabled = true
+                    powerReportEnabled = false
+                }
+                Libbox.setup(setup)
+                CrashReporter.event(this, "core_setup_done")
+                platform = AndroidPlatform(this)
+                CrashReporter.event(this, "core_platform_done")
+                commandServer = Libbox.newCommandServer(this, platform)
+                CrashReporter.event(this, "core_server_created")
+                commandServer?.start()
+                CrashReporter.event(this, "core_server_started")
+                commandServer?.startOrReloadService(config, OverrideOptions())
+                CrashReporter.event(this, "core_service_started")
+                startTrafficClient()
+                DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), true)
+                android.util.Log.d("MyVPN", "core started")
+                VpnState.running.value = true
+                VpnState.starting.value = false
+                VpnState.error.value = null
+                CrashReporter.event(this, "connect_success", "node=$name")
+                updateNotification(name)
+            } catch (e: Throwable) {
+                CrashReporter.report(this, "vpn_start", e)
+                VpnState.running.value = false
+                VpnState.starting.value = false
+                VpnState.error.value = e.localizedMessage ?: "VPN 启动失败"
+                CrashReporter.event(this, "connect_failed", e.localizedMessage ?: "VPN 启动失败")
+                android.os.Handler(mainLooper).post { stopVpn() }
+            }
+        }
+        android.os.Handler(mainLooper).postDelayed({
+            if (VpnState.starting.value && !VpnState.running.value) {
+                VpnState.starting.value = false
+                VpnState.error.value = "VPN 核心启动超时（20 秒），请查看后台事件"
+                CrashReporter.event(this, "core_timeout", "starting still true")
+                CrashReporter.event(this, "connect_failed", "VPN 核心启动超时（20 秒）")
+                stopVpn()
+            }
+        }, 20_000)
+    }
+
+    private fun startTrafficClient() {
+        kotlin.concurrent.thread {
+            runCatching {
+                val options = io.nekohasekai.libbox.CommandClientOptions().apply {
+                    statusInterval = 1_000_000_000L
+                    addCommand(Libbox.CommandStatus)
+                    addCommand(Libbox.CommandConnections)
+                }
+                commandClient = Libbox.newCommandClient(TrafficHandler(applicationContext), options).also { it.connect() }
+            }.onFailure { android.util.Log.w("MyVPN", "traffic client failed", it) }
+        }
+        kotlin.concurrent.thread(name = "myvpn-vpn-heartbeat") {
+            while (VpnState.running.value) {
+                DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), true)
+                val seconds = ClientConfig.vpnHeartbeatIntervalSeconds.coerceIn(5, 3600)
+                try { Thread.sleep(seconds * 1000L) } catch (_: InterruptedException) { break }
+            }
+        }
+        kotlin.concurrent.thread(name = "myvpn-domain-flush") {
+            while (VpnState.running.value) {
+                if (VpnState.running.value) {
+                    DomainStats.flush(applicationContext)
+                    Announcements.poll(applicationContext)
+                    SystemNotifications.poll(applicationContext) { _ ->
+                        android.os.Handler(mainLooper).post {
+                            if (VpnState.running.value) stopVpn()
+                        }
+                    }
+                }
+                if (ForceUpdatePolicy.required(applicationContext)) {
+                    android.os.Handler(mainLooper).post {
+                        if (VpnState.running.value) {
+                            Notifications.post(
+                                applicationContext,
+                                Notifications.UPDATE_ID,
+                                Notifications.CHANNEL_UPDATE,
+                                "MyVPN 需要更新",
+                                "当前版本低于最低支持版本 ${ForceUpdatePolicy.minimumVersion()}"
+                            )
+                            stopVpn()
+                        }
+                    }
+                }
+                val interval = ClientConfig.nodeCheckIntervalSeconds.coerceIn(3, 3600) * 1000L
+                try { Thread.sleep(interval) } catch (_: InterruptedException) { break }
+            }
+        }
+    }
+
+    private fun stopVpn() {
+        val wasRunning = VpnState.running.value
+        DomainStats.stop(applicationContext)
+        runCatching { commandClient?.disconnect() }
+        commandClient = null
+        VpnState.uplink.value = 0
+        VpnState.downlink.value = 0
+        runCatching { commandServer?.closeService() }
+        runCatching { commandServer?.close() }
+        commandServer = null
+        runCatching { tun?.close() }
+        tun = null
+        VpnState.running.value = false
+        VpnState.starting.value = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (wasRunning) {
+            Notifications.post(this, Notifications.STATUS_DISCONNECTED_ID, Notifications.CHANNEL_STATUS, "MyVPN", "VPN 已断开")
+        }
+        stopSelf()
+    }
+
+    override fun onRevoke() {
+        stopVpn()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        runCatching { commandClient?.disconnect() }
+        commandClient = null
+        VpnState.uplink.value = 0
+        VpnState.downlink.value = 0
+        runCatching { commandServer?.closeService() }
+        runCatching { commandServer?.close() }
+        runCatching { tun?.close() }
+        commandServer = null
+        tun = null
+        VpnState.running.value = false
+        super.onDestroy()
+    }
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(CHANNEL, "VPN 连接", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+        Notifications.ensureChannels(this)
+    }
+
+    private fun notification(text: String): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.appicon)
+            .setContentTitle("MyVPN")
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+    }
+
+    private fun startForegroundCompat() {
+        val n = notification("正在连接…")
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, n)
+        }
+    }
+
+    private fun updateNotification(name: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification("已连接 · $name"))
+        Notifications.post(this, Notifications.STATUS_CONNECTED_ID, Notifications.CHANNEL_STATUS, "MyVPN", "VPN 已连接 · $name")
+    }
+
+    override fun serviceReload() {}
+    override fun serviceStop() { stopVpn() }
+    override fun connectSSHAgent(): Int = -1
+    override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus()
+    override fun setSystemProxyEnabled(enabled: Boolean) {}
+    override fun triggerNativeCrash() {}
+    override fun writeDebugMessage(message: String?) {}
+
+    fun newTunBuilder(): Builder = Builder()
+    fun attachTun(pfd: ParcelFileDescriptor) { tun = pfd }
+
+    companion object {
+        private const val CHANNEL = "myvpn"
+        private const val NOTIFICATION_ID = 1
+        const val ACTION_STOP = "com.myvpn.android.STOP"
+        const val EXTRA_CONFIG = "config"
+        const val EXTRA_NAME = "name"
+
+        fun start(context: Context, node: Node) {
+            val config = ConfigBuilder.build(node, Store.settings.mode, context.filesDir.absolutePath + "/singbox.log")
+            Store.selectedId = node.id
+            Store.save()
+            VpnState.starting.value = true
+            VpnState.error.value = null
+            val intent = Intent(context, MyVpnService::class.java)
+                .putExtra(EXTRA_CONFIG, config)
+                .putExtra(EXTRA_NAME, node.name)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Throwable) {
+                VpnState.starting.value = false
+                VpnState.error.value = e.localizedMessage ?: "无法启动 VPN 服务"
+                CrashReporter.report(context, "service_start", e)
+                throw e
+            }
+        }
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, MyVpnService::class.java).setAction(ACTION_STOP))
+        }
+    }
+}
+
+private class AndroidPlatform(private val service: MyVpnService) : PlatformInterface {
+    override fun openTun(options: TunOptions): Int {
+        val builder = service.newTunBuilder()
+            .setSession("MyVPN")
+            .setMtu(if (options.mtu > 0) options.mtu else 1400)
+            .addAddress("172.19.0.1", 30)
+            .addRoute("0.0.0.0", 0)
+            .allowFamily(OsConstants.AF_INET)
+            .allowFamily(OsConstants.AF_INET6)
+        runCatching { builder.addDnsServer("1.1.1.1") }
+        runCatching {
+            options.dnsServerAddress?.let { it ->
+                while (it.hasNext()) builder.addDnsServer(it.next())
+            }
+        }
+        runCatching {
+            options.inet4Address?.let {
+                while (it.hasNext()) {
+                    val p = it.next(); builder.addAddress(p.address(), p.prefix())
+                }
+            }
+        }
+        runCatching {
+            options.inet6Address?.let {
+                while (it.hasNext()) {
+                    val p = it.next(); builder.addAddress(p.address(), p.prefix())
+                }
+            }
+        }
+        val pfd = builder.establish() ?: throw IllegalStateException("VpnService.establish 失败")
+        service.attachTun(pfd)
+        return pfd.fd
+    }
+
+    override fun autoDetectInterfaceControl(fd: Int) {
+        val ok = service.protect(fd)
+        android.util.Log.d("MyVPN", "protect fd=$fd ok=$ok")
+    }
+    override fun includeAllNetworks(): Boolean = false
+    override fun underNetworkExtension(): Boolean = false
+    override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
+    override fun usePlatformBridge(): Boolean = false
+    override fun usePlatformShell(): Boolean = false
+    override fun registerMyInterface(name: String) {}
+    override fun clearDNSCache() {}
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {}
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        val cm = service.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val network = cm.activeNetwork
+        val props = network?.let { cm.getLinkProperties(it) }
+        val name = props?.interfaceName ?: "wlan0"
+        val index = runCatching { java.net.NetworkInterface.getByName(name)?.index ?: 0 }.getOrDefault(0)
+        android.util.Log.d("MyVPN", "default interface=$name index=$index")
+        listener.updateDefaultInterface(name, index, false, false)
+    }
+    override fun closeNeighborMonitor(listener: NeighborUpdateListener) {}
+    override fun startNeighborMonitor(listener: NeighborUpdateListener) {}
+    override fun readWIFIState(): WIFIState = WIFIState("", "")
+    override fun getInterfaces(): io.nekohasekai.libbox.NetworkInterfaceIterator {
+        val list = mutableListOf<io.nekohasekai.libbox.NetworkInterface>()
+        runCatching {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            for (ni in interfaces) {
+                if (!ni.isUp || ni.isLoopback) continue
+                val item = io.nekohasekai.libbox.NetworkInterface()
+                item.index = ni.index
+                item.name = ni.name
+                item.mtu = runCatching { ni.mtu }.getOrDefault(1500)
+                item.type = if (ni.name.startsWith("wlan")) io.nekohasekai.libbox.Libbox.InterfaceTypeWIFI
+                    else io.nekohasekai.libbox.Libbox.InterfaceTypeOther
+                item.flags = 1
+                item.metered = false
+                item.addresses = StringListIterator(
+                    ni.interfaceAddresses.mapNotNull { interfaceAddress ->
+                        val host = interfaceAddress.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                        "$host/${interfaceAddress.networkPrefixLength}"
+                    }
+                )
+                item.dnsServer = StringListIterator(emptyList())
+                item.gateway = StringListIterator(emptyList())
+                list.add(item)
+            }
+        }
+        return object : io.nekohasekai.libbox.NetworkInterfaceIterator {
+            private var i = 0
+            override fun hasNext() = i < list.size
+            override fun next() = list[i++]
+        }
+    }
+    override fun findConnectionOwner(ipProtocol: Int, sourceAddress: String, sourcePort: Int, destinationAddress: String, destinationPort: Int): io.nekohasekai.libbox.ConnectionOwner =
+        throw UnsupportedOperationException()
+    override fun lookupUser(username: String): PlatformUser = PlatformUser()
+    override fun lookupSFTPServer(): String? = null
+    override fun readSystemSSHHostKey(): String? = null
+    override fun openShellSession(user: PlatformUser?, command: String?, args: StringIterator?, cwd: String?, width: Int, height: Int): io.nekohasekai.libbox.ShellSession =
+        throw UnsupportedOperationException()
+    override fun createBridge(options: io.nekohasekai.libbox.BridgeOptions): io.nekohasekai.libbox.BridgeSession =
+        throw UnsupportedOperationException()
+    override fun localDNSTransport(): LocalDNSTransport? = null
+    override fun tailscaleHostname(): String? = null
+    override fun sendNotification(notification: io.nekohasekai.libbox.Notification) {}
+    override fun cancelNotification(identifier: String?, typeID: Int) {}
+    override fun checkPlatformShell() {}
+}
+
+
+private class TrafficHandler(private val context: android.content.Context) : io.nekohasekai.libbox.CommandClientHandler {
+    override fun writeStatus(status: io.nekohasekai.libbox.StatusMessage) {
+        if (status.trafficAvailable) {
+            VpnState.uplink.value = status.uplink
+            VpnState.downlink.value = status.downlink
+            DeviceHeartbeat.updateTraffic(status.uplinkTotal, status.downlinkTotal)
+        }
+    }
+    override fun clearLogs() {}
+    override fun connected() {}
+    override fun disconnected(message: String?) {}
+    override fun initializeClashMode(modeList: io.nekohasekai.libbox.StringIterator?, currentMode: String?) {}
+    override fun setDefaultLogLevel(level: Int) {}
+    override fun updateClashMode(newMode: String?) {}
+    private val connectionHosts = mutableMapOf<String, String>()
+
+    override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents?) {
+        val iterator = events?.iterator() ?: return
+        while (iterator.hasNext()) {
+            val event = iterator.next()
+            val connection = event.connection
+            val host = when (event.type.toLong()) {
+                Libbox.ConnectionEventNew -> {
+                    val value = connection?.domain?.takeIf { it.isNotBlank() } ?: connection?.destination
+                    if (!value.isNullOrBlank()) connectionHosts[event.id] = value
+                    value
+                }
+                else -> connectionHosts[event.id] ?: connection?.domain ?: connection?.destination
+            }
+            if (host.isNullOrBlank()) continue
+            val newRequest = event.type.toLong() == Libbox.ConnectionEventNew
+            android.util.Log.d("MyVPN", "conn host=$host up=${event.uplinkDelta} down=${event.downlinkDelta} type=${event.type}")
+            DomainStats.record(context, host, event.uplinkDelta, event.downlinkDelta, newRequest)
+            if (event.type.toLong() == Libbox.ConnectionEventClosed) connectionHosts.remove(event.id)
+        }
+    }
+
+    override fun writeGroups(groups: io.nekohasekai.libbox.OutboundGroupIterator?) {}
+    override fun writeLogs(logs: io.nekohasekai.libbox.LogIterator?) {}
+    override fun writeOutbounds(outbounds: io.nekohasekai.libbox.OutboundGroupItemIterator?) {}
+}
+
+
+private class StringListIterator(private val values: List<String>) : StringIterator {
+    private var index = 0
+    override fun hasNext() = index < values.size
+    override fun len() = values.size - index
+    override fun next() = values[index++]
+}

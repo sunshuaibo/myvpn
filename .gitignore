@@ -46,3 +46,14 @@ _backend-private/
 # 线上只读检查与临时文件
 _verify/
 
+# Android
+android/.gradle/
+android/.idea/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore/
+android/keystore.properties
+android/app/libs/libbox.aar
+*.iml
+*.hprof

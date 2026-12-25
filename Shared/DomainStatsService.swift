@@ -59,6 +59,7 @@ final class DomainStatsService {
 
     /// 读取 sing-box 本机 Clash API 的连接快照。只查看域名和字节计数。
     private func poll() {
+        if let enabled = AppGroup.defaults.object(forKey: "vpn.privacyDomainStatsEnabled") as? Bool, !enabled { return }
         guard running, let url = URL(string: "http://127.0.0.1:19090/connections") else { return }
         var request = URLRequest(url: url, timeoutInterval: 3)
         request.setValue("Bearer myvpn-local", forHTTPHeaderField: "Authorization")

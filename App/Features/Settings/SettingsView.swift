@@ -24,12 +24,21 @@ struct SettingsView: View {
             ScrollViewReader { proxy in
             Form {
                 routingSection
+                Section {
+                    NavigationLink { FeedbackView() } label: {
+                        Label("问题反馈", systemImage: "bubble.left.and.bubble.right")
+                    }
+                } header: {
+                    sectionHeader("帮助与支持", systemImage: "lifepreserver")
+                }
                 dnsSection
                 autoConnectSection
                 languageSection
                 dataSection
                 liveActivitySection
-                UpdateCenterView().id("update-center")
+                if !AppGroup.defaults.bool(forKey: "vpn.uiHideUpdateButton") {
+                    UpdateCenterView().id("update-center")
+                }
                 clearDataSection
                 aboutSection
             }

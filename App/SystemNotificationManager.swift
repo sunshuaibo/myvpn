@@ -59,7 +59,16 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-        if (response.notification.request.content.userInfo["open_update"] as? Bool) == true {
+        let info = response.notification.request.content.userInfo
+        if let announcementId = (info["announcement_id"] as? NSNumber)?.intValue {
+            DeviceHeartbeat.ackAnnouncementRead(announcementId)
+        }
+        if let threadId = (info["feedback_thread_id"] as? NSNumber)?.intValue {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .openFeedbackFromNotification, object: threadId)
+            }
+        }
+        if (info["open_update"] as? Bool) == true {
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .openUpdateFromNotification, object: nil)
             }
@@ -67,21 +76,35 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
         completionHandler()
     }
 
+    func notifyFeedbackReply(threadId: Int, body: String) {
+        post(id: "feedback.reply.\(threadId)", title: "MyVPN 管理员回复", body: body, userInfo: ["feedback_thread_id": threadId])
+    }
+
     func notifyUpdate(version: String) {
         post(id: "update.\(version)", title: "MyVPN 新版本", body: "发现新版本 v\(version)，请更新后继续使用")
     }
 
-    private func post(id: String, title: String, body: String) {
+    private func post(id: String, title: String, body: String, userInfo: [String: Any] = [:], completion: ((Bool) -> Void)? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        content.userInfo = userInfo
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        center.getNotificationSettings { [weak self] settings in
+            let allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+            guard allowed, let self else { completion?(false); return }
+            self.center.add(request) { error in
+                completion?(error == nil)
+            }
+        }
     }
 
     private func startAnnouncementTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        let configured = AppGroup.defaults.integer(forKey: "vpn.announcementPollIntervalSeconds")
+        let interval = TimeInterval(min(max(configured > 0 ? configured : 60, 5), 3600))
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.pollAnnouncements()
         }
     }
@@ -96,6 +119,14 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let items = root["items"] as? [[String: Any]] else { completion?(); return }
             DeviceHeartbeat.configure(from: root)
+            let policyURL = URL(string: ServiceEndpoint.backendBase + "/api/device-policy?deviceId=" + (DeviceHeartbeat.deviceID().addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""))
+            if let policyURL {
+                URLSession.shared.dataTask(with: policyURL) { data, _, _ in
+                    guard let data, let policy = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+                    let blocked = (policy["banConnect"] as? Bool) == true || (policy["banned"] as? Bool) == true
+                    AppGroup.defaults.set(blocked, forKey: "vpn.deviceBlocked")
+                }.resume()
+            }
             let last = AppGroup.defaults.integer(forKey: self.lastAnnouncementKey)
             var newest = last
             var fresh: [[String: Any]] = []
@@ -110,8 +141,9 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
                 let id = (item["id"] as? NSNumber)?.intValue ?? 0
                 let title = item["title"] as? String ?? "MyVPN 公告"
                 let body = item["body"] as? String ?? ""
-                self.post(id: "announcement.\(id)", title: title, body: body)
-                DeviceHeartbeat.ack(announcementId: id)
+                self.post(id: "announcement.\(id)", title: title, body: body, userInfo: ["announcement_id": id]) { delivered in
+                    DeviceHeartbeat.ack(announcementId: id, delivered: delivered, error: delivered ? "" : "notification_not_displayed_or_permission_denied")
+                }
             }
             if newest > last { AppGroup.defaults.set(newest, forKey: self.lastAnnouncementKey) }
             completion?()

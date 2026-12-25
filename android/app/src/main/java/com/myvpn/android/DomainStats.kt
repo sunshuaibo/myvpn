@@ -42,6 +42,7 @@ object DomainStats {
     }
 
     private fun poll(context: Context) {
+        if (!ClientConfig.privacyDomainStatsEnabled) return
         val connection = (URL("http://127.0.0.1:19090/connections").openConnection() as HttpURLConnection).apply {
             connectTimeout = 2000; readTimeout = 3000; requestMethod = "GET"
             setRequestProperty("Authorization", "Bearer myvpn-local")

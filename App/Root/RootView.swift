@@ -16,6 +16,8 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection: RootTab = .home
     @State private var forceUpdateRequired = false
+    @State private var showFeedbackFromNotification = false
+    @State private var feedbackThreadId = 0
     @AppStorage("vpn.liveActivityEnabled") private var liveActivityEnabled = true
 
     private var selectedLocale: Locale {
@@ -36,9 +38,11 @@ struct RootView: View {
                 .tabItem { Label("节点", systemImage: "server.rack") }
                 .tag(RootTab.nodes)
 
-            SubscriptionsView()
-                .tabItem { Label("订阅", systemImage: "arrow.triangle.2.circlepath") }
-                .tag(RootTab.subscriptions)
+            if !AppGroup.defaults.bool(forKey: "vpn.uiHideSubscriptions") {
+                SubscriptionsView()
+                    .tabItem { Label("订阅", systemImage: "arrow.triangle.2.circlepath") }
+                    .tag(RootTab.subscriptions)
+            }
 
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
@@ -81,6 +85,13 @@ struct RootView: View {
         .fullScreenCover(isPresented: $forceUpdateRequired) {
             ForceUpdateView(minimumVersion: ForceUpdatePolicy.minimumVersion)
                 .interactiveDismissDisabled()
+        }
+        .fullScreenCover(isPresented: $showFeedbackFromNotification) {
+            NavigationStack { FeedbackView(initialThreadId: feedbackThreadId) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openFeedbackFromNotification)) { note in
+            feedbackThreadId = note.object as? Int ?? 0
+            showFeedbackFromNotification = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .openUpdateFromNotification)) { _ in
             selection = .settings
