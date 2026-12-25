@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="updates" path="updates/" />
+    <!-- 仅暴露已解密的反馈附件缓存子目录，供系统查看器读取（明文临时文件，不参与备份） -->
+    <cache-path name="feedback" path="feedback/" />
 </paths>

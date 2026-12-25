@@ -287,6 +287,10 @@ private fun fbServerError(text: String, fallback: String): String {
             if (n != null) "Files can't exceed ${n}MB" else "The file is too large"
         }
         text.contains("内容为空") -> "The message is empty"
+        text.contains("端到端") || text.contains("加密附件") -> "Attachments in end-to-end encrypted chats must be encrypted"
+        text.contains("仅支持图片") || text.contains("仅接受图片") -> "New feedback only supports one image attachment"
+        text.contains("权限") || text.contains("未开启") || text.contains("未开放") -> "Support hasn't enabled this attachment type"
+        text.contains("尚未上传") || text.contains("失效") || text.contains("过期") -> "This attachment upload has expired. Please upload it again"
         text.contains("无效") -> "The request was rejected by the server"
         else -> "The server couldn't complete the request. Please try again later."
     }
@@ -324,6 +328,42 @@ private fun fbLocalizeError(raw: String): String {
 private fun fbShortError(raw: String): String {
     val value = raw.trim()
     return if (value.length > 60) value.take(60) + "…" else value
+}
+
+/** 附件地址兼容：OSS 直传后服务端返回短时签名 GET 的绝对 URL；历史本地附件仍是 /api/feedback/attachments/… 相对路径。 */
+private fun fbAttachmentUrl(url: String): String =
+    if (url.startsWith("http://") || url.startsWith("https://")) url else Net.BACKEND + url
+
+/** 上传链路网络异常 → 可读原因（不带「上传失败：」前缀，由调用方拼接）。 */
+private fun fbUploadNetReason(e: Throwable): String = when (e) {
+    is java.net.SocketTimeoutException -> L.t("网络超时，请检查网络后重试", "Network timed out. Check your connection and try again.")
+    is java.net.UnknownHostException, is java.net.ConnectException, is java.net.NoRouteToHostException ->
+        L.t("网络不可用，请检查连接后重试", "Network unavailable. Check your connection and try again.")
+    else -> fbHumanError(e)
+}
+
+/** OSS PUT 非 200 → 可读原因（解析 OSS XML 的 <Code>，映射为中文/英文提示）。 */
+private fun fbOssRejectReason(code: Int, body: String): String {
+    val ossCode = Regex("<Code>([^<]+)</Code>").find(body)?.groupValues?.getOrNull(1).orEmpty()
+    return when {
+        code == 403 || ossCode == "SignatureDoesNotMatch" || ossCode == "AccessDenied" || ossCode == "InvalidAccessKeyId" ->
+            L.t("上传失败：上传签名无效或已过期，请重新提交", "Upload failed: the upload signature is invalid or expired. Please try again.")
+        ossCode == "EntityTooLarge" || code == 413 ->
+            L.t("上传失败：附件超过大小限制", "Upload failed: the attachment is too large.")
+        code == 412 || ossCode == "PreconditionFailed" ->
+            L.t("上传失败：上传条件不匹配，请重新提交", "Upload failed: upload precondition failed. Please try again.")
+        code >= 500 ->
+            L.t("上传失败：OSS 服务暂时不可用（${code}），请稍后重试", "Upload failed: OSS is temporarily unavailable (${code}). Please try again later.")
+        else ->
+            L.t("上传失败：OSS 拒绝了上传（${code}）", "Upload failed: OSS rejected the upload (${code}).")
+    }
+}
+
+/** 提交/发送失败前缀：上传链路失败已是完整可读句（「上传失败：…」），不再叠「提交失败：上传失败：…」。 */
+private fun fbStageError(stageZh: String, stageEn: String, t: Throwable?): String {
+    val msg = fbHumanError(t)
+    val upload = L.t("上传失败：", "Upload failed: ")
+    return if (msg.startsWith(upload)) msg else L.t(stageZh, stageEn) + msg
 }
 
 /** 明文提交时持久化的原因（plainReason）按当前界面语言展示：中文创建、英文查看（或反之）也不混排。 */
@@ -371,7 +411,22 @@ data class FbMessage(
     val ciphertext: String, val nonce: String,
     /** 管理员是否已读（服务端 admin_read_at）：仅用于用户自己气泡上的「已读」回执。 */
     val adminReadAt: String? = null,
+    /** OSS 加密附件（docs/OSS_DIRECT_UPLOAD.md v2）：nonce 为标准 Base64 12B；非加密/无附件为空串。 */
+    val attachmentNonce: String = "",
+    /** true = E2EE 会话里的加密附件（attachmentUrl 指向密文，需线程密钥 AES-GCM 解密 MVFB 后才可展示）。 */
+    val attachmentEncrypted: Boolean = false,
+    /** 原始 attachmentSize（OSS 对象字节数；加密附件为密文字节数）。 */
+    val attachmentSize: Long = 0,
 )
+
+/** 解密后的附件明文（MVFB v1 bundle 解析结果）。 */
+data class FbPlainAttachment(val bytes: ByteArray, val name: String, val mime: String, val type: String)
+
+/** OSS 直传票据（POST /api/feedback/attachments/presign 的返回）。 */
+private data class FbUploadTicket(val objectKey: String, val uploadUrl: String, val method: String, val headers: JSONObject, val expiresAt: String)
+
+/** 附件上传链路的可读失败（presign 被拒 / OSS PUT 失败 / 网络异常），message 已是当前界面语言的完整句子。 */
+private class FbUploadException(message: String) : Exception(message)
 
 private object FeedbackApi {
     private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build()
@@ -388,35 +443,89 @@ private object FeedbackApi {
         val root = JSONObject(get("/api/feedback/threads/$id?deviceId=${enc(deviceId)}"))
         return thread(root.getJSONObject("thread")) to root.optJSONArray("messages").objects().map(::message)
     }
-    fun create(deviceId: String, categoryId: Int, description: String, contact: String, image: Pair<ByteArray, String>?, appVersion: String): Int {
-        val base = JSONObject().put("deviceId", deviceId).put("categoryId", categoryId).put("description", description).put("contact", contact)
+    // 大文件（视频 ≤30MB）PUT 到 OSS 用更宽松的超时；JSON 接口仍用 http
+    private val uploadHttp = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).writeTimeout(180, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS).callTimeout(240, TimeUnit.SECONDS).build()
+
+    /**
+     * 申请 OSS 直传预签名：POST /api/feedback/attachments/presign。
+     * purpose = "thread"（新反馈首图，仅 image ≤3MB）/ "message"（已有明文会话，需 threadId，按权限位与大小限制）。
+     */
+    fun presign(deviceId: String, purpose: String, threadId: Int?, kind: String, filename: String, mime: String, size: Int): FbUploadTicket {
+        val payload = JSONObject().put("deviceId", deviceId).put("purpose", purpose).put("kind", kind)
+            .put("filename", filename).put("mime", mime).put("size", size)
+        if (threadId != null) payload.put("threadId", threadId)
+        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/attachments/presign").post(payload.toString().toRequestBody(json)).build()
+        val response = try {
+            http.newCall(request).execute()
+        } catch (e: java.io.IOException) {
+            throw FbUploadException(L.t("上传失败：", "Upload failed: ") + fbUploadNetReason(e))
+        }
+        val text = response.use { it.body?.string() ?: "{}" }
+        if (!response.isSuccessful) {
+            val fallback = L.t("服务端拒绝了上传请求（${response.code}）", "The server rejected the upload (${response.code})")
+            throw FbUploadException(L.t("上传失败：", "Upload failed: ") + errorMessage(text, fallback))
+        }
+        val root = runCatching { JSONObject(text) }.getOrNull()
+        val objectKey = root?.optString("objectKey").orEmpty()
+        val uploadUrl = root?.optString("uploadUrl").orEmpty()
+        if (root == null || objectKey.isBlank() || uploadUrl.isBlank()) {
+            throw FbUploadException(L.t("上传失败：服务端返回异常，请稍后重试", "Upload failed: unexpected server response. Please try again."))
+        }
+        return FbUploadTicket(objectKey, uploadUrl, root.optString("method", "PUT").ifBlank { "PUT" }, root.optJSONObject("headers") ?: JSONObject(), root.optString("expiresAt"))
+    }
+
+    /**
+     * 把原始字节直接 PUT 到 OSS 预签名 URL：按票据 method + headers（Content-Type 与签名一致），不附加 Authorization / 任何 AK。
+     * OSS 返回 200 即成功；403/4xx/5xx 映射为可读的中文/英文原因。
+     */
+    fun uploadAttachment(ticket: FbUploadTicket, bytes: ByteArray, mime: String) {
+        val method = ticket.method.uppercase(Locale.ROOT)
+        if (method != "PUT") throw FbUploadException(L.t("上传失败：服务端下发了不支持的传输方式", "Upload failed: unsupported upload method."))
+        var contentType = mime.ifBlank { "application/octet-stream" }
+        val builder = Request.Builder().url(ticket.uploadUrl)
+        val names = ticket.headers.keys()
+        while (names.hasNext()) {
+            val name = names.next()
+            if (name.equals("Authorization", ignoreCase = true) || name.equals("Content-Length", ignoreCase = true) || name.equals("Host", ignoreCase = true)) continue
+            val value = ticket.headers.optString(name)
+            if (name.equals("Content-Type", ignoreCase = true)) {
+                if (value.isNotBlank()) contentType = value
+                continue // 由 RequestBody 的 media type 写入，保证与签名时的 Content-Type 完全一致
+            }
+            if (value.isNotBlank()) builder.header(name, value)
+        }
+        builder.method("PUT", bytes.toRequestBody(contentType.toMediaTypeOrNull()))
+        val response = try {
+            uploadHttp.newCall(builder.build()).execute()
+        } catch (e: java.io.IOException) {
+            throw FbUploadException(L.t("上传失败：", "Upload failed: ") + fbUploadNetReason(e))
+        }
+        response.use {
+            if (it.code != 200) throw FbUploadException(fbOssRejectReason(it.code, runCatching { it.body?.string() }.getOrNull().orEmpty()))
+        }
+    }
+
+    /** 新会话：JSON 提交（不再 multipart）；有附件时带 attachmentKey（已直传 OSS 的 objectKey）。 */
+    fun create(deviceId: String, categoryId: Int, description: String, contact: String, attachmentKey: String?, appVersion: String): Int {
+        val payload = JSONObject().put("deviceId", deviceId).put("categoryId", categoryId).put("description", description).put("contact", contact)
             .put("platform", "android").put("appVersion", appVersion)
             .put("deviceModel", fbDeviceModel())
             .put("nodeName", Store.selected()?.name ?: "").put("lastError", VpnState.error.value ?: "")
-        val request = if (image == null) {
-            Request.Builder().url(Net.BACKEND + "/api/feedback/threads").post(base.toString().toRequestBody(json)).build()
-        } else {
-            val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
-            for ((key, value) in listOf("deviceId" to deviceId, "categoryId" to categoryId.toString(), "description" to description, "contact" to contact, "platform" to "android", "appVersion" to appVersion, "deviceModel" to fbDeviceModel(), "nodeName" to (Store.selected()?.name ?: ""), "lastError" to (VpnState.error.value ?: ""))) multipart.addFormDataPart(key, value)
-            multipart.addFormDataPart("file", image.second, image.first.toRequestBody("image/jpeg".toMediaTypeOrNull()))
-            Request.Builder().url(Net.BACKEND + "/api/feedback/threads").post(multipart.build()).build()
-        }
+        if (!attachmentKey.isNullOrBlank()) payload.put("attachmentKey", attachmentKey)
+        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads").post(payload.toString().toRequestBody(json)).build()
         val response = http.newCall(request).execute()
         val text = response.use { it.body?.string() ?: "{}" }
         if (!response.isSuccessful) error(errorMessage(text, L.t("提交失败（${response.code}）", "Could not submit (${response.code})")))
         val root = runCatching { JSONObject(text) }.getOrElse { error(L.t("提交失败（${response.code}）", "Could not submit (${response.code})")) }
         return root.optJSONObject("thread")?.optInt("id") ?: error(errorMessage(text, L.t("提交失败", "Could not submit")))
     }
-    fun send(id: Int, deviceId: String, body: String, attachment: Pair<ByteArray, String>?, mime: String) {
-        if (attachment == null) {
-            val payload = JSONObject().put("deviceId", deviceId).put("body", body).toString().toRequestBody(json)
-            val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$id/messages").post(payload).build()
-            http.newCall(request).execute().use { if (!it.isSuccessful) error(serverMessage(it, L.t("发送失败", "Could not send"))) }
-            return
-        }
-        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("deviceId", deviceId).addFormDataPart("body", body)
-            .addFormDataPart("file", attachment.second, attachment.first.toRequestBody(mime.toMediaTypeOrNull())).build()
-        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$id/messages").post(multipart).build()
+
+    /** 发消息：JSON 提交（不再 multipart）；有附件时带 attachmentKey（已直传 OSS 的 objectKey）。 */
+    fun send(id: Int, deviceId: String, body: String, attachmentKey: String?) {
+        val payload = JSONObject().put("deviceId", deviceId).put("body", body)
+        if (!attachmentKey.isNullOrBlank()) payload.put("attachmentKey", attachmentKey)
+        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$id/messages").post(payload.toString().toRequestBody(json)).build()
         http.newCall(request).execute().use { if (!it.isSuccessful) error(serverMessage(it, L.t("发送失败", "Could not send"))) }
     }
     fun read(id: Int, deviceId: String) {
@@ -454,10 +563,33 @@ private object FeedbackApi {
         val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$threadId/e2ee").post(payload).build()
         http.newCall(request).execute().use { if (!it.isSuccessful) error(serverMessage(it, L.t("开启端到端加密失败", "Could not enable end-to-end encryption"))) }
     }
-    fun sendEncrypted(threadId: Int, deviceId: String, ciphertext: String, nonce: String) {
-        val payload = JSONObject().put("deviceId", deviceId).put("ciphertext", ciphertext).put("nonce", nonce).toString().toRequestBody(json)
-        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$threadId/messages").post(payload).build()
+    /**
+     * E2EE 发消息（v2）：纯文本 = ciphertext + nonce；
+     * 纯附件 = attachmentKey + attachmentNonce + attachmentType（不带 body/ciphertext/nonce）；
+     * 文本 + 附件 = 以上两组同时带（文本 nonce 与附件 nonce 各自独立随机）。
+     */
+    fun sendEncrypted(
+        threadId: Int, deviceId: String, ciphertext: String, nonce: String,
+        attachmentKey: String? = null, attachmentNonce: String? = null, attachmentType: String? = null,
+    ) {
+        val payload = JSONObject().put("deviceId", deviceId)
+        if (!attachmentKey.isNullOrBlank()) {
+            payload.put("attachmentKey", attachmentKey).put("attachmentNonce", attachmentNonce ?: "").put("attachmentType", attachmentType ?: "")
+            if (ciphertext.isNotEmpty()) payload.put("ciphertext", ciphertext).put("nonce", nonce)
+        } else {
+            payload.put("ciphertext", ciphertext).put("nonce", nonce)
+        }
+        val body = payload.toString().toRequestBody(json)
+        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$threadId/messages").post(body).build()
         http.newCall(request).execute().use { if (!it.isSuccessful) error(serverMessage(it, L.t("发送失败", "Could not send"))) }
+    }
+    /** 下载加密附件密文（签名 GET 绝对 URL）；仅用于 E2EE 附件本地解密。 */
+    fun downloadBytes(url: String): ByteArray {
+        val request = Request.Builder().url(url).get().build()
+        uploadHttp.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
+            return response.body?.bytes() ?: throw java.io.IOException("empty body")
+        }
     }
     private fun serverMessage(response: Response, fallback: String): String {
         val text = runCatching { response.body?.string() }.getOrNull().orEmpty()
@@ -492,6 +624,9 @@ private object FeedbackApi {
         o.optString("attachmentType"), o.optString("createdAt"), if (o.isNull("userReadAt")) null else o.optString("userReadAt"),
         o.optString("ciphertext"), o.optString("nonce"),
         adminReadAt = if (o.isNull("adminReadAt")) null else o.optString("adminReadAt").takeIf { it.isNotBlank() },
+        attachmentNonce = o.optString("attachmentNonce"),
+        attachmentEncrypted = o.optBoolean("attachmentEncrypted", false),
+        attachmentSize = o.optLong("attachmentSize", 0),
     )
 }
 
@@ -540,6 +675,60 @@ object E2EECrypto {
     fun decrypt(context: Context, threadId: Int, list: List<FbMessage>): List<FbMessage> {
         val key = keyFor(context, threadId); if (key == null) return list.map { if (it.ciphertext.isNotEmpty()) it.copy(body = NO_KEY_BODY) else it }
         return list.map { m -> if (m.ciphertext.isEmpty()) m else runCatching { val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, b64d.decode(m.nonce))); m.copy(body = String(c.doFinal(b64d.decode(m.ciphertext)), Charsets.UTF_8)) }.getOrElse { m.copy(body = DECRYPT_FAILED_BODY) } }
+    }
+
+    /** 附件解密/解析失败（缺密钥、GCM tag 不匹配、MVFB 非法、type 不一致等）→ UI 统一提示「无法解密附件」。 */
+    class AttachmentDecryptException : Exception("attachment decrypt failed")
+
+    /**
+     * v2 加密附件（MVFB v1 + AES-256-GCM）：
+     * bundle = "MVFB"(4B) | version 0x01(1B) | headerLen uint32 BE(4B) | compact header JSON(UTF-8) | 原始文件字节
+     * 用线程密钥 + 独立随机 12B nonce 加密整个 bundle；返回 (cipherBytes = 密文||tag16, attachmentNonce 标准 Base64)。
+     * 文件名 / MIME / 声明类型 / 原始大小都在加密 header 内，OSS 只见不透明 .bin 密文。
+     */
+    fun encryptAttachment(context: Context, threadId: Int, payload: ByteArray, name: String, mime: String, type: String): Pair<ByteArray, String> {
+        val key = keyFor(context, threadId) ?: error(L.t("本机缺少会话密钥，无法加密附件", "This device doesn't have the key for this conversation."))
+        if (type !in listOf("image", "video", "file")) error(L.t("附件类型无效", "Unsupported attachment type"))
+        val cleanName = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "attachment" }.take(255)
+        val cleanMime = mime.trim().lowercase(Locale.ROOT).ifBlank { "application/octet-stream" }
+        val header = JSONObject().put("name", cleanName).put("mime", cleanMime).put("type", type).put("size", payload.size.toLong()).toString().toByteArray(Charsets.UTF_8)
+        val out = ByteArrayOutputStream(9 + header.size + payload.size)
+        out.write(byteArrayOf(0x4D, 0x56, 0x46, 0x42)) // "MVFB"
+        out.write(0x01)
+        out.write((header.size ushr 24) and 0xFF); out.write((header.size ushr 16) and 0xFF); out.write((header.size ushr 8) and 0xFF); out.write(header.size and 0xFF)
+        out.write(header)
+        out.write(payload)
+        val bundle = out.toByteArray()
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) } // 每个附件独立随机 nonce，不复用文本 nonce
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return cipher.doFinal(bundle) to b64.encodeToString(iv)
+    }
+
+    /** 解密并严格校验 MVFB v1 bundle；任何一步不符都抛 AttachmentDecryptException（不展示半成品/乱码）。 */
+    fun decryptAttachment(context: Context, threadId: Int, cipherBytes: ByteArray, nonceB64: String): FbPlainAttachment {
+        val key = keyFor(context, threadId) ?: throw AttachmentDecryptException()
+        val plain = try {
+            val iv = b64d.decode(nonceB64)
+            if (iv.size != 12) throw AttachmentDecryptException()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            cipher.doFinal(cipherBytes)
+        } catch (e: AttachmentDecryptException) {
+            throw e
+        } catch (e: Exception) {
+            throw AttachmentDecryptException()
+        }
+        if (plain.size < 9) throw AttachmentDecryptException()
+        if (plain[0] != 0x4D.toByte() || plain[1] != 0x56.toByte() || plain[2] != 0x46.toByte() || plain[3] != 0x42.toByte()) throw AttachmentDecryptException()
+        if ((plain[4].toInt() and 0xFF) != 1) throw AttachmentDecryptException()
+        val headerLen = ((plain[5].toInt() and 0xFF) shl 24) or ((plain[6].toInt() and 0xFF) shl 16) or ((plain[7].toInt() and 0xFF) shl 8) or (plain[8].toInt() and 0xFF)
+        if (headerLen < 0 || 9 + headerLen > plain.size) throw AttachmentDecryptException()
+        val payload = plain.copyOfRange(9 + headerLen, plain.size)
+        val obj = try { JSONObject(String(plain, 9, headerLen, Charsets.UTF_8)) } catch (e: Exception) { throw AttachmentDecryptException() }
+        val name = obj.optString("name"); val mime = obj.optString("mime"); val type = obj.optString("type"); val size = obj.optLong("size", -1L)
+        if (name.isBlank() || mime.isBlank() || type !in listOf("image", "video", "file") || size != payload.size.toLong()) throw AttachmentDecryptException()
+        return FbPlainAttachment(payload, name, mime, type)
     }
 }
 
@@ -590,6 +779,10 @@ private object FeedbackImageCache {
 
 private fun loadFeedbackBitmap(url: String): Bitmap {
     val bytes = java.net.URL(url).openStream().use { it.readBytes() }
+    return decodeFeedbackBitmap(bytes)
+}
+
+private fun decodeFeedbackBitmap(bytes: ByteArray): Bitmap {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
@@ -599,6 +792,30 @@ private fun loadFeedbackBitmap(url: String): Bitmap {
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: error("decode failed")
 }
 
+/** 解密后的附件明文缓存（仅驻留本机内存，不落盘；key = 会话 + 消息 id）。 */
+private object FeedbackAttachmentCache {
+    private val cache = object : android.util.LruCache<String, FbPlainAttachment>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: FbPlainAttachment): Int = value.bytes.size.coerceAtLeast(1)
+    }
+    fun get(key: String): FbPlainAttachment? = cache.get(key)
+    fun put(key: String, value: FbPlainAttachment) { cache.put(key, value) }
+}
+
+/**
+ * 加密附件加载链路：签名 GET（绝对 URL）取密文 → 线程密钥 AES-GCM(iv=attachmentNonce) 解密 → 校验 MVFB v1。
+ * 网络失败抛 IOException；解密/解析/类型不符抛 AttachmentDecryptException（UI 提示「无法解密附件」）。
+ */
+private suspend fun loadDecryptedAttachment(context: Context, threadId: Int, message: FbMessage): FbPlainAttachment {
+    val cacheKey = "fb:$threadId:${message.id}"
+    FeedbackAttachmentCache.get(cacheKey)?.let { return it }
+    if (!message.attachmentEncrypted || message.attachmentNonce.isBlank() || message.attachmentUrl.isBlank()) throw E2EECrypto.AttachmentDecryptException()
+    val cipher = FeedbackApi.downloadBytes(fbAttachmentUrl(message.attachmentUrl))
+    val plain = E2EECrypto.decryptAttachment(context, threadId, cipher, message.attachmentNonce)
+    if (plain.type != message.attachmentType) throw E2EECrypto.AttachmentDecryptException()
+    FeedbackAttachmentCache.put(cacheKey, plain)
+    return plain
+}
+
 // ───────────────────────── 会话页 ─────────────────────────
 
 @Composable
@@ -606,7 +823,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     val context = LocalContext.current
     val deviceId = remember { DeviceHeartbeat.deviceId(context) }
     val appVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.44"
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.45"
     }
     var types by remember { mutableStateOf<List<FbType>>(emptyList()) }
     var threads by remember { mutableStateOf<List<FbThread>>(emptyList()) }
@@ -665,10 +882,10 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
             plainReason = if (encrypted) null else runCatching {
                 context.getSharedPreferences("feedback_plain", Context.MODE_PRIVATE).getString("reason_$id", null)
             }.getOrNull()?.takeIf { it.isNotBlank() }
-            // 权限被回收或会话切换为端到端加密时，丢弃不再允许发送的待发附件
-            if (thread.encryptionMode == "e2ee" || !thread.filePermissionImage) attachedImage = null
-            if (thread.encryptionMode == "e2ee" || !thread.filePermissionFile) attachedFile = null
-            if (thread.encryptionMode == "e2ee" || !thread.filePermissionVideo) attachedVideo = null
+            // 权限被回收时丢弃不再允许发送的待发附件（E2EE 会话同样按权限位放开；附件会加密后上传）
+            if (!thread.filePermissionImage) attachedImage = null
+            if (!thread.filePermissionFile) attachedFile = null
+            if (!thread.filePermissionVideo) attachedVideo = null
             withContext(Dispatchers.IO) { runCatching { FeedbackApi.read(id, deviceId) } }
         }.onFailure {
             loading = false
@@ -692,11 +909,47 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     if (thread.encryptionMode == "e2ee") {
-                        if (attachment != null) error(L.t("端到端加密会话暂不支持附件", "Attachments aren't available in end-to-end encrypted chats"))
-                        val (cipher, nonce) = E2EECrypto.encrypt(context, thread.id, body)
-                        FeedbackApi.sendEncrypted(thread.id, deviceId, cipher, nonce)
+                        if (attachment == null) {
+                            val (cipher, nonce) = E2EECrypto.encrypt(context, thread.id, body)
+                            FeedbackApi.sendEncrypted(thread.id, deviceId, cipher, nonce)
+                        } else {
+                            // v2 端到端加密附件：MVFB v1 封装（文件名/MIME/类型/大小 + 原始字节）→ 线程密钥 AES-256-GCM（独立 12B nonce）
+                            // → presign(kind, mime=application/octet-stream, size=密文字节数) → PUT 密文到 OSS → attachmentKey + attachmentNonce + attachmentType
+                            val kind = when {
+                                attachedImage != null -> "image"
+                                attachedVideo != null -> "video"
+                                else -> "file"
+                            }
+                            val originalMime = when {
+                                kind == "image" -> "image/jpeg" // 选图后已重编码为 JPEG（EXIF 等元数据随重编码剥离）
+                                else -> attachedMime.trim().lowercase(Locale.ROOT).ifBlank { "application/octet-stream" }
+                            }
+                            val (cipherBytes, attachmentNonce) = E2EECrypto.encryptAttachment(context, thread.id, attachment.first, attachment.second, originalMime, kind)
+                            if (cipherBytes.size > 3 * 1024 * 1024 && kind == "image") error(L.t("加密后的图片超过 3MB 限制，请换一张更小的图片", "The encrypted image exceeds the 3 MB limit. Try a smaller one."))
+                            val ticket = FeedbackApi.presign(deviceId, "message", thread.id, kind, attachment.second, "application/octet-stream", cipherBytes.size)
+                            FeedbackApi.uploadAttachment(ticket, cipherBytes, "application/octet-stream")
+                            if (body.isEmpty()) {
+                                // 纯附件：不带 body / ciphertext / nonce（也不带 attachmentName）
+                                FeedbackApi.sendEncrypted(thread.id, deviceId, "", "", ticket.objectKey, attachmentNonce, kind)
+                            } else {
+                                // 文本 + 附件：文本密文与附件密文各自独立随机 nonce
+                                val (cipher, nonce) = E2EECrypto.encrypt(context, thread.id, body)
+                                FeedbackApi.sendEncrypted(thread.id, deviceId, cipher, nonce, ticket.objectKey, attachmentNonce, kind)
+                            }
+                        }
                     } else {
-                        FeedbackApi.send(thread.id, deviceId, body, attachment, attachedMime)
+                        // 附件直传 OSS：presign(message, threadId) → PUT 原始字节到预签名 URL → 只把 attachmentKey 交给后端入库
+                        val attachmentKey = if (attachment != null) {
+                            val kind = when {
+                                attachedImage != null -> "image"
+                                attachedVideo != null -> "video"
+                                else -> "file"
+                            }
+                            val ticket = FeedbackApi.presign(deviceId, "message", thread.id, kind, attachment.second, attachedMime, attachment.first.size)
+                            FeedbackApi.uploadAttachment(ticket, attachment.first, attachedMime)
+                            ticket.objectKey
+                        } else null
+                        FeedbackApi.send(thread.id, deviceId, body, attachmentKey)
                     }
                 }
             }
@@ -705,7 +958,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                 reply = ""; clearAttachment()
                 runCatching { socket?.send(JSONObject().put("type", "typing").put("threadId", thread.id).put("isTyping", false).toString()) }
                 openThread(thread.id)
-            }.onFailure { error = L.t("发送失败：", "Couldn't send: ") + fbHumanError(it) }
+            }.onFailure { error = fbStageError("发送失败：", "Couldn't send: ", it) }
         }
     }
 
@@ -787,7 +1040,13 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                         E2EECrypto.store(context, id, aes)
                         id
                     } else {
-                        val id = FeedbackApi.create(deviceId, request.category, request.description, request.contact, request.image, appVersion)
+                        // 新反馈附图：presign(thread) → PUT OSS（不经过后端中转）→ 仅提交 attachmentKey
+                        val attachmentKey = request.image?.let { image ->
+                            val ticket = FeedbackApi.presign(deviceId, "thread", null, "image", image.second, "image/jpeg", image.first.size)
+                            FeedbackApi.uploadAttachment(ticket, image.first, "image/jpeg")
+                            ticket.objectKey
+                        }
+                        val id = FeedbackApi.create(deviceId, request.category, request.description, request.contact, attachmentKey, appVersion)
                         if (request.plainReason.isNotBlank()) {
                             runCatching {
                                 context.getSharedPreferences("feedback_plain", Context.MODE_PRIVATE).edit().putString("reason_$id", request.plainReason).apply()
@@ -803,7 +1062,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                 withContext(Dispatchers.IO) { runCatching { FeedbackApi.threads(deviceId) } }.onSuccess { threads = it }
                 openThread(id)
             }.onFailure {
-                error = L.t("提交失败：", "Couldn't submit: ") + fbHumanError(it)
+                error = fbStageError("提交失败：", "Couldn't submit: ", it)
                 if (useE2EE) refreshE2EEStatus()
             }
         }
@@ -1241,7 +1500,7 @@ private fun ChatPane(
                 if (e2ee) item(key = "e2ee-badge") { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { E2eeBadge() } }
                 if (dayChip.isNotBlank()) item(key = "day-chip") { DayChip(dayChip) }
                 if (messages.isEmpty()) item(key = "empty-hint") { EmptyHint() }
-                items(messages, key = { message -> message.id }) { message -> MessageRow(message) }
+                items(messages, key = { message -> message.id }) { message -> MessageRow(message, thread.id) }
                 if (adminTyping) item(key = "typing") { TypingIndicator() }
                 // 诊断卡固定在所有消息之后（DESIGN_SPEC §14.6 顺序），不再夹在首条消息与回复之间
                 if (showDiagnostics) item(key = "diag") { DiagnosticCard(thread) }
@@ -1294,8 +1553,8 @@ private fun E2eeFooter(issue: Boolean) {
         Icon(if (issue) Icons.Rounded.LockOpen else Icons.Rounded.Lock, contentDescription = null, tint = tint, modifier = Modifier.padding(top = 1.dp).size(9.dp))
         Spacer(Modifier.width(4.dp))
         Text(
-            if (issue) L.t("端到端加密已启用 · 本机无法解密部分消息（密钥缺失或不匹配）", "Encrypted chat · Some messages can't be decrypted on this device")
-            else L.t("本会话消息已端到端加密", "Messages in this chat are end-to-end encrypted"),
+            if (issue) L.t("端到端加密已启用 · 本机无法解密部分内容（密钥缺失或不匹配）", "Encrypted chat · Some content can't be decrypted on this device")
+            else L.t("本会话消息与附件已端到端加密", "Messages and attachments in this chat are end-to-end encrypted"),
             color = tint, fontSize = 9.sp, lineHeight = 14.sp, textAlign = TextAlign.Center,
         )
     }
@@ -1474,7 +1733,7 @@ private fun DiagnosticCard(thread: FbThread) {
 }
 
 @Composable
-private fun MessageRow(message: FbMessage) {
+private fun MessageRow(message: FbMessage, threadId: Int) {
     val mine = message.sender == "user"
     val clock = formatClock(message.createdAt)
     val undecryptable = message.ciphertext.isNotEmpty() && (message.body == E2EECrypto.NO_KEY_BODY || message.body == E2EECrypto.DECRYPT_FAILED_BODY)
@@ -1499,7 +1758,7 @@ private fun MessageRow(message: FbMessage) {
                             .padding(start = 13.dp, end = 13.dp, top = 11.dp, bottom = 7.dp)
                     ) {
                         if (message.body.isNotBlank()) Text(message.body, color = FUserInk, fontSize = 13.sp, lineHeight = 20.5.sp, fontWeight = FontWeight.Medium)
-                        if (hasOtherAttachment) InlineAttachment(message, mine = true)
+                        if (hasOtherAttachment) InlineAttachment(message, mine = true, threadId = threadId)
                         if (clock.isNotBlank() || message.adminReadAt != null) {
                             Spacer(Modifier.height(3.dp))
                             Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
@@ -1523,7 +1782,12 @@ private fun MessageRow(message: FbMessage) {
                                 .shadow(9.dp, imageShape, ambientColor = Color.Black, spotColor = Color.Black)
                                 .clip(imageShape).border(1.dp, Color(0x298CE7C4), imageShape)
                         ) {
-                            FeedbackImage(url = Net.BACKEND + message.attachmentUrl, modifier = Modifier.widthIn(max = 230.dp).heightIn(max = 205.dp))
+                            if (message.attachmentEncrypted) {
+                                // v2 加密图片：attachmentUrl 指向 OSS 上的不透明密文；先下载密文再用线程密钥解密 MVFB，得到原始图片字节
+                                EncryptedImage(message, threadId, Modifier.widthIn(max = 230.dp).heightIn(max = 205.dp))
+                            } else {
+                                FeedbackImage(url = fbAttachmentUrl(message.attachmentUrl), modifier = Modifier.widthIn(max = 230.dp).heightIn(max = 205.dp))
+                            }
                         }
                         if (clock.isNotBlank() && message.body.isBlank()) {
                             Spacer(Modifier.height(3.dp))
@@ -1555,9 +1819,14 @@ private fun MessageRow(message: FbMessage) {
                     }
                     if (hasImage) {
                         Spacer(Modifier.height(if (message.body.isNotBlank()) 8.dp else 6.dp))
-                        FeedbackImage(url = Net.BACKEND + message.attachmentUrl, modifier = Modifier.widthIn(max = 232.dp).heightIn(max = 200.dp).clip(RoundedCornerShape(12.dp)))
+                        if (message.attachmentEncrypted) {
+                            // 管理员发来的加密附件：同一线程密钥 + 同一 MVFB 格式，同样先解密再展示
+                            EncryptedImage(message, threadId, Modifier.widthIn(max = 232.dp).heightIn(max = 200.dp).clip(RoundedCornerShape(12.dp)))
+                        } else {
+                            FeedbackImage(url = fbAttachmentUrl(message.attachmentUrl), modifier = Modifier.widthIn(max = 232.dp).heightIn(max = 200.dp).clip(RoundedCornerShape(12.dp)))
+                        }
                     }
-                    if (hasOtherAttachment) InlineAttachment(message, mine = false)
+                    if (hasOtherAttachment) InlineAttachment(message, mine = false, threadId = threadId)
                     if (clock.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
                         Text(clock, color = Color(0x73D7E6DF), fontSize = 8.5.sp, modifier = Modifier.align(Alignment.End))
@@ -1569,11 +1838,15 @@ private fun MessageRow(message: FbMessage) {
 }
 
 @Composable
-private fun InlineAttachment(message: FbMessage, mine: Boolean) {
+private fun InlineAttachment(message: FbMessage, mine: Boolean, threadId: Int) {
+    if (message.attachmentEncrypted || message.attachmentNonce.isNotBlank()) {
+        EncryptedInlineAttachment(message, threadId, mine)
+        return
+    }
     val context = LocalContext.current
     val isVideo = message.attachmentType == "video"
     val label = (if (isVideo) L.t("视频：", "Video: ") else L.t("附件：", "Attachment: ")) + message.attachmentName.ifBlank { L.t("未命名文件", "Unnamed file") }
-    val uri = Net.BACKEND + message.attachmentUrl
+    val uri = fbAttachmentUrl(message.attachmentUrl)
     Row(
         Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).clickable {
             runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(uri))) }
@@ -1583,6 +1856,143 @@ private fun InlineAttachment(message: FbMessage, mine: Boolean) {
         Icon(if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.AttachFile, contentDescription = null, tint = if (mine) FUserInk else Color(0xFF8FD5FF), modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(5.dp))
         Text(label, color = if (mine) FUserInk else Color(0xFFB9D8FF), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** v2 加密图片气泡：拉签名 URL 密文 → 线程密钥 AES-GCM 解密 → MVFB 校验 → 解码原图；失败区分「无法解密附件」与网络重试。 */
+@Composable
+private fun EncryptedImage(message: FbMessage, threadId: Int, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val cacheKey = "encimg:$threadId:${message.id}"
+    var bitmap by remember(message.id) { mutableStateOf(FeedbackImageCache.get(cacheKey)) }
+    var decryptFailed by remember(message.id) { mutableStateOf(false) }
+    var netFailed by remember(message.id) { mutableStateOf(false) }
+    var attempt by remember(message.id) { mutableIntStateOf(0) }
+    LaunchedEffect(message.id, attempt) {
+        if (bitmap != null) return@LaunchedEffect
+        decryptFailed = false; netFailed = false
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val plain = loadDecryptedAttachment(context, threadId, message)
+                if (plain.type != "image") throw E2EECrypto.AttachmentDecryptException()
+                decodeFeedbackBitmap(plain.bytes)
+            }
+        }
+        result.onSuccess { FeedbackImageCache.put(cacheKey, it); bitmap = it }
+            .onFailure { if (it is E2EECrypto.AttachmentDecryptException) decryptFailed = true else netFailed = true }
+    }
+    val shape = RoundedCornerShape(12.dp)
+    val loaded = bitmap
+    val placeholder = modifier.width(190.dp).height(104.dp).clip(shape).background(Color(0xFF0D1412))
+    val errColor = Color(0xFFFF9999)
+    when {
+        loaded != null -> Image(
+            bitmap = loaded.asImageBitmap(), contentDescription = L.t("加密的反馈图片附件", "Encrypted feedback image attachment"),
+            modifier = modifier, contentScale = ContentScale.Fit,
+        )
+        decryptFailed -> Box(placeholder.border(1.dp, Color(0x1CB0E0D0), shape), contentAlignment = Alignment.Center) {
+            Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = errColor, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(L.t("无法解密附件", "Unable to decrypt attachment"), color = errColor, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+            }
+        }
+        netFailed -> Box(placeholder.border(1.dp, Color(0x1CB0E0D0), shape).clickable { attempt++ }, contentAlignment = Alignment.Center) {
+            Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = errColor, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(L.t("附件加载失败，点击重试", "Failed to load attachment. Tap to retry."), color = errColor, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+            }
+        }
+        else -> Box(placeholder, contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = FAccent.copy(alpha = 0.65f), strokeWidth = 1.5.dp, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+/**
+ * v2 加密视频/文件附件：先解密（文件名隐私：列表里只显示 MVFB header 里的真实文件名，服务端 attachmentName 为空）；
+ * 点击时把已解密的原始字节写入 cache/feedback/（FileProvider 只暴露该子目录）并以原始 MIME 交给系统查看器；明文文件不落盘。
+ */
+@Composable
+private fun EncryptedInlineAttachment(message: FbMessage, threadId: Int, mine: Boolean) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var plain by remember(message.id) { mutableStateOf(FeedbackAttachmentCache.get("fb:$threadId:${message.id}")) }
+    var decryptFailed by remember(message.id) { mutableStateOf(false) }
+    var netFailed by remember(message.id) { mutableStateOf(false) }
+    var attempt by remember(message.id) { mutableIntStateOf(0) }
+    var opening by remember(message.id) { mutableStateOf(false) }
+    var openError by remember(message.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(message.id, attempt) {
+        if (plain != null) return@LaunchedEffect
+        decryptFailed = false; netFailed = false
+        val result = withContext(Dispatchers.IO) { runCatching { loadDecryptedAttachment(context, threadId, message) } }
+        result.onSuccess { plain = it }
+            .onFailure { if (it is E2EECrypto.AttachmentDecryptException) decryptFailed = true else netFailed = true }
+    }
+    val tint = if (mine) FUserInk else Color(0xFFB9D8FF)
+    val iconTint = if (mine) FUserInk else Color(0xFF8FD5FF)
+    val errTint = if (mine) FUserInk else Color(0xFFFF9999)
+    fun openDecrypted(p: FbPlainAttachment) {
+        if (opening) return
+        opening = true; openError = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = java.io.File(context.cacheDir, "feedback").apply { mkdirs() }
+                    val safe = p.name.substringAfterLast('/').substringAfterLast('\\').filter { it.code >= 32 && it !in "/\\:*?\"<>|" }.take(120).ifBlank { "attachment" }
+                    val file = java.io.File(dir, safe)
+                    file.writeBytes(p.bytes)
+                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, p.mime).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    context.startActivity(intent)
+                }
+            }
+            opening = false
+            result.onFailure { openError = L.t("无法打开附件，请确认已安装可打开此类型的应用", "Couldn't open the attachment. Make sure an app for this file type is installed.") }
+        }
+    }
+    Column(Modifier.padding(top = 6.dp)) {
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp))
+                .clickable(enabled = !opening && (plain != null || netFailed)) {
+                    val p = plain
+                    if (p != null) openDecrypted(p) else if (netFailed) attempt++
+                }.padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val p = plain
+            when {
+                p != null -> {
+                    val isVideo = p.type == "video" || message.attachmentType == "video"
+                    Icon(if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.AttachFile, contentDescription = null, tint = iconTint, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        (if (isVideo) L.t("视频：", "Video: ") else L.t("附件：", "Attachment: ")) + p.name,
+                        color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Icon(Icons.Rounded.Lock, contentDescription = L.t("已端到端加密", "End-to-end encrypted"), tint = tint.copy(alpha = 0.6f), modifier = Modifier.size(10.dp))
+                }
+                decryptFailed -> {
+                    Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = errTint, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(L.t("无法解密附件", "Unable to decrypt attachment"), color = errTint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                netFailed -> {
+                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = errTint, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(L.t("附件加载失败，点击重试", "Failed to load attachment. Tap to retry."), color = errTint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                else -> {
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = iconTint, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(L.t("正在解密附件…", "Decrypting attachment…"), color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+        openError?.let { Text(it, color = errTint, fontSize = 10.5.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 2.dp)) }
     }
 }
 
@@ -1659,14 +2069,14 @@ private fun FeedbackComposer(
     val focusManager = LocalFocusManager.current
     val e2ee = thread.encryptionMode == "e2ee"
     val online = socketState == FbSocketState.Connected
-    val canImage = thread.filePermissionImage && !e2ee
-    val canFile = thread.filePermissionFile && !e2ee
-    val canVideo = thread.filePermissionVideo && !e2ee
+    // v2：E2EE 会话同样按权限位放开附件入口（选中后先本地加密再直传 OSS；权限位未开仍禁用并给出提示）
+    val canImage = thread.filePermissionImage
+    val canFile = thread.filePermissionFile
+    val canVideo = thread.filePermissionVideo
     var focused by remember { mutableStateOf(false) }
     val offlineText = L.t("连接已断开，正在重连…", "Disconnected · Reconnecting…")
 
     fun unavailable(kind: String): String {
-        if (e2ee) return L.t("端到端加密会话暂不支持附件", "Attachments aren't available in end-to-end encrypted chats")
         return when (kind) {
             "image" -> L.t("管理员尚未开放图片发送权限", "Support hasn't enabled image sharing yet")
             "file" -> L.t("管理员尚未开放文件发送权限", "Support hasn't enabled file sharing yet")
@@ -1696,12 +2106,15 @@ private fun FeedbackComposer(
                 Icon(Icons.Outlined.AttachFile, contentDescription = null, tint = FAccent, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(attachmentName, color = Color(0xFFCDE9DC), fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                if (attachmentSize > 0) {
+                if (sending) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(L.t("上传中…", "Uploading…"), color = FAccent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                } else if (attachmentSize > 0) {
                     Spacer(Modifier.width(8.dp))
                     Text(formatAttachmentSize(attachmentSize), color = FMuted, fontSize = 10.sp)
                 }
                 // 视觉图标 15dp；可点击热区 48dp（不放大图形）
-                Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClearAttachment), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(48.dp).clip(CircleShape).clickable(enabled = !sending, onClick = onClearAttachment), contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.Close, contentDescription = L.t("移除附件", "Remove attachment"), tint = Color(0xFFB7CBC1), modifier = Modifier.size(15.dp))
                 }
             }
@@ -2060,7 +2473,10 @@ private fun NewFeedbackForm(
                         Spacer(Modifier.width(8.dp))
                     }
                     Text(
-                        if (sending) L.t("提交中…", "Submitting…") else L.t("提交反馈", "Submit feedback"),
+                        // 有图片时先直传 OSS（上传中…），无图片或上传完成后走提交中…
+                        if (sending) {
+                            if (image != null) L.t("上传中…", "Uploading…") else L.t("提交中…", "Submitting…")
+                        } else L.t("提交反馈", "Submit feedback"),
                         color = FUserInk, fontSize = if (sending) 15.sp else 14.5.sp, fontWeight = if (sending) FontWeight.Bold else FontWeight.ExtraBold, letterSpacing = 0.2.sp,
                     )
                 }
