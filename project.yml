@@ -1,4 +1,4 @@
-﻿name: MyVPN
+name: MyVPN
 options:
   bundleIdPrefix: com.myvpn.client
   deploymentTarget:
@@ -17,8 +17,8 @@ settings:
     ENABLE_BITCODE: NO
     SWIFT_STRICT_CONCURRENCY: minimal
     TARGETED_DEVICE_FAMILY: "1"
-    MARKETING_VERSION: "1.0.39"
-    CURRENT_PROJECT_VERSION: "40"
+    MARKETING_VERSION: "1.0.40"
+    CURRENT_PROJECT_VERSION: "41"
     CLANG_ENABLE_MODULES: YES
 
 targets:
