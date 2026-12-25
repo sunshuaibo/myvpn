@@ -7,8 +7,8 @@ extension Notification.Name {
     static let openFeedbackFromNotification = Notification.Name("openFeedbackFromNotification")
 }
 
-private struct FBType: Identifiable { let id: Int; let name: String }
-private struct FBMessage: Identifiable {
+struct FBType: Identifiable { let id: Int; let name: String }
+struct FBMessage: Identifiable {
     let id: Int
     let sender: String
     let body: String
@@ -18,7 +18,7 @@ private struct FBMessage: Identifiable {
     let createdAt: String
     let userReadAt: String?
 }
-private struct FBThread {
+struct FBThread {
     let id: Int
     let categoryName: String
     let deviceModel: String
