@@ -1,7 +1,11 @@
 import XCTest
 
-/// 单次启动的 UI 冒烟测试。
+/// UI 冒烟与反馈页截图测试。
 /// 不连接 VPN；节点由 MYVPN_UITEST_SEED 注入，避免键盘输入与二次启动导致 CI 抖动。
+///
+/// 稳定性约定（2026-12-25）：
+/// - 每个测试方法只启动一次 App，不在用例内调用 `terminate()`（实拍出现过 "Failed to terminate com.myvpn.client" 抖动）；
+///   需要不同演示数据的场景各自是一个独立测试方法，由 XCTest 在用例之间重启应用。
 @MainActor
 final class MyVPUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -86,15 +90,7 @@ final class MyVPUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 20))
         app.tabBars.buttons["设置"].tap()
-
-        let link = app.buttons["问题反馈"].firstMatch
-        var scrolls = 0
-        while !(link.exists && link.isHittable) && scrolls < 6 {
-            app.swipeUp()
-            scrolls += 1
-        }
-        XCTAssertTrue(link.waitForExistence(timeout: 3), "设置页缺少问题反馈入口")
-        link.tap()
+        tapFeedbackEntry()
 
         let form = app.staticTexts["遇到什么问题了吗？"]
         let start = app.staticTexts["遇到问题了吗？"]
@@ -112,53 +108,69 @@ final class MyVPUITests: XCTestCase {
             attachScreenshot(named: "feedback-screen-scrolled")
         }
         // 自定义返回按钮必须能回到设置页。
+        leaveFeedbackToSettings()
+    }
+
+    // MARK: - 反馈演示截图（Debug-only 演示数据，不访问后端、不发送任何消息）
+
+    private func launchFeedbackDemo(_ mode: String) {
+        app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
+        app.launchEnvironment["MYVPN_UITEST_FEEDBACK_DEMO"] = mode
+        app.launch()
+        openFeedbackFromSettings()
+    }
+
+    private func openFeedbackFromSettings() {
+        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 20))
+        app.tabBars.buttons["设置"].tap()
+        tapFeedbackEntry()
+    }
+
+    private func tapFeedbackEntry() {
+        let link = app.buttons["问题反馈"].firstMatch
+        var scrolls = 0
+        while !(link.exists && link.isHittable) && scrolls < 6 {
+            app.swipeUp()
+            scrolls += 1
+        }
+        XCTAssertTrue(link.waitForExistence(timeout: 3), "设置页缺少问题反馈入口")
+        link.tap()
+    }
+
+    private func leaveFeedbackToSettings() {
         let back = app.buttons["返回"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 3), "反馈页缺少返回按钮")
         back.tap()
         XCTAssertTrue(app.staticTexts["分流模式"].waitForExistence(timeout: 6), "返回按钮没有回到设置页")
     }
 
-    // 用 Debug-only 演示数据渲染会话页，分别截取普通会话与端到端加密会话，用于和设计稿比对。
-    func testFeedbackConversationDesignScreenshots() {
-        for mode in ["server", "e2ee"] {
-            app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
-            app.launchEnvironment["MYVPN_UITEST_FEEDBACK_DEMO"] = mode
-            app.launch()
-            XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 20))
-            app.tabBars.buttons["设置"].tap()
-
-            let link = app.buttons["问题反馈"].firstMatch
-            var scrolls = 0
-            while !(link.exists && link.isHittable) && scrolls < 6 {
-                app.swipeUp()
-                scrolls += 1
-            }
-            XCTAssertTrue(link.waitForExistence(timeout: 3), "设置页缺少问题反馈入口")
-            link.tap()
-
-            XCTAssertTrue(app.staticTexts["已附带诊断信息"].waitForExistence(timeout: 8), "反馈会话未渲染")
-            sleep(1)
-            attachScreenshot(named: mode == "e2ee" ? "feedback-chat-e2ee" : "feedback-chat-server")
-
-            let back = app.buttons["返回"].firstMatch
-            XCTAssertTrue(back.waitForExistence(timeout: 3), "会话页缺少返回按钮")
-            back.tap()
-            XCTAssertTrue(app.staticTexts["分流模式"].waitForExistence(timeout: 6), "返回按钮没有回到设置页")
-            app.terminate()
-        }
+    // 普通会话与 E2EE 会话各用一个独立用例（各自只启动一次 App），避免用例内 terminate() 的模拟器抖动。
+    func testFeedbackConversationServerDesignScreenshot() {
+        launchFeedbackDemo("server")
+        XCTAssertTrue(app.staticTexts["已附带诊断信息"].waitForExistence(timeout: 8), "反馈会话未渲染")
+        XCTAssertTrue(app.staticTexts["管理员已允许发送图片 · 文件发送未开启"].exists, "普通会话缺少权限提示胶囊")
+        XCTAssertTrue(app.staticTexts["未启用端到端加密：管理员尚未配置加密密钥"].exists, "普通会话缺少明文脚注")
+        sleep(1)
+        attachScreenshot(named: "feedback-chat-server")
+        leaveFeedbackToSettings()
     }
 
-    // 第二轮：用 Debug 演示数据核对 E2EE 标识（会话头 / 会话列表 / 新建表单加密状态行）与「E2EE 会话不可发附件」。
+    func testFeedbackConversationE2EEDesignScreenshot() {
+        launchFeedbackDemo("e2ee")
+        XCTAssertTrue(app.staticTexts["已附带诊断信息"].waitForExistence(timeout: 8), "反馈会话未渲染")
+        sleep(1)
+        attachScreenshot(named: "feedback-chat-e2ee")
+        leaveFeedbackToSettings()
+    }
+
+    // E2EE 标识：顶部徽章 + 头部常驻锁徽章 + 输入栏加密状态 + 会话列表加密标识；E2EE 会话的附件入口按权限位开放/禁用。
     func testFeedbackE2EEIndicatorsAndThreadList() {
-        // 1) E2EE 会话：顶部徽章 + 头部常驻锁徽章 + 输入栏加密状态。
-        app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
-        app.launchEnvironment["MYVPN_UITEST_FEEDBACK_DEMO"] = "e2ee"
-        app.launch()
-        openFeedbackFromSettings()
+        launchFeedbackDemo("e2ee")
         XCTAssertTrue(app.staticTexts["端到端加密 · 仅你和管理员可读"].waitForExistence(timeout: 8), "E2EE 会话缺少顶部加密徽章")
         XCTAssertTrue(app.staticTexts["本会话消息已端到端加密"].exists, "E2EE 会话缺少加密脚注")
         XCTAssertTrue(app.staticTexts["端到端加密已启用"].exists, "输入栏未显示端到端加密状态")
         XCTAssertTrue(app.staticTexts["端到端加密"].exists, "会话头缺少端到端加密徽章")
+        XCTAssertTrue(app.staticTexts["问题反馈"].exists, "会话标题缺失")
         sleep(1)
         attachScreenshot(named: "feedback-chat-e2ee-round2")
 
@@ -179,23 +191,19 @@ final class MyVPUITests: XCTestCase {
         closeList.tap()
         XCTAssertTrue(app.staticTexts["已附带诊断信息"].waitForExistence(timeout: 4), "关闭会话列表后未回到会话页")
 
-        // E2EE 会话不可发附件：工具置灰，点击只给提示、不发请求。
-        let imageTool = app.buttons["发送图片（未开启）"]
-        XCTAssertTrue(imageTool.waitForExistence(timeout: 3), "E2EE 会话应禁用图片工具")
-        imageTool.tap()
-        XCTAssertTrue(app.staticTexts["端到端加密会话暂不支持附件"].waitForExistence(timeout: 3), "E2EE 会话点击图片工具没有明确提示")
-        attachScreenshot(named: "feedback-chat-e2ee-attachment-blocked")
+        // 附件入口以服务端权限位为准：演示会话开了图片权限，所以 E2EE 下图片工具是可用态；未授权的文件工具置灰并给中文提示。
+        XCTAssertTrue(app.buttons["发送图片"].waitForExistence(timeout: 3), "E2EE 会话已开放图片权限时图片工具应可用")
+        let fileTool = app.buttons["添加文件（未开启）"]
+        XCTAssertTrue(fileTool.waitForExistence(timeout: 3), "未授权的文件工具应为置灰态")
+        fileTool.tap()
+        XCTAssertTrue(app.staticTexts["管理员尚未开放文件发送权限"].waitForExistence(timeout: 3), "点击置灰文件工具没有明确提示")
+        attachScreenshot(named: "feedback-chat-e2ee-disabled-tool-hint")
+        leaveFeedbackToSettings()
+    }
 
-        let back = app.buttons["返回"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 3), "会话页缺少返回按钮")
-        back.tap()
-        XCTAssertTrue(app.staticTexts["分流模式"].waitForExistence(timeout: 6), "返回按钮没有回到设置页")
-        app.terminate()
-
-        // 2) 新建表单：加密状态行如实显示「端到端加密已启用」。
-        app.launchEnvironment["MYVPN_UITEST_FEEDBACK_DEMO"] = "form"
-        app.launch()
-        openFeedbackFromSettings()
+    // 新建表单（E2EE 可用）：加密状态行如实显示「端到端加密已启用」，滚动到底可见隐私说明与底栏。
+    func testFeedbackEncryptedFormDesignScreenshots() {
+        launchFeedbackDemo("form")
         XCTAssertTrue(app.staticTexts["遇到什么问题了吗？"].waitForExistence(timeout: 8), "新建反馈表单未渲染")
         XCTAssertTrue(app.staticTexts["端到端加密已启用"].waitForExistence(timeout: 4), "表单未显示端到端加密已启用")
         sleep(1)
@@ -206,12 +214,11 @@ final class MyVPUITests: XCTestCase {
         app.swipeUp()
         sleep(1)
         attachScreenshot(named: "feedback-form-e2ee-bottom")
-        app.terminate()
+    }
 
-        // 3) E-04 / E-05：E2EE 会话本机解不开部分消息时，用居中琥珀系统提示条替代气泡，不显示方括号占位或密文。
-        app.launchEnvironment["MYVPN_UITEST_FEEDBACK_DEMO"] = "e2ee-issue"
-        app.launch()
-        openFeedbackFromSettings()
+    // E-04 / E-05：E2EE 会话本机解不开部分消息时，用居中琥珀系统提示条替代气泡，不显示方括号占位或密文。
+    func testFeedbackE2EEDecryptIssueScreenshot() {
+        launchFeedbackDemo("e2ee-issue")
         XCTAssertTrue(app.staticTexts["端到端加密消息 · 本机缺少会话密钥，无法解密"].waitForExistence(timeout: 8), "无密钥消息未显示琥珀提示条")
         XCTAssertTrue(app.staticTexts["无法解密这条消息 · 密钥不匹配或内容已损坏"].exists, "解密失败消息未显示琥珀提示条")
         XCTAssertTrue(app.staticTexts["端到端加密已启用 · 本机无法解密部分消息（密钥缺失或不匹配）"].exists, "解密异常时脚注未切换为琥珀异常文案")
@@ -220,19 +227,5 @@ final class MyVPUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["端到端加密已启用"].exists, "右下状态仍应显示端到端加密已启用")
         sleep(1)
         attachScreenshot(named: "feedback-chat-e2ee-decrypt-issue")
-        app.terminate()
-    }
-
-    private func openFeedbackFromSettings() {
-        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 20))
-        app.tabBars.buttons["设置"].tap()
-        let link = app.buttons["问题反馈"].firstMatch
-        var scrolls = 0
-        while !(link.exists && link.isHittable) && scrolls < 6 {
-            app.swipeUp()
-            scrolls += 1
-        }
-        XCTAssertTrue(link.waitForExistence(timeout: 3), "设置页缺少问题反馈入口")
-        link.tap()
     }
 }

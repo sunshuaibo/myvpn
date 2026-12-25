@@ -23,7 +23,32 @@ struct FBMessage: Identifiable {
     let userReadAt: String?
     let ciphertext: String
     let nonce: String
+    var attachmentNonce: String = ""
+    var attachmentEncrypted: Bool = false
     var decryptIssue: FBDecryptIssue? = nil
+}
+
+/// MVFB v1 解密后的附件：展示名、原 MIME、类型与原始字节。
+struct FBPlainAttachment {
+    let name: String
+    let mime: String
+    let type: String
+    let data: Data
+    var fileURL: URL? = nil
+}
+
+/// 加密附件加载失败原因：下载失败可重试；解密/解析失败给出「无法解密附件」。
+enum FBAttachmentError: Error {
+    case download
+    case decrypt(String)
+}
+
+/// 单条加密附件消息的界面加载状态（按 message.id 缓存）。
+private enum FBAttachmentState {
+    case loading
+    case ready(FBPlainAttachment)
+    case failedDecrypt(String)
+    case failedDownload(String)
 }
 struct FBThread {
     let id: Int
@@ -163,6 +188,27 @@ enum FBAES {
         do { box = try AES.GCM.seal(Data(text.utf8), using: key) } catch { throw FBError.cryptoFailed }
         return ((box.ciphertext + box.tag).base64EncodedString(), Data(box.nonce).base64EncodedString())
     }
+
+    /// E2EE 附件加密（与文本同一把线程密钥、同一 AES-256-GCM）：独立随机 12B nonce，输出 密文||tag16 与标准 Base64 nonce。
+    static func sealData(_ data: Data, threadId: Int) throws -> (cipher: Data, nonce: String) {
+        guard let raw = FBKeychain.load(id: threadId) else { throw FBError.missingThreadKey }
+        let key = SymmetricKey(data: raw)
+        let box: AES.GCM.SealedBox
+        do { box = try AES.GCM.seal(data, using: key) } catch { throw FBError.cryptoFailed }
+        return (box.ciphertext + box.tag, Data(box.nonce).base64EncodedString())
+    }
+
+    /// 解密附件密文（ciphertext||tag，nonce 为标准 Base64 12B）→ 原始字节（MVFB bundle 或旧调用方数据）。
+    static func openData(_ cipher: Data, nonce: String, threadId: Int) -> Data? {
+        guard let raw = FBKeychain.load(id: threadId) else { return nil }
+        let key = SymmetricKey(data: raw)
+        guard let nonceData = Data(base64Encoded: nonce), nonceData.count == 12, cipher.count >= 16 else { return nil }
+        do {
+            let nonceBox = try AES.GCM.Nonce(data: nonceData)
+            let box = try AES.GCM.SealedBox(nonce: nonceBox, ciphertext: cipher.dropLast(16), tag: cipher.suffix(16))
+            return try AES.GCM.open(box, using: key)
+        } catch { return nil }
+    }
     /// 返回明文或失败原因：缺密钥 → .missingKey；nonce/密文损坏或 GCM 认证失败 → .mismatch。
     static func open(_ message: FBMessage, threadId: Int) -> (text: String, issue: FBDecryptIssue?) {
         guard let raw = FBKeychain.load(id: threadId) else { return ("", .missingKey) }
@@ -173,6 +219,50 @@ enum FBAES {
             let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: all.dropLast(16), tag: all.suffix(16))
             return (String(decoding: try AES.GCM.open(box, using: key), as: UTF8.self), nil)
         } catch { return ("", .mismatch) }
+    }
+}
+
+/// MVFB v1 附件封装（docs/OSS_DIRECT_UPLOAD.md v2.2）：
+/// `"MVFB"(4B) | version 0x01(1B) | headerLen uint32 BE(4B) | header JSON(UTF-8 紧凑) | 原始文件字节`，整体再做 AES-GCM。
+enum FBArchive {
+    struct Header: Codable {
+        let name: String
+        let mime: String
+        let type: String
+        let size: Int
+    }
+
+    static func sanitizeName(_ raw: String) -> String {
+        let base = raw.components(separatedBy: "/").last ?? raw
+        let cleaned = base.replacingOccurrences(of: "\\", with: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = cleaned.isEmpty ? "附件" : cleaned
+        return String(name.prefix(255))
+    }
+
+    static func pack(name: String, mime: String, type: String, payload: Data) throws -> Data {
+        let header = Header(name: sanitizeName(name), mime: mime.lowercased(), type: type, size: payload.count)
+        let json: Data
+        do { json = try JSONEncoder().encode(header) } catch { throw FBError.cryptoFailed }
+        guard json.count <= Int(UInt32.max) else { throw FBError.cryptoFailed }
+        let n = json.count
+        var bundle = Data([0x4D, 0x56, 0x46, 0x42, 0x01])
+        bundle.append(contentsOf: [UInt8((n >> 24) & 0xff), UInt8((n >> 16) & 0xff), UInt8((n >> 8) & 0xff), UInt8(n & 0xff)])
+        bundle.append(json)
+        bundle.append(payload)
+        return bundle
+    }
+
+    static func unpack(_ bundle: Data) -> FBPlainAttachment? {
+        guard bundle.count >= 9 else { return nil }
+        let bytes = [UInt8](bundle.prefix(9))
+        guard bytes[0] == 0x4D, bytes[1] == 0x56, bytes[2] == 0x46, bytes[3] == 0x42, bytes[4] == 0x01 else { return nil }
+        let headerLen = (Int(bytes[5]) << 24) | (Int(bytes[6]) << 16) | (Int(bytes[7]) << 8) | Int(bytes[8])
+        guard headerLen > 0, 9 + headerLen <= bundle.count else { return nil }
+        let jsonData = bundle.subdata(in: 9..<(9 + headerLen))
+        guard let header = try? JSONDecoder().decode(Header.self, from: jsonData) else { return nil }
+        let payload = bundle.subdata(in: (9 + headerLen)..<bundle.count)
+        guard ["image", "video", "file"].contains(header.type), !header.name.isEmpty, !header.mime.isEmpty, header.size == payload.count else { return nil }
+        return FBPlainAttachment(name: header.name, mime: header.mime, type: header.type, data: payload)
     }
 }
 
@@ -371,8 +461,20 @@ enum FBService {
         _ = try await json("/api/feedback/threads/\(threadId)/e2ee", method: "POST", body: ["deviceId": deviceId, "envelopes": envelopes])
     }
 
-    static func sendEncrypted(threadId: Int, deviceId: String, ciphertext: String, nonce: String) async throws {
-        _ = try await json("/api/feedback/threads/\(threadId)/messages", method: "POST", body: ["deviceId": deviceId, "ciphertext": ciphertext, "nonce": nonce])
+    /// E2EE 消息：纯文本 {ciphertext, nonce}；纯附件 {attachmentKey, attachmentNonce, attachmentType}；文本+附件两者都给。
+    /// 绝不发送明文 body / attachmentName；文本 nonce 与附件 nonce 由调用方各自独立随机生成。
+    static func sendEncrypted(threadId: Int, deviceId: String, ciphertext: String?, nonce: String?, attachmentKey: String?, attachmentNonce: String?, attachmentType: String?) async throws {
+        var payload: [String: Any] = ["deviceId": deviceId]
+        if let ciphertext, let nonce, !ciphertext.isEmpty, !nonce.isEmpty {
+            payload["ciphertext"] = ciphertext
+            payload["nonce"] = nonce
+        }
+        if let attachmentKey, let attachmentNonce, let attachmentType, !attachmentKey.isEmpty, !attachmentNonce.isEmpty, !attachmentType.isEmpty {
+            payload["attachmentKey"] = attachmentKey
+            payload["attachmentNonce"] = attachmentNonce
+            payload["attachmentType"] = attachmentType
+        }
+        _ = try await json("/api/feedback/threads/\(threadId)/messages", method: "POST", body: payload)
     }
 
     private static func q(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "" }
@@ -394,7 +496,8 @@ enum FBService {
         return FBMessage(id: id, sender: item["sender"] as? String ?? "user", body: item["body"] as? String ?? "",
                          attachmentUrl: item["attachmentUrl"] as? String ?? "", attachmentName: item["attachmentName"] as? String ?? "",
                          attachmentType: item["attachmentType"] as? String ?? "", createdAt: item["createdAt"] as? String ?? "",
-                         userReadAt: item["userReadAt"] as? String, ciphertext: item["ciphertext"] as? String ?? "", nonce: item["nonce"] as? String ?? "")
+                         userReadAt: item["userReadAt"] as? String, ciphertext: item["ciphertext"] as? String ?? "", nonce: item["nonce"] as? String ?? "",
+                         attachmentNonce: item["attachmentNonce"] as? String ?? "", attachmentEncrypted: item["attachmentEncrypted"] as? Bool ?? false)
     }
 
 }
@@ -440,6 +543,8 @@ struct FeedbackView: View {
     @State private var slowLoading = false
     @State private var imageRetryTokens: [Int: Int] = [:]
     @State private var uploadingAttachment = false
+    @State private var attachmentStates: [Int: FBAttachmentState] = [:]
+    @State private var attachmentRetryTokens: [Int: Int] = [:]
     @FocusState private var replyFocused: Bool
 
     // 与 design/feedback-ui.html、design/feedback-chat-ui.html 对齐的色板
@@ -556,7 +661,8 @@ struct FeedbackView: View {
             backButton
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text("问题反馈").font(.system(size: 15, weight: .bold)).foregroundStyle(textPrimary)
+                    // 标题与副标题必须单行：E2EE 会话头多一枚锁徽章时，优先保证标题区拿到理想宽度（实拍曾出现「问题/反馈」折行）。
+                    Text("问题反馈").font(.system(size: 15, weight: .bold)).foregroundStyle(textPrimary).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                     if encrypted { e2eeHeaderChip }
                 }
                 HStack(spacing: 5) {
@@ -564,6 +670,7 @@ struct FeedbackView: View {
                     Text(status.text).font(.system(size: 10, weight: .medium)).foregroundStyle(Color(red: 0.486, green: 0.639, blue: 0.561)).lineLimit(1)
                 }
             }
+            .layoutPriority(1)
             Spacer(minLength: 4)
             if let thread = activeThread {
                 Text(thread.categoryName).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(red: 0.725, green: 0.914, blue: 0.835)).lineLimit(1).truncationMode(.tail).padding(.horizontal, 9).padding(.vertical, 5).background(accent.opacity(0.08)).clipShape(Capsule()).overlay(Capsule().stroke(accent.opacity(0.18), lineWidth: 1)).frame(maxWidth: 96)
@@ -1121,7 +1228,10 @@ struct FeedbackView: View {
     }
 
     @ViewBuilder private func attachmentView(_ message: FBMessage, mine: Bool) -> some View {
-        if let url = attachmentURL(message.attachmentUrl) {
+        if message.attachmentEncrypted {
+            // E2EE 加密附件：OSS 上只有密文；取回后用线程密钥解密 MVFB 得到原始字节再显示。
+            encryptedAttachmentView(message, mine: mine)
+        } else if let url = attachmentURL(message.attachmentUrl) {
             if message.attachmentType == "image" {
                 AsyncImage(url: url) { phase in
                     if let image = phase.image {
@@ -1176,6 +1286,148 @@ struct FeedbackView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("图片加载失败，点击重试")
+    }
+
+    // MARK: - E2EE 加密附件（MVFB v1 + AES-256-GCM，docs/OSS_DIRECT_UPLOAD.md v2）
+
+    @ViewBuilder private func encryptedAttachmentView(_ message: FBMessage, mine: Bool) -> some View {
+        Group {
+            switch attachmentStates[message.id] {
+            case .ready(let info)?:
+                decryptedAttachmentReady(info, mine: mine)
+            case .failedDecrypt(let text)?:
+                encryptedAttachmentFailure(message, text: text, retry: false)
+            case .failedDownload(let text)?:
+                encryptedAttachmentFailure(message, text: text, retry: true)
+            default:
+                encryptedAttachmentPlaceholder(message)
+            }
+        }
+        .task(id: "fb-enc-\(message.id)-\(attachmentRetryTokens[message.id] ?? 0)") {
+            await loadEncryptedAttachmentIfNeeded(message)
+        }
+    }
+
+    @ViewBuilder private func encryptedAttachmentPlaceholder(_ message: FBMessage) -> some View {
+        if message.attachmentType == "image" {
+            ZStack {
+                RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(0.04))
+                VStack(spacing: 6) {
+                    ProgressView().tint(accent.opacity(0.65)).scaleEffect(0.8)
+                    Text("正在解密附件…").font(.system(size: 10)).foregroundStyle(muted)
+                }
+            }
+            .frame(width: 170, height: 110)
+            .accessibilityLabel("正在解密附件")
+        } else {
+            HStack(spacing: 6) {
+                ProgressView().tint(accent.opacity(0.65)).scaleEffect(0.6).frame(width: 14, height: 14)
+                Text("正在解密附件…").font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(muted)
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .background(card)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(line, lineWidth: 1))
+        }
+    }
+
+    @ViewBuilder private func decryptedAttachmentReady(_ info: FBPlainAttachment, mine: Bool) -> some View {
+        if info.type == "image", let image = UIImage(data: info.data) {
+            Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 230, maxHeight: 205).clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(mine ? accent.opacity(0.16) : Color.white.opacity(0.08), lineWidth: 1)).shadow(color: Color.black.opacity(0.22), radius: 9, x: 0, y: 6).accessibilityLabel("加密图片附件")
+        } else if info.type == "image" {
+            encryptedAttachmentFailureText("无法解密附件", retry: false)
+        } else if let url = info.fileURL {
+            // 文件/视频：解密后的原始字节在临时目录，用系统分享面板打开/保存；显示名来自加密头。
+            ShareLink(item: url) {
+                HStack(spacing: 6) {
+                    Image(systemName: info.type == "video" ? "play.rectangle.fill" : "paperclip").font(.system(size: 12, weight: .semibold))
+                    Text((info.type == "video" ? "视频：" : "附件：") + info.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                }
+                .foregroundStyle(accent)
+                .padding(.horizontal, 11).padding(.vertical, 8)
+                .background(card)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(line, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("加密附件：\(info.name)")
+        } else {
+            encryptedAttachmentFailureText("无法解密附件", retry: false)
+        }
+    }
+
+    private func encryptedAttachmentFailureText(_ text: String, retry: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: retry ? "arrow.clockwise" : "lock.slash").font(.system(size: 13, weight: .medium))
+            Text(text).font(.system(size: 11, weight: .medium)).multilineTextAlignment(.leading)
+        }
+        .foregroundStyle(retry ? Color(red: 1, green: 0.6, blue: 0.6) : Color(red: 0.82, green: 0.733, blue: 0.471))
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(line, lineWidth: 1))
+    }
+
+    @ViewBuilder private func encryptedAttachmentFailure(_ message: FBMessage, text: String, retry: Bool) -> some View {
+        if retry {
+            Button {
+                attachmentStates[message.id] = nil
+                attachmentRetryTokens[message.id, default: 0] += 1
+            } label: {
+                encryptedAttachmentFailureText(text, retry: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(text)
+        } else {
+            encryptedAttachmentFailureText(text, retry: false)
+        }
+    }
+
+    private func loadEncryptedAttachmentIfNeeded(_ message: FBMessage) async {
+        if case .some(.ready) = attachmentStates[message.id] { return }
+        if case .some(.failedDecrypt) = attachmentStates[message.id] { return }
+        let threadId = activeThread?.id ?? 0
+        attachmentStates[message.id] = .loading
+        do {
+            let info = try await fetchAndDecryptAttachment(message, threadId: threadId)
+            guard activeThread?.id == threadId else { return }
+            attachmentStates[message.id] = .ready(info)
+        } catch let error as FBAttachmentError {
+            guard activeThread?.id == threadId else { return }
+            switch error {
+            case .download:
+                attachmentStates[message.id] = .failedDownload("附件下载失败，点击重试")
+            case .decrypt(let text):
+                attachmentStates[message.id] = .failedDecrypt(text)
+            }
+        } catch {
+            guard activeThread?.id == threadId else { return }
+            attachmentStates[message.id] = .failedDownload("附件下载失败，点击重试")
+        }
+    }
+
+    private func fetchAndDecryptAttachment(_ message: FBMessage, threadId: Int) async throws -> FBPlainAttachment {
+        guard let url = attachmentURL(message.attachmentUrl) else { throw FBAttachmentError.download }
+        guard !message.attachmentNonce.isEmpty else { throw FBAttachmentError.decrypt("无法解密附件") }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 90
+        let result: (Data, URLResponse)
+        do { result = try await URLSession.shared.data(for: request) } catch { throw FBAttachmentError.download }
+        guard let http = result.1 as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw FBAttachmentError.download }
+        guard FBKeychain.load(id: threadId) != nil else { throw FBAttachmentError.decrypt("无法解密附件 · 本机缺少会话密钥") }
+        guard let bundle = FBAES.openData(result.0, nonce: message.attachmentNonce, threadId: threadId) else { throw FBAttachmentError.decrypt("无法解密附件") }
+        guard let info = FBArchive.unpack(bundle) else { throw FBAttachmentError.decrypt("无法解密附件") }
+        if !message.attachmentType.isEmpty, info.type != message.attachmentType { throw FBAttachmentError.decrypt("无法解密附件") }
+        var stored = info
+        if info.type != "image" {
+            // 文件/视频：解密后的原始字节写到临时目录，通过系统分享/存储面板打开；文件名用加密头里的展示名。
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("feedback-decrypted/\(message.id)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let target = dir.appendingPathComponent(FBArchive.sanitizeName(info.name))
+            do { try info.data.write(to: target, options: .atomic); stored.fileURL = target } catch { stored.fileURL = nil }
+        }
+        return stored
     }
 
     private func diagnosticSummary(_ thread: FBThread) -> String {
@@ -1338,7 +1590,8 @@ struct FeedbackView: View {
     }
 
     @ViewBuilder private func imageTool(_ thread: FBThread) -> some View {
-        if thread.filePermissionImage && thread.encryptionMode != "e2ee" {
+        // 附件入口只看服务端权限位：E2EE 会话同样开放，发送时自动改为「加密后直传 OSS」（v2）。
+        if thread.filePermissionImage {
             PhotosPicker(selection: $photoItem, matching: .images) { toolIcon("photo", enabled: true) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("发送图片")
@@ -1351,7 +1604,7 @@ struct FeedbackView: View {
     }
 
     @ViewBuilder private func fileTool(_ thread: FBThread) -> some View {
-        if thread.filePermissionFile && thread.encryptionMode != "e2ee" {
+        if thread.filePermissionFile {
             Button { replyFocused = false; showFileImporter = true } label: { toolIcon("paperclip", enabled: true) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("添加文件")
@@ -1365,14 +1618,11 @@ struct FeedbackView: View {
     private func showToolUnavailable(_ kind: String, _ thread: FBThread) {
         replyFocused = false
         let message: String
-        if thread.encryptionMode == "e2ee" {
-            message = "端到端加密会话暂不支持附件"
-        } else {
-            switch kind {
-            case "image": message = "管理员尚未开放图片发送权限"
-            case "video": message = "管理员尚未开放视频发送权限"
-            default: message = "管理员尚未开放文件发送权限"
-            }
+        // E2EE 会话已支持加密附件；工具置灰只表示管理员尚未开放对应权限位。
+        switch kind {
+        case "image": message = "管理员尚未开放图片发送权限"
+        case "video": message = "管理员尚未开放视频发送权限"
+        default: message = "管理员尚未开放文件发送权限"
         }
         toolHint = message
         Task {
@@ -1402,7 +1652,7 @@ struct FeedbackView: View {
 
     /// 视频权限开启时才出现视频入口；默认关闭时保持审批稿里的「图片 + 附件」两个工具位。
     @ViewBuilder private func videoTool(_ thread: FBThread) -> some View {
-        if thread.filePermissionVideo && thread.encryptionMode != "e2ee" {
+        if thread.filePermissionVideo {
             PhotosPicker(selection: $videoItem, matching: .videos) { toolIcon("video", enabled: true) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("发送视频")
@@ -1874,6 +2124,8 @@ struct FeedbackView: View {
         reply = ""
         contact = ""
         demoPlainReason = nil
+        attachmentStates = [:]
+        attachmentRetryTokens = [:]
         clearAttachments()
         if !isDemoMode {
             e2eeChecked = false
@@ -1885,6 +2137,8 @@ struct FeedbackView: View {
         if activeThread?.id != id {
             reply = ""
             toolHint = nil
+            attachmentStates = [:]
+            attachmentRetryTokens = [:]
             clearAttachments()
         }
         errorMessage = nil
@@ -1899,7 +2153,7 @@ struct FeedbackView: View {
             let plain = items.map { item -> FBMessage in
                 guard !item.ciphertext.isEmpty else { return item }
                 let opened = FBAES.open(item, threadId: id)
-                return FBMessage(id: item.id, sender: item.sender, body: opened.text, attachmentUrl: item.attachmentUrl, attachmentName: item.attachmentName, attachmentType: item.attachmentType, createdAt: item.createdAt, userReadAt: item.userReadAt, ciphertext: item.ciphertext, nonce: item.nonce, decryptIssue: opened.issue)
+                return FBMessage(id: item.id, sender: item.sender, body: opened.text, attachmentUrl: item.attachmentUrl, attachmentName: item.attachmentName, attachmentType: item.attachmentType, createdAt: item.createdAt, userReadAt: item.userReadAt, ciphertext: item.ciphertext, nonce: item.nonce, attachmentNonce: item.attachmentNonce, attachmentEncrypted: item.attachmentEncrypted, decryptIssue: opened.issue)
             }
             activeThread = thread
             messages = plain
@@ -2017,9 +2271,33 @@ struct FeedbackView: View {
         Task {
             do {
                 if thread.encryptionMode == "e2ee" {
-                    if imageData != nil { throw FBError.attachmentsDisabled }
-                    let (cipher, nonce) = try FBAES.encrypt(body, threadId: thread.id)
-                    try await FBService.sendEncrypted(threadId: thread.id, deviceId: FBService.deviceId, ciphertext: cipher, nonce: nonce)
+                    // E2EE：文本与附件都用线程密钥 AES-256-GCM 加密。附件先封成 MVFB v1（名字/MIME/类型/大小 + 原始字节），
+                    // 再把密文直传 OSS；OSS 只拿到密文，文件名与原 MIME 不出本机。
+                    var textCipher: String? = nil
+                    var textNonce: String? = nil
+                    if !body.isEmpty {
+                        let (cipher, nonce) = try FBAES.encrypt(body, threadId: thread.id)
+                        textCipher = cipher
+                        textNonce = nonce
+                    }
+                    var attachmentKey: String? = nil
+                    var attachmentNonce: String? = nil
+                    var attachmentType: String? = nil
+                    if let imageData {
+                        let kind = uploadKind(for: mime)
+                        let rawMime = mime.isEmpty ? defaultMime(kind: kind) : mime.lowercased()
+                        let rawName = name.isEmpty ? defaultFileName(kind: kind) : name
+                        uploadingAttachment = true
+                        defer { uploadingAttachment = false }
+                        let bundle = try FBArchive.pack(name: rawName, mime: rawMime, type: kind, payload: imageData)
+                        let sealed = try FBAES.sealData(bundle, threadId: thread.id)
+                        // presign 的 size = 最终 PUT 的密文字节数；mime 固定 application/octet-stream；filename 只是占位（真实名字在加密头里）。
+                        let key = try await FBService.uploadAttachment(purpose: "message", threadId: thread.id, kind: kind, filename: "encrypted.bin", mime: "application/octet-stream", data: sealed.cipher)
+                        attachmentKey = key
+                        attachmentNonce = sealed.nonce
+                        attachmentType = kind
+                    }
+                    try await FBService.sendEncrypted(threadId: thread.id, deviceId: FBService.deviceId, ciphertext: textCipher, nonce: textNonce, attachmentKey: attachmentKey, attachmentNonce: attachmentNonce, attachmentType: attachmentType)
                 } else {
                     var attachmentKey: String? = nil
                     if let imageData {
@@ -2042,6 +2320,22 @@ struct FeedbackView: View {
                 errorMessage = "发送失败：" + fbReadableError(error)
             }
             sending = false
+        }
+    }
+
+    private func defaultMime(kind: String) -> String {
+        switch kind {
+        case "image": return "image/jpeg"
+        case "video": return "video/quicktime"
+        default: return "application/octet-stream"
+        }
+    }
+
+    private func defaultFileName(kind: String) -> String {
+        switch kind {
+        case "image": return "photo.jpg"
+        case "video": return "video.mov"
+        default: return "attachment.bin"
         }
     }
 

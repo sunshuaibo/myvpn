@@ -126,7 +126,7 @@ jobs:
 
       - name: Run UI smoke tests
         if: ${{ !contains(github.event.head_commit.message, '[skip-ui]') }}
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
           DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/^ *//' | cut -d'(' -f1 | xargs)
           echo "UI 模拟器: $DEVICE"
@@ -138,8 +138,8 @@ jobs:
             -derivedDataPath build-uitests \
             -resultBundlePath build-uitests/MyVPUITests.xcresult \
             -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 300 \
-            -maximum-test-execution-time-allowance 360 \
+            -default-test-execution-time-allowance 420 \
+            -maximum-test-execution-time-allowance 540 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
 
