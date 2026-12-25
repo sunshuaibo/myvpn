@@ -253,6 +253,11 @@ private fun MyVpnApp() {
         surfaceVariant = Raised, onSurfaceVariant = TextSecondary
     )
     MaterialTheme(colorScheme = scheme) {
+        if (showFeedback) {
+            // 反馈会话是全屏页面：隐藏底部导航，由页面自己处理状态栏与输入法 Insets
+            FeedbackScreen(onClose = { showFeedback = false }, initialThreadId = feedbackThreadId)
+            return@MaterialTheme
+        }
         Scaffold(
             containerColor = Bg,
             bottomBar = {
@@ -284,7 +289,7 @@ private fun MyVpnApp() {
                     0 -> HomeScreen(running, starting, serviceError, uplink, downlink, revision, message, ::toggleVpn, { tab = 1 })
                     1 -> NodesScreen(revision, ::refresh, { if (!ClientConfig.uiHideAddNode) showAdd = true }, message = { message = it })
                     2 -> SubscriptionScreen(revision, ::refresh, message = { message = it })
-                    else -> if (showFeedback) FeedbackScreen(onClose = { showFeedback = false }, initialThreadId = feedbackThreadId) else SettingsScreen(revision, ::refresh, running, updateRequest = updateRequest, onOpenFeedback = { showFeedback = true }, message = { message = it })
+                    else -> SettingsScreen(revision, ::refresh, running, updateRequest = updateRequest, onOpenFeedback = { showFeedback = true }, message = { message = it })
                 }
                 if (showAdd) {
                     AddNodeDialog(onClose = { showAdd = false }, onAdd = { node ->

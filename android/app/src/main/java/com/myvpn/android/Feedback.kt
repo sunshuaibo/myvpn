@@ -3,8 +3,12 @@ package com.myvpn.android
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,23 +17,106 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MailOutline
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.net.URLEncoder
+import java.security.KeyFactory
+import java.security.PublicKey
+import java.security.SecureRandom
+import java.security.spec.MGF1ParameterSpec
+import java.security.spec.RSAPublicKeySpec
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.roundToInt
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.OAEPParameterSpec
+import javax.crypto.spec.PSource
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.*
@@ -38,30 +125,237 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.net.URLEncoder
-import java.security.KeyFactory
-import java.security.PublicKey
-import java.security.SecureRandom
-import java.security.spec.MGF1ParameterSpec
-import java.security.spec.RSAPublicKeySpec
-import java.util.Base64
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.OAEPParameterSpec
-import javax.crypto.spec.PSource
-import javax.crypto.spec.SecretKeySpec
-import java.util.concurrent.TimeUnit
+
+// ───────────────────────── 视觉规范（design/feedback-chat-ui） ─────────────────────────
 
 private val FBg = Color(0xFF050807)
 private val FCard = Color(0xFF0D1412)
-private val FLine = Color(0xFF22332D)
-private val FText = Color(0xFFEAF5EF)
-private val FMuted = Color(0xFF8FA59B)
+private val FMuted = Color(0xFF8FA39B)
 private val FAccent = Color(0xFF3BE3A4)
-private val FUserBubble = Color(0xFF49E1AE)
-private val FAdminBubble = Color(0xFF16221E)
+private val FAccentBright = Color(0xFF7EF2C4)
+private val FUserStart = Color(0xFF5EECB6)
+private val FUserEnd = Color(0xFF31D898)
+private val FUserInk = Color(0xFF042017)
+private val FAdminStart = Color(0xFF18221F)
+private val FAdminEnd = Color(0xFF111A17)
+private val FAdminText = Color(0xFFD7E6DF)
+private val FAdminLabel = Color(0xFF7DA18F)
+private val FAdminLine = Color(0x1AB0E0D0)
+private val FInputBg = Color(0xFF0F1714)
+private val FInputLine = Color(0x21B0E0D0)
+private val FPlaceholder = Color(0xFF6B8478)
+private val FFooter = Color(0xFF4D6358)
+private val FGold = Color(0xFFD1BB78)
+private val FGoldBg = Color(0x14EEBE5C)
+private val FGoldLine = Color(0x29EEBE5C)
+private val FDiagBg = Color(0xFF101826)
+private val FDiagLine = Color(0x26818DFF)
+private val FDiagTitle = Color(0xFFDCE5FF)
+private val FDiagText = Color(0xFFAAB8D9)
+private val FDiagIcon = Color(0xFFB8C3FF)
+private val FDanger = Color(0xFFFF8B8B)
+
+/** 会话页 WebSocket 的真实连接状态；没有后端数据时不伪造「管理员在线」。 */
+private enum class FbSocketState { Idle, Connecting, Connected, Disconnected }
+
+private val FEncryptionWarn = Color(0xFFEEBE5C)
+
+private data class FbEncryptionInfo(val title: String, val detail: String, val tint: Color)
+
+private data class FbPendingSubmit(
+    val category: Int, val description: String, val contact: String,
+    val image: Pair<ByteArray, String>?, val plainReason: String,
+)
+
+/** 表单里的「消息加密」状态：绝不让端到端加密在用户不知情时退化成服务器加密。 */
+private fun fbEncryptionInfo(checked: Boolean, error: String?, keyCount: Int, hasImage: Boolean): FbEncryptionInfo = when {
+    !checked -> FbEncryptionInfo(
+        L.t("正在检查加密配置…", "Checking encryption…"),
+        L.t("正在确认管理员端到端加密密钥。", "Confirming the support team's end-to-end encryption key."),
+        FMuted,
+    )
+    error != null -> FbEncryptionInfo(
+        L.t("未启用端到端加密", "End-to-end encryption off"),
+        L.t("无法确认管理员加密密钥：$error。此时提交会以服务器加密存储，管理员可读。", "Couldn't verify the support team's encryption key: $error. Submitting uses server-side encryption that support can read."),
+        FEncryptionWarn,
+    )
+    keyCount == 0 -> FbEncryptionInfo(
+        L.t("未启用端到端加密", "End-to-end encryption off"),
+        L.t("管理员尚未配置加密密钥；消息只能以服务器加密存储，管理员可读。", "Support hasn't configured an encryption key yet. Messages can only use server-side encryption that support can read."),
+        FEncryptionWarn,
+    )
+    hasImage -> FbEncryptionInfo(
+        L.t("本次使用普通加密存储", "Standard encryption for this submission"),
+        L.t("图片附件不支持端到端加密；移除图片后，新反馈会自动启用端到端加密。", "Image attachments don't support end-to-end encryption. Remove the image and your new feedback will be end-to-end encrypted automatically."),
+        FEncryptionWarn,
+    )
+    else -> FbEncryptionInfo(
+        L.t("端到端加密已启用", "End-to-end encryption enabled"),
+        L.t("仅管理员可解密，服务器只保存密文。", "Only support can decrypt it. The server stores ciphertext only."),
+        FAccent,
+    )
+}
+
+private fun fbPlaintextReason(checked: Boolean, error: String?, keyCount: Int, hasImage: Boolean): String = when {
+    error != null -> L.t("无法确认端到端加密是否可用（$error）", "Couldn't confirm whether end-to-end encryption is available ($error)")
+    !checked -> L.t("尚未确认端到端加密配置", "The encryption configuration hasn't been confirmed yet")
+    keyCount == 0 -> L.t("管理员尚未配置加密密钥", "Support hasn't configured an encryption key yet")
+    hasImage -> L.t("图片附件不支持端到端加密", "Image attachments don't support end-to-end encryption")
+    else -> L.t("端到端加密暂不可用", "End-to-end encryption isn't available right now")
+}
+
+private fun fbTypeLabel(name: String): String {
+    if (!L.en) return name
+    return when {
+        name.contains("连接失败") -> "Connection failed"
+        name.contains("速度慢") -> "Slow speed"
+        name.contains("节点不可用") -> "Node unavailable"
+        name.contains("通知问题") -> "Notifications"
+        name == "其他" || name == "其它" -> "Other"
+        else -> name
+    }
+}
+
+/** 诊断信息里的机型：模拟器原始串（"Android SDK built for x86_64" 等）对用户没有意义，统一映射成「Android 模拟器」。 */
+private fun fbDeviceModel(): String {
+    val manufacturer = android.os.Build.MANUFACTURER.orEmpty().trim()
+    val model = android.os.Build.MODEL.orEmpty().trim()
+    val hardware = android.os.Build.HARDWARE.orEmpty()
+    val fingerprint = android.os.Build.FINGERPRINT.orEmpty()
+    val emulator = model.contains("sdk", ignoreCase = true) || model.contains("emulator", ignoreCase = true) ||
+        model.contains("emu64", ignoreCase = true) || hardware.contains("ranchu", ignoreCase = true) ||
+        hardware.contains("goldfish", ignoreCase = true) || fingerprint.startsWith("generic", ignoreCase = true) ||
+        manufacturer.contains("Genymotion", ignoreCase = true)
+    return when {
+        emulator -> L.t("Android 模拟器", "Android Emulator")
+        manufacturer.isBlank() || model.startsWith(manufacturer, ignoreCase = true) -> model.ifBlank { L.t("安卓设备", "Android device") }
+        model.isBlank() -> manufacturer
+        else -> "$manufacturer $model"
+    }
+}
+
+private val FeedbackSocketClient: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(0, TimeUnit.MILLISECONDS)
+    .pingInterval(20, TimeUnit.SECONDS)
+    .build()
+
+/** 展示层兜底：历史记录里可能存着模拟器的原始机型串（"unknown Android SDK built for x86_64"），统一显示成「Android 模拟器」。 */
+private fun fbDisplayDevice(raw: String): String {
+    val value = raw.trim()
+    if (value.isEmpty()) return L.t("安卓设备", "Android device")
+    val lower = value.lowercase(Locale.ROOT)
+    val emulator = lower.contains("android sdk built for") || lower.contains("sdk_gphone") || lower.contains("emulator") ||
+        lower.contains("generic_x86") || lower.contains("goldfish") || lower.contains("ranchu") || lower.contains("android sdk built") ||
+        lower.contains("android 模拟器") || lower.contains("unknown")
+    return when {
+        emulator -> L.t("Android 模拟器", "Android Emulator")
+        lower == "安卓设备" || lower == "android device" -> L.t("安卓设备", "Android device")
+        else -> value
+    }
+}
+
+private fun fbIsChinese(text: String): Boolean = text.any { it.code in 0x4E00..0x9FFF }
+
+/** 传输层/系统异常 → 当前界面语言的人读原因（中文界面不出现英文系统异常，英文界面不出现中文异常）。 */
+private fun fbHumanError(error: Throwable?): String {
+    val raw = error?.message?.trim().orEmpty()
+    val lower = raw.lowercase(Locale.ROOT)
+    return when {
+        error is java.net.SocketTimeoutException || lower.contains("timeout") || lower.contains("timed out") ->
+            L.t("请求超时，请检查网络后重试", "Request timed out. Check your connection and try again.")
+        error is java.net.UnknownHostException || error is java.net.ConnectException || error is java.net.NoRouteToHostException ||
+            lower.contains("failed to connect") || lower.contains("unable to resolve host") || lower.contains("network is unreachable") ->
+            L.t("网络不可用，请检查连接", "Network unavailable. Check your connection.")
+        raw.isEmpty() -> L.t("操作失败，请重试", "Something went wrong. Please try again.")
+        L.en && fbIsChinese(raw) -> "Something went wrong. Please try again."
+        !L.en && !fbIsChinese(raw) -> L.t("操作失败，请重试", "Something went wrong. Please try again.")
+        else -> raw
+    }
+}
+
+/** 服务端错误文案：中文界面直接用；英文界面把已知中文原因映射为英文，未知中文原因退化为通用英文提示，避免中英混排。 */
+private fun fbServerError(text: String, fallback: String): String {
+    if (!fbIsChinese(text)) return if (L.en || fbIsChinese(fallback)) fallback else text
+    if (!L.en) return text
+    return when {
+        text.contains("管理员尚未配置加密密钥") -> "Support hasn't configured an encryption key yet"
+        text.contains("反馈会话不存在") -> "This conversation no longer exists"
+        text.contains("密钥服务") || text.contains("暂不可用") -> "The key service is temporarily unavailable. Please try again later."
+        text.contains("不能超过") || text.contains("超过") && Regex("(\\d+)\\s*MB").containsMatchIn(text) -> {
+            val n = Regex("(\\d+)\\s*MB").find(text)?.groupValues?.getOrNull(1)
+            if (n != null) "Files can't exceed ${n}MB" else "The file is too large"
+        }
+        text.contains("内容为空") -> "The message is empty"
+        text.contains("无效") -> "The request was rejected by the server"
+        else -> "The server couldn't complete the request. Please try again later."
+    }
+}
+
+/** 诊断信息里的「最近一次连接错误」：历史值可能是中文界面时写入的，英文界面展示时按已知词条映射，不留中英混排。 */
+private fun fbLocalizeError(raw: String): String {
+    val value = raw.trim()
+    if (value.isEmpty()) return ""
+    val zhToEn = listOf(
+        "节点握手超时" to "Node handshake timed out",
+        "节点连接超时" to "Node connection timed out",
+        "连接超时" to "Connection timed out",
+        "缺少节点配置" to "Node configuration is missing",
+        "节点配置不完整" to "Node configuration is incomplete",
+        "VPN 启动失败" to "VPN failed to start",
+        "无法启动 VPN 服务" to "Couldn't start the VPN service",
+        "VPN 核心启动超时（20 秒），请查看后台事件" to "VPN core startup timed out (20s)",
+        "设备已被禁用" to "This device has been disabled",
+    )
+    if (L.en) {
+        if (!fbIsChinese(value)) return value
+        for ((zh, en) in zhToEn) if (value.contains(zh)) return en
+        return when {
+            value.contains("超时") -> "Connection timed out"
+            value.contains("失败") -> "Connection failed"
+            else -> "Connection error"
+        }
+    }
+    val enToZh = zhToEn.associate { (zh, en) -> en to zh }
+    return enToZh[value] ?: value
+}
+
+/** 诊断卡正文不截断关键信息：只有「最近错误」过长时数据侧截到 60 字符 + 省略号。 */
+private fun fbShortError(raw: String): String {
+    val value = raw.trim()
+    return if (value.length > 60) value.take(60) + "…" else value
+}
+
+/** 明文提交时持久化的原因（plainReason）按当前界面语言展示：中文创建、英文查看（或反之）也不混排。 */
+private fun fbLocalizeReason(raw: String): String {
+    val value = raw.trim()
+    if (value.isEmpty()) return value
+    val zhToEn = listOf(
+        "图片附件不支持端到端加密" to "Image attachments don't support end-to-end encryption",
+        "管理员尚未配置加密密钥" to "Support hasn't configured an encryption key yet",
+        "尚未确认端到端加密配置" to "The encryption configuration hasn't been confirmed yet",
+        "端到端加密暂不可用" to "End-to-end encryption isn't available right now",
+    )
+    if (L.en) {
+        if (!fbIsChinese(value)) return value
+        for ((zh, en) in zhToEn) if (value == zh) return en
+        val keyErrZh = "无法确认端到端加密是否可用（"
+        if (value.startsWith(keyErrZh) && value.endsWith("）")) {
+            val inner = value.removePrefix(keyErrZh).removeSuffix("）")
+            return "Couldn't confirm whether end-to-end encryption is available (${fbLocalizeError(inner)})"
+        }
+        return "End-to-end encryption isn't available right now"
+    }
+    val enToZh = zhToEn.associate { (zh, en) -> en to zh }
+    enToZh[value]?.let { return it }
+    val keyErrEn = "Couldn't confirm whether end-to-end encryption is available ("
+    if (value.startsWith(keyErrEn) && value.endsWith(")")) {
+        return "无法确认端到端加密是否可用（${value.removePrefix(keyErrEn).removeSuffix(")")}）"
+    }
+    return value
+}
+
+// ───────────────────────── 数据与接口 ─────────────────────────
 
 private data class FbType(val id: Int, val name: String)
 private data class FbThread(
@@ -69,15 +363,18 @@ private data class FbThread(
     val filePermissionImage: Boolean, val filePermissionFile: Boolean, val filePermissionVideo: Boolean,
     val fileMaxMB: Int, val videoMaxMB: Int,
     val lastMessage: String, val unreadAdmin: Int, val updatedAt: String, val encryptionMode: String,
+    val appVersion: String = "", val lastError: String = "", val nodeName: String = "",
 )
 data class FbMessage(
     val id: Int, val sender: String, val body: String, val attachmentUrl: String,
     val attachmentName: String, val attachmentType: String, val createdAt: String, val userReadAt: String?,
     val ciphertext: String, val nonce: String,
+    /** 管理员是否已读（服务端 admin_read_at）：仅用于用户自己气泡上的「已读」回执。 */
+    val adminReadAt: String? = null,
 )
 
 private object FeedbackApi {
-    private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build()
     private val json = "application/json; charset=utf-8".toMediaTypeOrNull()
 
     fun types(): List<FbType> = JSONObject(get("/api/feedback/types")).optJSONArray("items").objects().map { FbType(it.optInt("id"), it.optString("name")) }
@@ -91,36 +388,36 @@ private object FeedbackApi {
         val root = JSONObject(get("/api/feedback/threads/$id?deviceId=${enc(deviceId)}"))
         return thread(root.getJSONObject("thread")) to root.optJSONArray("messages").objects().map(::message)
     }
-    fun create(deviceId: String, categoryId: Int, description: String, contact: String, image: Pair<ByteArray, String>?): Int {
+    fun create(deviceId: String, categoryId: Int, description: String, contact: String, image: Pair<ByteArray, String>?, appVersion: String): Int {
         val base = JSONObject().put("deviceId", deviceId).put("categoryId", categoryId).put("description", description).put("contact", contact)
             .put("platform", "android").put("appVersion", appVersion)
-            .put("deviceModel", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+            .put("deviceModel", fbDeviceModel())
             .put("nodeName", Store.selected()?.name ?: "").put("lastError", VpnState.error.value ?: "")
         val request = if (image == null) {
             Request.Builder().url(Net.BACKEND + "/api/feedback/threads").post(base.toString().toRequestBody(json)).build()
         } else {
             val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
-            for ((key, value) in listOf("deviceId" to deviceId, "categoryId" to categoryId.toString(), "description" to description, "contact" to contact, "platform" to "android", "appVersion" to appVersion, "deviceModel" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", "nodeName" to (Store.selected()?.name ?: ""), "lastError" to (VpnState.error.value ?: ""))) multipart.addFormDataPart(key, value)
+            for ((key, value) in listOf("deviceId" to deviceId, "categoryId" to categoryId.toString(), "description" to description, "contact" to contact, "platform" to "android", "appVersion" to appVersion, "deviceModel" to fbDeviceModel(), "nodeName" to (Store.selected()?.name ?: ""), "lastError" to (VpnState.error.value ?: ""))) multipart.addFormDataPart(key, value)
             multipart.addFormDataPart("file", image.second, image.first.toRequestBody("image/jpeg".toMediaTypeOrNull()))
             Request.Builder().url(Net.BACKEND + "/api/feedback/threads").post(multipart.build()).build()
         }
         val response = http.newCall(request).execute()
         val text = response.use { it.body?.string() ?: "{}" }
-        val root = runCatching { JSONObject(text) }.getOrElse { error("提交失败（${response.code}）") }
-        if (!response.isSuccessful) error(root.optString("message", "提交失败（${response.code}）"))
-        return root.optJSONObject("thread")?.optInt("id") ?: error(root.optString("message", "提交失败"))
+        if (!response.isSuccessful) error(errorMessage(text, L.t("提交失败（${response.code}）", "Could not submit (${response.code})")))
+        val root = runCatching { JSONObject(text) }.getOrElse { error(L.t("提交失败（${response.code}）", "Could not submit (${response.code})")) }
+        return root.optJSONObject("thread")?.optInt("id") ?: error(errorMessage(text, L.t("提交失败", "Could not submit")))
     }
     fun send(id: Int, deviceId: String, body: String, attachment: Pair<ByteArray, String>?, mime: String) {
         if (attachment == null) {
             val payload = JSONObject().put("deviceId", deviceId).put("body", body).toString().toRequestBody(json)
             val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$id/messages").post(payload).build()
-            http.newCall(request).execute().use { if (!it.isSuccessful) error("发送失败") }
+            http.newCall(request).execute().use { if (!it.isSuccessful) error(serverMessage(it, L.t("发送失败", "Could not send"))) }
             return
         }
         val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("deviceId", deviceId).addFormDataPart("body", body)
             .addFormDataPart("file", attachment.second, attachment.first.toRequestBody(mime.toMediaTypeOrNull())).build()
         val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$id/messages").post(multipart).build()
-        http.newCall(request).execute().use { if (!it.isSuccessful) error("发送失败") }
+        http.newCall(request).execute().use { if (!it.isSuccessful) error(serverMessage(it, L.t("发送失败", "Could not send"))) }
     }
     fun read(id: Int, deviceId: String) {
         val payload = JSONObject().put("deviceId", deviceId).toString().toRequestBody(json)
@@ -129,41 +426,78 @@ private object FeedbackApi {
     }
     fun adminE2EEKeys(): List<Pair<Int, String>> {
         val arr = JSONObject(get("/api/feedback/e2ee/keys")).optJSONArray("items") ?: return emptyList()
-        return (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { obj -> obj.optInt("id") to obj.optString("publicKey") } }
+        // 只统计「真的能用来加密」的密钥：缺 id / 缺 JWK 的条目不算可用密钥，避免表单显示已启用、提交时才失败。
+        return (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = obj.optInt("id")
+            val pub = obj.optString("publicKey")
+            if (id <= 0 || obj.optBoolean("revoked", false) || pub.isBlank()) return@mapNotNull null
+            val jwk = runCatching { JSONObject(pub) }.getOrNull() ?: return@mapNotNull null
+            if (jwk.optString("n").isBlank() || jwk.optString("e").isBlank()) return@mapNotNull null
+            id to pub
+        }
     }
-    fun createE2EE(deviceId: String, categoryId: Int, description: String, contact: String, aes: SecretKey): Int {
+    fun createE2EE(deviceId: String, categoryId: Int, description: String, contact: String, aes: SecretKey, appVersion: String): Int {
         val envelopes = E2EECrypto.envelopes(aes)
         val payload = JSONObject().put("deviceId", deviceId).put("categoryId", categoryId).put("contact", contact)
-            .put("platform", "android").put("appVersion", "1.0.42").put("deviceModel", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+            .put("platform", "android").put("appVersion", appVersion).put("deviceModel", fbDeviceModel())
             .put("nodeName", Store.selected()?.name ?: "").put("lastError", VpnState.error.value ?: "")
             .put("envelopes", envelopes)
         val (cipher, nonce) = E2EECrypto.encryptWith(aes, description); payload.put("ciphertext", cipher).put("nonce", nonce)
         val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/e2ee").post(payload.toString().toRequestBody(json)).build()
-        val root = JSONObject(http.newCall(request).execute().use { it.body?.string() ?: "{}" })
-        return root.optJSONObject("thread")?.optInt("id") ?: error("创建加密反馈失败")
+        val text = http.newCall(request).execute().use { it.body?.string() ?: "{}" }
+        val root = runCatching { JSONObject(text) }.getOrNull()
+        return root?.optJSONObject("thread")?.optInt("id")?.takeIf { it > 0 } ?: error(errorMessage(text, L.t("创建加密反馈失败", "Could not create encrypted feedback")))
     }
     fun enableE2EE(threadId: Int, deviceId: String, envelopes: JSONArray) {
         val payload = JSONObject().put("deviceId", deviceId).put("envelopes", envelopes).toString().toRequestBody(json)
         val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$threadId/e2ee").post(payload).build()
-        http.newCall(request).execute().use { if (!it.isSuccessful) error("开启端到端加密失败：${it.code}") }
+        http.newCall(request).execute().use { if (!it.isSuccessful) error(serverMessage(it, L.t("开启端到端加密失败", "Could not enable end-to-end encryption"))) }
     }
     fun sendEncrypted(threadId: Int, deviceId: String, ciphertext: String, nonce: String) {
         val payload = JSONObject().put("deviceId", deviceId).put("ciphertext", ciphertext).put("nonce", nonce).toString().toRequestBody(json)
         val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$threadId/messages").post(payload).build()
-        http.newCall(request).execute().use { if (!it.isSuccessful) error("发送失败：${it.code}") }
+        http.newCall(request).execute().use { if (!it.isSuccessful) error(serverMessage(it, L.t("发送失败", "Could not send"))) }
+    }
+    private fun serverMessage(response: Response, fallback: String): String {
+        val text = runCatching { response.body?.string() }.getOrNull().orEmpty()
+        return errorMessage(text, "$fallback（${response.code}）")
+    }
+    /** 后端既可能返回 {message}，也可能返回 {error:{message}}；两种都取到可读原因。 */
+    private fun errorMessage(text: String, fallback: String): String {
+        val root = runCatching { JSONObject(text) }.getOrNull()
+        val direct = root?.optString("message").orEmpty().takeIf { it.isNotBlank() }
+        val nested = root?.optJSONObject("error")?.optString("message").orEmpty().takeIf { it.isNotBlank() }
+        return fbServerError(direct ?: nested ?: fallback, fallback)
     }
     private fun get(path: String): String {
         val request = Request.Builder().url(Net.BACKEND + path).build()
-        return http.newCall(request).execute().use { if (!it.isSuccessful) error("请求失败：${it.code}"); it.body?.string() ?: "{}" }
+        return http.newCall(request).execute().use { response ->
+            val text = response.body?.string() ?: "{}"
+            if (!response.isSuccessful) error(errorMessage(text, "HTTP ${response.code}"))
+            text
+        }
     }
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
     private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
-    private fun thread(o: JSONObject) = FbThread(o.optInt("id"), o.optString("categoryName"), o.optString("deviceModel"), o.optString("status"), o.optBoolean("filePermissionImage"), o.optBoolean("filePermissionFile"), o.optBoolean("filePermissionVideo"), o.optInt("fileMaxMB", 5), o.optInt("videoMaxMB", 30), o.optString("lastMessage"), o.optInt("unreadAdmin"), o.optString("updatedAt"), o.optString("encryptionMode", "server"))
-    private fun message(o: JSONObject) = FbMessage(o.optInt("id"), o.optString("sender"), o.optString("body"), o.optString("attachmentUrl"), o.optString("attachmentName"), o.optString("attachmentType"), o.optString("createdAt"), if (o.isNull("userReadAt")) null else o.optString("userReadAt"), o.optString("ciphertext"), o.optString("nonce"))
-    private val appVersion: String get() = "1.0.42"
+    private fun thread(o: JSONObject) = FbThread(
+        o.optInt("id"), o.optString("categoryName"), o.optString("deviceModel"), o.optString("status"),
+        o.optBoolean("filePermissionImage"), o.optBoolean("filePermissionFile"), o.optBoolean("filePermissionVideo"),
+        o.optInt("fileMaxMB", 5), o.optInt("videoMaxMB", 30), o.optString("lastMessage"), o.optInt("unreadAdmin"),
+        o.optString("updatedAt"), o.optString("encryptionMode", "server"),
+        appVersion = o.optString("appVersion"), lastError = o.optString("lastError"), nodeName = o.optString("nodeName"),
+    )
+    private fun message(o: JSONObject) = FbMessage(
+        o.optInt("id"), o.optString("sender"), o.optString("body"), o.optString("attachmentUrl"), o.optString("attachmentName"),
+        o.optString("attachmentType"), o.optString("createdAt"), if (o.isNull("userReadAt")) null else o.optString("userReadAt"),
+        o.optString("ciphertext"), o.optString("nonce"),
+        adminReadAt = if (o.isNull("adminReadAt")) null else o.optString("adminReadAt").takeIf { it.isNotBlank() },
+    )
 }
 
 object E2EECrypto {
+    const val NO_KEY_BODY = "[端到端加密消息，本机密钥不可用]"
+    const val DECRYPT_FAILED_BODY = "[无法解密该消息]"
     private val b64 = Base64.getEncoder(); private val b64d = Base64.getDecoder(); private val b64url = Base64.getUrlDecoder()
     private fun rawPublic(key: String): PublicKey {
         val jwk = JSONObject(key)
@@ -177,7 +511,7 @@ object E2EECrypto {
     }
     fun generateAes(): SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     fun envelopes(key: SecretKey): JSONArray {
-        val admins = FeedbackApi.adminE2EEKeys(); if (admins.isEmpty()) error("管理员尚未配置加密密钥")
+        val admins = FeedbackApi.adminE2EEKeys(); if (admins.isEmpty()) error(L.t("管理员尚未配置加密密钥", "Support hasn't configured an encryption key yet"))
         val envelopes = JSONArray()
         for ((id, pub) in admins) {
             val encrypted = rsaCipher(Cipher.ENCRYPT_MODE, rawPublic(pub)).doFinal(key.encoded)
@@ -185,163 +519,1049 @@ object E2EECrypto {
         }
         return envelopes
     }
-    fun store(context: Context, threadId: Int, key: SecretKey) { context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).edit().putString("thread_$threadId", b64.encodeToString(key.encoded)).apply() }
+    /** 会话密钥落盘用 commit：创建加密会话成功后必须立刻持久化，进程随后被杀也不能丢（丢了就再也解不开）。 */
+    fun store(context: Context, threadId: Int, key: SecretKey) { context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).edit().putString("thread_$threadId", b64.encodeToString(key.encoded)).commit() }
     fun enable(context: Context, threadId: Int, deviceId: String, key: SecretKey) { FeedbackApi.enableE2EE(threadId, deviceId, envelopes(key)); store(context, threadId, key) }
     fun encryptWith(key: SecretKey, text: String): Pair<String, String> {
         val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
         return b64.encodeToString(c.doFinal(text.toByteArray(Charsets.UTF_8))) to b64.encodeToString(iv)
     }
-    private fun keyFor(context: Context, threadId: Int): SecretKey? { val s = context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).getString("thread_$threadId", null) ?: return null; return SecretKeySpec(b64d.decode(s), "AES") }
+    private fun keyFor(context: Context, threadId: Int): SecretKey? {
+        val s = context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).getString("thread_$threadId", null) ?: return null
+        return runCatching { SecretKeySpec(b64d.decode(s), "AES") }.getOrNull()
+    }
     fun encrypt(context: Context, threadId: Int, text: String): Pair<String, String> {
-        val key = keyFor(context, threadId) ?: error("本机缺少会话密钥，无法加密")
+        val key = keyFor(context, threadId) ?: error(L.t("本机缺少会话密钥，无法加密", "This device doesn't have the key for this conversation."))
         val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
         return b64.encodeToString(c.doFinal(text.toByteArray(Charsets.UTF_8))) to b64.encodeToString(iv)
     }
     fun decrypt(context: Context, threadId: Int, list: List<FbMessage>): List<FbMessage> {
-        val key = keyFor(context, threadId); if (key == null) return list.map { if (it.ciphertext.isNotEmpty()) it.copy(body = "[端到端加密消息，本机密钥不可用]") else it }
-        return list.map { m -> if (m.ciphertext.isEmpty()) m else runCatching { val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, b64d.decode(m.nonce))); m.copy(body = String(c.doFinal(b64d.decode(m.ciphertext)), Charsets.UTF_8)) }.getOrElse { m.copy(body = "[无法解密该消息]") } }
+        val key = keyFor(context, threadId); if (key == null) return list.map { if (it.ciphertext.isNotEmpty()) it.copy(body = NO_KEY_BODY) else it }
+        return list.map { m -> if (m.ciphertext.isEmpty()) m else runCatching { val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, b64d.decode(m.nonce))); m.copy(body = String(c.doFinal(b64d.decode(m.ciphertext)), Charsets.UTF_8)) }.getOrElse { m.copy(body = DECRYPT_FAILED_BODY) } }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+// ───────────────────────── 时间、附件与图片加载 ─────────────────────────
+
+private fun parseServerInstant(value: String): ZonedDateTime? {
+    if (value.isBlank()) return null
+    return runCatching { OffsetDateTime.parse(value).atZoneSameInstant(ZoneId.systemDefault()) }.getOrNull()
+}
+
+private fun formatClock(value: String): String {
+    val zoned = parseServerInstant(value) ?: return ""
+    return zoned.format(DateTimeFormatter.ofPattern("HH:mm"))
+}
+
+private fun formatDayChip(value: String): String {
+    val zoned = parseServerInstant(value) ?: return ""
+    val date = zoned.toLocalDate()
+    val today = java.time.LocalDate.now()
+    val hm = zoned.format(DateTimeFormatter.ofPattern("HH:mm"))
+    return when {
+        date == today -> L.t("今天 $hm", "Today $hm")
+        date == today.minusDays(1) -> L.t("昨天 $hm", "Yesterday $hm")
+        date.year == today.year -> L.t(
+            "${date.monthValue}月${date.dayOfMonth}日 $hm",
+            date.format(DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)) + " $hm"
+        )
+        else -> L.t(
+            "${date.year}年${date.monthValue}月${date.dayOfMonth}日 $hm",
+            date.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ENGLISH)) + " $hm"
+        )
+    }
+}
+
+private fun formatAttachmentSize(bytes: Int): String = when {
+    bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024 -> "${bytes / 1024} KB"
+    else -> "$bytes B"
+}
+
+private object FeedbackImageCache {
+    private val cache = object : android.util.LruCache<String, Bitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+    fun get(url: String): Bitmap? = cache.get(url)
+    fun put(url: String, bitmap: Bitmap) { cache.put(url, bitmap) }
+}
+
+private fun loadFeedbackBitmap(url: String): Bitmap {
+    val bytes = java.net.URL(url).openStream().use { it.readBytes() }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    val maxDim = 1600
+    while (bounds.outWidth > 0 && bounds.outHeight > 0 && (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim)) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: error("decode failed")
+}
+
+// ───────────────────────── 会话页 ─────────────────────────
+
 @Composable
 fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     val context = LocalContext.current
     val deviceId = remember { DeviceHeartbeat.deviceId(context) }
+    val appVersion = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.42"
+    }
     var types by remember { mutableStateOf<List<FbType>>(emptyList()) }
     var threads by remember { mutableStateOf<List<FbThread>>(emptyList()) }
-    var activeId by remember { mutableStateOf(initialThreadId) }
+    var activeId by remember { mutableIntStateOf(initialThreadId) }
     var activeThread by remember { mutableStateOf<FbThread?>(null) }
     var messages by remember { mutableStateOf<List<FbMessage>>(emptyList()) }
-    var showNew by remember { mutableStateOf(initialThreadId == 0) }
+    var showNew by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var slowLoad by remember { mutableStateOf(false) }
+    var loadFailed by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var reply by remember { mutableStateOf("") }
-    var typing by remember { mutableStateOf(false) }
     var attachedImage by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
     var attachedFile by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
     var attachedVideo by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
     var attachedMime by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var formImage by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
+    var e2eeChecked by remember { mutableStateOf(false) }
+    var e2eeKeyCount by remember { mutableIntStateOf(0) }
+    var e2eeStatusError by remember { mutableStateOf<String?>(null) }
+    var pendingPlain by remember { mutableStateOf<FbPendingSubmit?>(null) }
+    var plainReason by remember { mutableStateOf<String?>(null) }
+    var adminTyping by remember { mutableStateOf(false) }
     var socket by remember { mutableStateOf<WebSocket?>(null) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var socketState by remember { mutableStateOf(FbSocketState.Idle) }
+    var socketGeneration by remember { mutableIntStateOf(0) }
+    var reconnectTick by remember { mutableIntStateOf(0) }
+    var diagnosticsOpen by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
-    suspend fun reload() { withContext(Dispatchers.IO) { runCatching { FeedbackApi.threads(deviceId) }.onSuccess { threads = it }.onFailure { error = it.message } } }
+    fun clearAttachment() { attachedImage = null; attachedFile = null; attachedVideo = null; attachedMime = "" }
+
+    suspend fun refreshE2EEStatus() {
+        e2eeChecked = false
+        e2eeStatusError = null
+        val result = withContext(Dispatchers.IO) { runCatching { FeedbackApi.adminE2EEKeys() } }
+        result.onSuccess { e2eeKeyCount = it.size; e2eeStatusError = null }
+            .onFailure { e2eeKeyCount = 0; e2eeStatusError = fbHumanError(it) }
+        e2eeChecked = true
+    }
+
     suspend fun openThread(id: Int) {
-        withContext(Dispatchers.IO) { runCatching { FeedbackApi.threadDetail(id, deviceId) } }.onSuccess { (t, m) ->
-            val plain = withContext(Dispatchers.IO) { if (t.encryptionMode == "e2ee") E2EECrypto.decrypt(context, id, m) else m }
-            activeId = id; activeThread = t; messages = plain; showNew = false; error = null
+        val result = withContext(Dispatchers.IO) { runCatching { FeedbackApi.threadDetail(id, deviceId) } }
+        result.onSuccess { (serverThread, items) ->
+            // 加密标识以服务端 encryptionMode 为准；若历史数据漏标但消息已带密文，同样按端到端加密处理并显示标识
+            val encrypted = serverThread.encryptionMode == "e2ee" || items.any { it.ciphertext.isNotBlank() }
+            val thread = if (encrypted && serverThread.encryptionMode != "e2ee") serverThread.copy(encryptionMode = "e2ee") else serverThread
+            val plain = withContext(Dispatchers.IO) { if (encrypted) E2EECrypto.decrypt(context, id, items) else items }
+            val switched = activeId != id
+            if (switched) { reply = ""; clearAttachment() }
+            activeId = id; activeThread = thread; messages = plain; showNew = false; loading = false; loadFailed = false; error = null
+            adminTyping = false
+            // 普通（服务器加密）会话：如果创建时是用户确认过「不使用端到端加密」的，保留当时的原因，在流末尾说明。
+            plainReason = if (encrypted) null else runCatching {
+                context.getSharedPreferences("feedback_plain", Context.MODE_PRIVATE).getString("reason_$id", null)
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            // 权限被回收或会话切换为端到端加密时，丢弃不再允许发送的待发附件
+            if (thread.encryptionMode == "e2ee" || !thread.filePermissionImage) attachedImage = null
+            if (thread.encryptionMode == "e2ee" || !thread.filePermissionFile) attachedFile = null
+            if (thread.encryptionMode == "e2ee" || !thread.filePermissionVideo) attachedVideo = null
             withContext(Dispatchers.IO) { runCatching { FeedbackApi.read(id, deviceId) } }
-        }.onFailure { error = it.message }
-    }
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { runCatching { FeedbackApi.types() }.onSuccess { types = it }.onFailure { error = it.message } }
-        reload(); if (initialThreadId > 0) openThread(initialThreadId) else if (threads.isNotEmpty()) openThread(threads.first().id)
-    }
-    LaunchedEffect(activeId, showNew) {
-        socket?.close(1000, null); socket = null
-        if (activeId <= 0 || showNew) return@LaunchedEffect
-        val ticket = withContext(Dispatchers.IO) { runCatching { FeedbackApi.ticket(deviceId) }.getOrNull() } ?: return@LaunchedEffect
-        val base = Net.BACKEND.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
-        val request = Request.Builder().url("$base/ws/feedback?ticket=${URLEncoder.encode(ticket, "UTF-8")}").build()
-        val ws = OkHttpClient().newWebSocket(request, object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                val data = runCatching { JSONObject(text) }.getOrNull() ?: return
-                when (data.optString("type")) {
-                    "message.new" -> if (data.optInt("threadId") == activeId) scope.launch { openThread(activeId) }
-                    "thread.read" -> if (data.optInt("threadId") == activeId) scope.launch { openThread(activeId) }
-                    "thread.permissions" -> if (data.optInt("threadId") == activeId) scope.launch { openThread(activeId) }
-                }
-            }
-        })
-        socket = ws
-    }
-    LaunchedEffect(activeId, showNew, socket) {
-        if (activeId <= 0 || showNew || socket == null) return@LaunchedEffect
-        while (true) {
-            socket?.send(JSONObject().put("type", "presence").put("threadId", activeId).put("inChat", true).toString())
-            kotlinx.coroutines.delay(5000)
+        }.onFailure {
+            loading = false
+            error = fbHumanError(it)
+            if (activeThread == null) loadFailed = true
         }
     }
-    DisposableEffect(Unit) { onDispose { socket?.send(JSONObject().put("type", "presence").put("threadId", activeId).put("inChat", false).toString()); socket?.close(1000, null) } }
 
-    MaterialTheme(colorScheme = darkColorScheme(background = FBg, surface = FCard, primary = FAccent, onPrimary = Color(0xFF041D14))) {
-        Scaffold(containerColor = FBg, topBar = { TopAppBar(title = { Text(if (showNew) L.t("问题反馈", "Feedback") else L.t("反馈会话", "Conversation")) }, navigationIcon = { TextButton(onClick = onClose) { Text(L.t("返回", "Back"), color = FAccent) } }, colors = TopAppBarDefaults.topAppBarColors(containerColor = FBg, titleContentColor = FText)) }) { padding ->
-            Column(Modifier.padding(padding).fillMaxSize().background(FBg)) {
-                error?.let { Text(it, color = Color(0xFFFF9B9B), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
-                if (showNew) {
-                    NewFeedbackForm(context, types, onCancel = { if (threads.isNotEmpty()) { showNew = false } else onClose() }, onSubmit = { category, description, contact, image ->
+    fun submitMessage() {
+        val thread = activeThread ?: return
+        if (sending) return
+        if (socketState != FbSocketState.Connected) {
+            error = L.t("连接已断开，正在重连…", "Disconnected · Reconnecting…")
+            return
+        }
+        val body = reply.trim()
+        val attachment = attachedImage ?: attachedFile ?: attachedVideo
+        if (body.isEmpty() && attachment == null) return
+        sending = true; error = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (thread.encryptionMode == "e2ee") {
+                        if (attachment != null) error(L.t("端到端加密会话暂不支持附件", "Attachments aren't available in end-to-end encrypted chats"))
+                        val (cipher, nonce) = E2EECrypto.encrypt(context, thread.id, body)
+                        FeedbackApi.sendEncrypted(thread.id, deviceId, cipher, nonce)
+                    } else {
+                        FeedbackApi.send(thread.id, deviceId, body, attachment, attachedMime)
+                    }
+                }
+            }
+            sending = false
+            result.onSuccess {
+                reply = ""; clearAttachment()
+                runCatching { socket?.send(JSONObject().put("type", "typing").put("threadId", thread.id).put("isTyping", false).toString()) }
+                openThread(thread.id)
+            }.onFailure { error = L.t("发送失败：", "Couldn't send: ") + fbHumanError(it) }
+        }
+    }
+
+    // 系统照片选择器（单张，只读用户选中的那一张）；不再用宽泛的 GetContent("image/*")
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { prepareFeedbackImage(context, uri) } }
+            result.onSuccess { attachedImage = it; attachedFile = null; attachedVideo = null; attachedMime = "image/jpeg"; error = null }
+                .onFailure { error = fbHumanError(it) }
+        }
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val limitMB = activeThread?.fileMaxMB ?: 5
+                    val item = readFeedbackFile(context, uri, limitMB.toLong() * 1024L * 1024L, L.t("文件不能超过 ${limitMB}MB", "File can't exceed ${limitMB}MB"))
+                    Triple(item.first, item.second, context.contentResolver.getType(uri) ?: "application/octet-stream")
+                }
+            }
+            result.onSuccess { (bytes, name, mime) ->
+                attachedFile = bytes to name; attachedImage = null; attachedVideo = null; attachedMime = mime; error = null
+            }.onFailure { error = fbHumanError(it) }
+        }
+    }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val limitMB = activeThread?.videoMaxMB ?: 30
+                    val item = readFeedbackFile(context, uri, limitMB.toLong() * 1024L * 1024L, L.t("视频不能超过 ${limitMB}MB", "Video can't exceed ${limitMB}MB"))
+                    val rawMime = context.contentResolver.getType(uri) ?: "video/mp4"
+                    // 后端只识别 mp4 / quicktime / webm 三种视频类型；其余编码统一按 QuickTime 归类
+                    val mime = when (rawMime) {
+                        "video/mp4", "video/webm", "video/quicktime" -> rawMime
+                        else -> "video/quicktime"
+                    }
+                    val ext = when (mime) { "video/mp4" -> "mp4"; "video/webm" -> "webm"; else -> "mov" }
+                    val name = if (mime == rawMime) item.second else "video.$ext"
+                    Triple(item.first, name, mime)
+                }
+            }
+            result.onSuccess { (bytes, name, mime) ->
+                attachedVideo = bytes to name; attachedImage = null; attachedFile = null; attachedMime = mime; error = null
+            }.onFailure { error = fbHumanError(it) }
+        }
+    }
+
+    suspend fun loadInitial() {
+        loading = true; slowLoad = false; loadFailed = false; error = null
+        val typesResult = withContext(Dispatchers.IO) { runCatching { FeedbackApi.types() } }
+        val threadsResult = withContext(Dispatchers.IO) { runCatching { FeedbackApi.threads(deviceId) } }
+        typesResult.onSuccess { types = it }
+        threadsResult.onSuccess { threads = it }
+        if (typesResult.isFailure || threadsResult.isFailure) {
+            error = fbHumanError(typesResult.exceptionOrNull() ?: threadsResult.exceptionOrNull())
+            loading = false; loadFailed = true
+            return
+        }
+        when {
+            initialThreadId > 0 -> openThread(initialThreadId)
+            threads.isNotEmpty() -> openThread(threads.first().id)
+            // 没有任何会话是「欢迎空态」，不是错误：停下来让用户看到「遇到问题了吗？ + 新建问题反馈」，不自动跳进表单
+            else -> { showNew = false; activeId = 0; activeThread = null; messages = emptyList(); loading = false }
+        }
+    }
+
+    fun performSubmit(request: FbPendingSubmit, useE2EE: Boolean) {
+        if (submitting) return
+        submitting = true; error = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (useE2EE) {
+                        if (request.image != null) error(L.t("图片附件不支持端到端加密", "Image attachments don't support end-to-end encryption"))
+                        // 加密链路的任何一步失败都不回退明文：直接报「加密失败，请重试」，让用户重试或显式选择普通提交
+                        val aes = runCatching { E2EECrypto.generateAes() }.getOrElse { error(L.t("加密失败，请重试", "Encryption failed. Please try again.")) }
+                        val id = FeedbackApi.createE2EE(deviceId, request.category, request.description, request.contact, aes, appVersion)
+                        E2EECrypto.store(context, id, aes)
+                        id
+                    } else {
+                        val id = FeedbackApi.create(deviceId, request.category, request.description, request.contact, request.image, appVersion)
+                        if (request.plainReason.isNotBlank()) {
+                            runCatching {
+                                context.getSharedPreferences("feedback_plain", Context.MODE_PRIVATE).edit().putString("reason_$id", request.plainReason).apply()
+                            }
+                        }
+                        id
+                    }
+                }
+            }
+            submitting = false
+            result.onSuccess { id ->
+                formImage = null
+                withContext(Dispatchers.IO) { runCatching { FeedbackApi.threads(deviceId) } }.onSuccess { threads = it }
+                openThread(id)
+            }.onFailure {
+                error = L.t("提交失败：", "Couldn't submit: ") + fbHumanError(it)
+                if (useE2EE) refreshE2EEStatus()
+            }
+        }
+    }
+
+    fun openNewFeedback() {
+        showNew = true; activeId = 0; activeThread = null; messages = emptyList(); reply = ""; formImage = null
+        clearAttachment(); error = null; loadFailed = false; pendingPlain = null
+        scope.launch {
+            refreshE2EEStatus()
+            val refreshed = withContext(Dispatchers.IO) { runCatching { FeedbackApi.types() } }
+            refreshed.onSuccess { if (it.isNotEmpty()) types = it }.onFailure { if (types.isEmpty()) error = fbHumanError(it) }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        loadInitial()
+        refreshE2EEStatus()
+    }
+    LaunchedEffect(loading) {
+        if (loading) {
+            delay(10_000)
+            if (loading) slowLoad = true
+        } else slowLoad = false
+    }
+
+    // 实时会话：带自动重连的 WebSocket 连接；只在当前会话页存活
+    LaunchedEffect(activeId, showNew, reconnectTick) {
+        val generation = socketGeneration + 1
+        socketGeneration = generation
+        if (activeId <= 0 || showNew) {
+            socketState = FbSocketState.Idle
+            return@LaunchedEffect
+        }
+        val threadId = activeId
+        var attempt = 0
+        var current: WebSocket? = null
+        try {
+            while (isActive) {
+                socketState = FbSocketState.Connecting
+                val ticket = withContext(Dispatchers.IO) { runCatching { FeedbackApi.ticket(deviceId) }.getOrNull() }
+                if (ticket.isNullOrBlank()) {
+                    socketState = FbSocketState.Disconnected
+                    delay(minOf(10_000L, 1_000L shl minOf(attempt, 3)))
+                    attempt++
+                    continue
+                }
+                val base = Net.BACKEND.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+                val request = Request.Builder().url("$base/ws/feedback?ticket=${URLEncoder.encode(ticket, "UTF-8")}").build()
+                val closed = CompletableDeferred<Unit>()
+                val ws = FeedbackSocketClient.newWebSocket(request, object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
                         scope.launch {
-                            sending = true; error = null
-                            val result = withContext(Dispatchers.IO) { runCatching {
-                                if (image == null && FeedbackApi.adminE2EEKeys().isNotEmpty()) {
-                                    val aes = E2EECrypto.generateAes()
-                                    val id = FeedbackApi.createE2EE(deviceId, category, description, contact, aes)
-                                    E2EECrypto.store(context, id, aes); id
-                                } else FeedbackApi.create(deviceId, category, description, contact, image)
-                            } }
-                            sending = false
-                            result.onSuccess { id -> reload(); openThread(id) }.onFailure { error = it.message }
+                            if (socketGeneration == generation) {
+                                socket = webSocket
+                                socketState = FbSocketState.Connected
+                                attempt = 0
+                            }
                         }
-                    }, sending = sending)
-                } else if (activeThread != null) {
-                    val thread = activeThread!!
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${thread.categoryName} · ${thread.deviceModel}" + if (thread.encryptionMode == "e2ee") "  🔒 端到端加密" else "", color = FText, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { showNew = true; activeId = 0; activeThread = null; messages = emptyList() }) { Text(L.t("新建反馈", "New feedback"), color = FAccent, fontSize = 12.sp) }
                     }
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        items(messages, key = { it.id }) { message ->
-                            val mine = message.sender == "user"
-                            Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-                                Column(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(14.dp)).background(if (mine) FUserBubble else FAdminBubble).padding(horizontal = 12.dp, vertical = 9.dp)) {
-                                    if (message.body.isNotBlank()) Text(message.body, color = if (mine) Color(0xFF042017) else FText, fontSize = 13.sp, lineHeight = 19.sp)
-                                    if (message.attachmentUrl.isNotBlank()) {
-                                        if (message.attachmentType == "image") RemoteFeedbackImage(Net.BACKEND + message.attachmentUrl)
-                                        else Text("附件：${message.attachmentName}", color = Color(0xFFB9D8FF), fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
-                                    }
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val data = runCatching { JSONObject(text) }.getOrNull() ?: return
+                        when (data.optString("type")) {
+                            "message.new", "thread.read", "thread.permissions", "thread.e2ee" -> {
+                                val incomingThread = data.optInt("threadId")
+                                if (incomingThread == threadId) scope.launch {
+                                    if (socketGeneration == generation) openThread(incomingThread)
                                 }
-                                Text((if (mine) L.t("我", "Me") else L.t("管理员", "Admin")) + " · " + message.createdAt.take(16).replace("T", " "), color = FMuted, fontSize = 9.sp, modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp))
+                            }
+                            // 管理员「正在输入」：服务端若向设备侧广播 typing 事件就展示；没有该事件时保持静默，不伪造。
+                            "typing", "thread.typing" -> {
+                                val incomingThread = data.optInt("threadId")
+                                val fromAdmin = data.optString("sender") == "admin" || data.optString("role") == "admin"
+                                if (incomingThread == threadId && fromAdmin) scope.launch {
+                                    if (socketGeneration == generation) adminTyping = data.optBoolean("isTyping")
+                                }
                             }
                         }
-                        if (typing) item { Text(L.t("管理员正在输入…", "Admin is typing…"), color = FAccent, fontSize = 11.sp) }
                     }
-                    activeThread?.let { t ->
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                when { t.filePermissionImage && t.filePermissionFile -> L.t("可发送图片/文件", "Images & files allowed"); t.filePermissionImage -> L.t("可发送图片", "Images allowed"); t.filePermissionFile -> L.t("可发送文件（最多 ${t.fileMaxMB}MB）", "Files allowed (max ${t.fileMaxMB}MB)"); else -> L.t("仅支持文字消息", "Text only") },
-                                color = FMuted, fontSize = 10.sp, modifier = Modifier.weight(1f)
-                            )
-                        }
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { closed.complete(Unit) }
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { closed.complete(Unit) }
+                })
+                current = ws
+                socket = ws
+                val heartbeat = launch {
+                    while (isActive) {
+                        runCatching { ws.send(JSONObject().put("type", "presence").put("threadId", threadId).put("inChat", true).toString()) }
+                        delay(5000)
                     }
-                    (attachedImage ?: attachedFile ?: attachedVideo)?.let { item ->
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(L.t("已选择附件", "Attachment selected") + " · ${item.second}", color = FAccent, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { attachedImage = null; attachedFile = null; attachedVideo = null }) { Text(L.t("移除", "Remove"), color = Color(0xFFFF9B9B), fontSize = 11.sp) }
-                        }
+                }
+                closed.await()
+                heartbeat.cancel()
+                if (socket === ws) socket = null
+                if (current === ws) current = null
+                adminTyping = false
+                socketState = FbSocketState.Disconnected
+                delay(minOf(10_000L, 1_000L shl minOf(attempt, 3)))
+                attempt++
+            }
+        } finally {
+            current?.close(1000, null)
+            if (socket === current) socket = null
+        }
+    }
+
+    BackHandler {
+        if (showNew && threads.isNotEmpty()) {
+            scope.launch { openThread(threads.first().id) }
+        } else onClose()
+    }
+
+    Box(
+        Modifier.fillMaxSize().drawWithCache {
+            val base = Brush.verticalGradient(listOf(Color(0xFF07100D), FBg), startY = 0f, endY = size.height)
+            val glow = Brush.radialGradient(listOf(Color(0x263BE3A4), Color.Transparent), center = Offset(size.width * 0.82f, -size.height * 0.01f), radius = size.width * 1.05f)
+            onDrawWithContent { drawRect(base); drawRect(glow); drawContent() }
+        }
+    ) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime))) {
+            val thread = activeThread
+            val liveTitle = when (socketState) {
+                FbSocketState.Connected -> L.t("管理员在线 · 实时会话", "Support online · Live chat")
+                FbSocketState.Connecting -> L.t("正在连接…", "Connecting…")
+                FbSocketState.Disconnected -> L.t("连接已断开，正在重连…", "Disconnected · Reconnecting…")
+                FbSocketState.Idle -> L.t("正在连接…", "Connecting…")
+            }
+            // Idle（还没有会话 / 还没开始连接）不属于任何连接态：不显示圆点，也不写「实时会话」，避免加载阶段出现误导性的红点
+            val liveDot: Color? = when (socketState) {
+                FbSocketState.Connected -> FAccent
+                FbSocketState.Connecting -> Color(0xFFE0C786)
+                FbSocketState.Disconnected -> Color(0xFFFF8B8B)
+                FbSocketState.Idle -> null
+            }
+            val goBack: () -> Unit = {
+                if (showNew && threads.isNotEmpty()) scope.launch { openThread(threads.first().id) } else onClose()
+            }
+            // 只有真正在会话页（非新建、非加载、已有会话）才显示会话头；加载中/欢迎空态/新建/失败一律用居中标题的简洁头部（无红点、无副标题）
+            val inChat = !showNew && !loading && thread != null
+            if (inChat && thread != null) {
+                FeedbackHeader(
+                    subtitle = liveTitle,
+                    dotColor = liveDot,
+                    pill = thread.categoryName.takeIf { it.isNotBlank() }?.let(::fbTypeLabel),
+                    showNewAction = true,
+                    onBack = goBack,
+                    onNew = { openNewFeedback() },
+                )
+            } else {
+                FeedbackFormHeader(
+                    showAction = showNew && !loading && !loadFailed,
+                    onBack = goBack,
+                    onDiagnostics = { diagnosticsOpen = true },
+                )
+            }
+            when {
+                loading -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    CircularProgressIndicator(color = FAccent, strokeWidth = 1.8.dp, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(L.t("正在加载反馈…", "Loading feedback…"), color = FMuted, fontSize = 12.sp)
+                    if (slowLoad) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(L.t("加载较慢，请检查网络", "This is taking longer than usual. Check your connection."), color = FPlaceholder, fontSize = 11.sp)
                     }
-                    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) scope.launch { withContext(Dispatchers.IO) { runCatching { prepareFeedbackImage(context, uri) }.onSuccess { attachedImage = it; attachedFile = null; attachedVideo = null; attachedMime = "image/jpeg" }.onFailure { error = it.message } } } }
-                    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) scope.launch { withContext(Dispatchers.IO) { runCatching { readFeedbackFile(context, uri) }.onSuccess { attachedFile = it; attachedImage = null; attachedVideo = null; attachedMime = "application/octet-stream" }.onFailure { error = it.message } } } }
-                    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) scope.launch { withContext(Dispatchers.IO) { runCatching { val item = readFeedbackFile(context, uri); val limit = (activeThread?.videoMaxMB ?: 30) * 1024 * 1024; if (item.first.size > limit) error(L.t("视频超过大小限制", "Video exceeds size limit")); item }.onSuccess { attachedVideo = it; attachedImage = null; attachedFile = null; attachedMime = context.contentResolver.getType(uri) ?: "video/mp4" }.onFailure { error = it.message } } } }
-                    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (activeThread?.filePermissionImage == true) FilledTonalIconButton(onClick = { imagePicker.launch("image/*") }) { Text("图", fontSize = 11.sp) }
-                        if (activeThread?.filePermissionFile == true) FilledTonalIconButton(onClick = { filePicker.launch("*/*") }) { Text("件", fontSize = 11.sp) }
-                        if (activeThread?.filePermissionVideo == true) FilledTonalIconButton(onClick = { videoPicker.launch("video/*") }) { Text("视", fontSize = 11.sp) }
-                        OutlinedTextField(reply, { value -> reply = value; socket?.send(JSONObject().put("type", "typing").put("threadId", activeId).put("isTyping", value.isNotEmpty()).toString()) }, modifier = Modifier.weight(1f), placeholder = { Text(L.t("输入消息…", "Message…"), color = FMuted, fontSize = 12.sp) }, maxLines = 4)
-                        Button(onClick = {
-                            if (reply.isBlank() && attachedImage == null && attachedFile == null && attachedVideo == null) return@Button
-                            scope.launch {
-                                sending = true
-                                val att = attachedImage ?: attachedFile ?: attachedVideo
-                                val result = withContext(Dispatchers.IO) { runCatching { if (activeThread?.encryptionMode == "e2ee") { if (att != null) error("端到端加密会话暂不支持附件"); val (cipher, nonce) = E2EECrypto.encrypt(context, activeId, reply.trim()); FeedbackApi.sendEncrypted(activeId, deviceId, cipher, nonce) } else FeedbackApi.send(activeId, deviceId, reply.trim(), att, attachedMime) } }
-                                sending = false
-                                result.onSuccess { reply = ""; attachedImage = null; attachedFile = null; attachedVideo = null; socket?.send(JSONObject().put("type", "typing").put("threadId", activeId).put("isTyping", false).toString()); openThread(activeId) }.onFailure { error = it.message }
+                }
+                loadFailed -> FeedbackLoadError(
+                    message = error, modifier = Modifier.weight(1f),
+                    onRetry = { scope.launch { loadInitial(); refreshE2EEStatus() } },
+                )
+                showNew -> {
+                    error?.let { FeedbackErrorBar(it) { error = null } }
+                    NewFeedbackForm(
+                        types = types,
+                        sending = submitting,
+                        image = formImage,
+                        onImageChange = { formImage = it },
+                        encryption = fbEncryptionInfo(e2eeChecked, e2eeStatusError, e2eeKeyCount, formImage != null),
+                        modifier = Modifier.weight(1f),
+                        onSubmit = { category, description, contact, image ->
+                            if (!submitting) {
+                                val request = FbPendingSubmit(
+                                    category, description, contact, image,
+                                    fbPlaintextReason(e2eeChecked, e2eeStatusError, e2eeKeyCount, image != null),
+                                )
+                                if (e2eeChecked && e2eeStatusError == null && e2eeKeyCount > 0 && image == null) {
+                                    performSubmit(request, true)
+                                } else {
+                                    pendingPlain = request
+                                }
                             }
-                        }, enabled = !sending) { Text(L.t("发送", "Send"), fontSize = 12.sp) }
+                        },
+                    )
+                }
+                thread != null -> {
+                    val selected = attachedImage ?: attachedFile ?: attachedVideo
+                    ChatPane(
+                        thread = thread,
+                        messages = messages,
+                        plainReason = plainReason,
+                        adminTyping = adminTyping,
+                        reply = reply,
+                        onReplyChange = { value ->
+                            reply = value
+                            if (socketState == FbSocketState.Connected) {
+                                runCatching { socket?.send(JSONObject().put("type", "typing").put("threadId", activeId).put("isTyping", value.isNotEmpty()).toString()) }
+                            }
+                        },
+                        onSend = { submitMessage() },
+                        sending = sending,
+                        socketState = socketState,
+                        onReconnect = { reconnectTick++ },
+                        error = error,
+                        onDismissError = { error = null },
+                        attachmentName = selected?.second,
+                        attachmentSize = selected?.first?.size ?: 0,
+                        onClearAttachment = { clearAttachment() },
+                        onPickImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        onPickFile = { filePicker.launch("*/*") },
+                        onPickVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                        onHint = { error = it },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                // 拉取成功但没有任何会话：欢迎空态（不是错误页）
+                error == null && threads.isEmpty() -> WelcomeEmpty(
+                    modifier = Modifier.weight(1f),
+                    onNew = { openNewFeedback() },
+                    onReload = { scope.launch { loadInitial(); refreshE2EEStatus() } },
+                )
+                else -> FeedbackLoadError(
+                    message = error, modifier = Modifier.weight(1f),
+                    onRetry = { scope.launch { loadInitial(); refreshE2EEStatus() } },
+                )
+            }
+        }
+        if (diagnosticsOpen) DiagnosticsDialog(appVersion = appVersion, onDismiss = { diagnosticsOpen = false })
+        pendingPlain?.let { request ->
+            PlaintextConfirmDialog(
+                reason = request.plainReason,
+                onCancel = { pendingPlain = null },
+                onContinue = { pendingPlain = null; performSubmit(request, useE2EE = false) },
+            )
+        }
+    }
+}
+
+/**
+ * 圆形图标钮：视觉直径按基线（返回 36dp / 新建 32dp），可点击热区统一 48dp。
+ * 多出来的透明区域只扩大触摸范围，不放大图标本身（DESIGN_SPEC §1.6）。
+ */
+@Composable
+private fun FbRoundIconButton(
+    icon: ImageVector, description: String, visual: Dp, tint: Color, onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(visual).clip(CircleShape).background(Color(0x0EFFFFFF)).border(1.dp, Color(0x13FFFFFF), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(if (visual >= 36.dp) 18.dp else 14.dp))
+        }
+    }
+}
+
+@Composable
+private fun FeedbackHeader(
+    subtitle: String, dotColor: Color?, pill: String?, showNewAction: Boolean,
+    onBack: () -> Unit, onNew: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().background(Color(0x8C060C0A)).padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FbRoundIconButton(Icons.Rounded.ChevronLeft, L.t("返回", "Back"), 36.dp, Color(0xFFD6E6DF), onBack)
+        Spacer(Modifier.width(4.dp))
+        Column(Modifier.weight(1f)) {
+            Text(L.t("问题反馈", "Feedback"), color = Color(0xFFF2F8F5), fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Spacer(Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (dotColor != null) {
+                    // 6dp 在线点 + 8px 柔和光晕（对应设计的 box-shadow: 0 0 8px）
+                    Box(
+                        Modifier.size(12.dp).drawBehind {
+                            drawCircle(brush = Brush.radialGradient(listOf(dotColor.copy(alpha = 0.55f), Color.Transparent), center = center, radius = size.minDimension / 2f))
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) { Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor)) }
+                    Spacer(Modifier.width(1.dp))
+                }
+                Text(subtitle, color = Color(0xFF7CA38F), fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (!pill.isNullOrBlank()) {
+            val round = RoundedCornerShape(999.dp)
+            Box(Modifier.clip(round).background(Color(0x143BE3A4)).border(1.dp, Color(0x2E3BE3A4), round).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                Text(pill, color = Color(0xFFB9E9D5), fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (showNewAction) {
+            // 「+」是强调色语义（iOS square.and.pencil accent）：14dp accent 图标放在 32dp 圆钮里
+            FbRoundIconButton(Icons.Rounded.Add, L.t("新建反馈", "New feedback"), 32.dp, FAccent, onNew)
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x12B0E0D0)))
+}
+
+/** 新建反馈页头部：返回圆钮 + 居中标题 + 右侧「诊断报告」（对齐 design/feedback-ui）。 */
+@Composable
+private fun FeedbackFormHeader(showAction: Boolean, onBack: () -> Unit, onDiagnostics: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 3.dp, bottom = 3.dp)) {
+        FbRoundIconButton(Icons.Rounded.ChevronLeft, L.t("返回", "Back"), 36.dp, Color(0xFFD6E6DF), onBack, Modifier.align(Alignment.CenterStart))
+        Text(
+            L.t("问题反馈", "Feedback"), color = Color(0xFFEEF7F3), fontSize = 17.sp, fontWeight = FontWeight.Bold,
+            letterSpacing = 0.2.sp, modifier = Modifier.align(Alignment.Center),
+        )
+        if (showAction) {
+            Box(
+                Modifier.align(Alignment.CenterEnd).height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onDiagnostics).padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(L.t("诊断报告", "Diagnostics"), color = FAccent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedbackLoadError(message: String?, modifier: Modifier = Modifier, onRetry: () -> Unit) {
+    Column(modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Box(Modifier.size(58.dp).clip(CircleShape).background(Color(0x1FFF8B8B)).border(1.dp, Color(0x38FF8B8B), CircleShape), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = Color(0xFFFF9B9B), modifier = Modifier.size(26.dp))
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(L.t("加载失败", "Couldn't load feedback"), color = Color(0xFFF2F8F5), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text(message?.takeIf { it.isNotBlank() } ?: L.t("请检查网络后重试", "Check your connection and try again."), color = FMuted, fontSize = 12.sp, lineHeight = 18.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 28.dp))
+        Spacer(Modifier.height(18.dp))
+        val shape = RoundedCornerShape(999.dp)
+        Box(
+            Modifier.clip(shape).background(Color(0x143BE3A4)).border(1.dp, Color(0x3D3BE3A4), shape).clickable(onClick = onRetry).padding(horizontal = 22.dp, vertical = 11.dp)
+        ) { Text(L.t("重新加载", "Retry"), color = FAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+    }
+}
+
+/**
+ * 没有任何会话时的欢迎空态（DESIGN_SPEC §14.2.2 / §14.3 F-02，对齐 iOS startView）：
+ * 气泡图标 36 accent → 标题 18 Bold → 说明 12 muted 居中 → 主按钮（高 44、圆角 14、渐变 #76F4C3→#3BE3A4）→「重新加载」文字按钮。
+ * 空列表是正常状态，绝不显示「加载失败」。
+ */
+@Composable
+private fun WelcomeEmpty(modifier: Modifier = Modifier, onNew: () -> Unit, onReload: () -> Unit) {
+    Column(
+        modifier.fillMaxSize().padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, tint = FAccent, modifier = Modifier.size(36.dp))
+        Spacer(Modifier.height(14.dp))
+        Text(L.t("遇到问题了吗？", "Need a hand?"), color = Color(0xFFEEF7F3), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            L.t("选一个问题类型，简单描述一下。我们会带上必要的连接诊断信息，帮你尽快排查。", "Pick a topic and tell us what happened. We'll attach the connection diagnostics needed to help troubleshoot."),
+            color = FMuted, fontSize = 12.sp, lineHeight = 19.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 10.dp),
+        )
+        Spacer(Modifier.height(18.dp))
+        val buttonShape = RoundedCornerShape(14.dp)
+        Box(
+            Modifier.height(44.dp).clip(buttonShape).background(Brush.linearGradient(listOf(Color(0xFF76F4C3), Color(0xFF3BE3A4))))
+                .clickable(onClick = onNew).padding(horizontal = 22.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(L.t("新建问题反馈", "New feedback"), color = FUserInk, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onReload).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+            Text(L.t("重新加载", "Reload"), color = FAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun ChatPane(
+    thread: FbThread,
+    messages: List<FbMessage>,
+    plainReason: String?,
+    adminTyping: Boolean,
+    reply: String,
+    onReplyChange: (String) -> Unit,
+    onSend: () -> Unit,
+    sending: Boolean,
+    socketState: FbSocketState,
+    onReconnect: () -> Unit,
+    error: String?,
+    onDismissError: () -> Unit,
+    attachmentName: String?,
+    attachmentSize: Int,
+    onClearAttachment: () -> Unit,
+    onPickImage: () -> Unit,
+    onPickFile: () -> Unit,
+    onPickVideo: () -> Unit,
+    onHint: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val listState = remember(thread.id) { LazyListState() }
+    val e2ee = thread.encryptionMode == "e2ee"
+    val showDiagnostics = thread.deviceModel.isNotBlank() || thread.appVersion.isNotBlank() || thread.lastError.isNotBlank() || thread.nodeName.isNotBlank()
+    val note = permissionNote(thread)
+    val hasDecryptIssue = e2ee && messages.any {
+        it.ciphertext.isNotEmpty() && (it.body == E2EECrypto.NO_KEY_BODY || it.body == E2EECrypto.DECRYPT_FAILED_BODY)
+    }
+    val dayChip = formatDayChip(messages.firstOrNull()?.createdAt ?: thread.updatedAt)
+    val online = socketState == FbSocketState.Connected
+    // 断开/重连期间不允许发送（草稿与待发附件保留），避免把消息发进一个已经断掉的实时通道。
+    val canSend = online && !sending && (reply.isNotBlank() || attachmentName != null)
+
+    // 列表条目数：E2EE 徽章 / 日期 / 消息（或空态提示）/ 正在输入 / 诊断卡（固定在流末尾）/ 权限胶囊 / 文末脚注 / 底部锚点
+    val expectedItems = (if (e2ee) 1 else 0) + (if (dayChip.isNotBlank()) 1 else 0) + maxOf(messages.size, 1) +
+        (if (adminTyping) 1 else 0) + (if (showDiagnostics) 1 else 0) + (if (!e2ee && note != null) 1 else 0) + 1 + 1
+
+    // 新消息到达 / 脚注变化时滚到底部锚点（等列表真正布局出这么多条目后再滚，避免滚到倒数第二条）。
+    LaunchedEffect(expectedItems, thread.id) {
+        val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.filter { it >= expectedItems }.first()
+        if (total >= expectedItems) runCatching { listState.animateScrollToItem(expectedItems - 1) }
+    }
+
+    Column(modifier.fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (e2ee) item(key = "e2ee-badge") { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { E2eeBadge() } }
+                if (dayChip.isNotBlank()) item(key = "day-chip") { DayChip(dayChip) }
+                if (messages.isEmpty()) item(key = "empty-hint") { EmptyHint() }
+                items(messages, key = { message -> message.id }) { message -> MessageRow(message) }
+                if (adminTyping) item(key = "typing") { TypingIndicator() }
+                // 诊断卡固定在所有消息之后（DESIGN_SPEC §14.6 顺序），不再夹在首条消息与回复之间
+                if (showDiagnostics) item(key = "diag") { DiagnosticCard(thread) }
+                if (!e2ee && note != null) item(key = "permission-note") {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { PermissionNote(note) }
+                }
+                if (e2ee) item(key = "e2ee-footer") { E2eeFooter(hasDecryptIssue) }
+                else item(key = "plain-footer") { PlainFooter(plainReason) }
+                item(key = "bottom-anchor") { Spacer(Modifier.fillMaxWidth().height(1.dp)) }
+            }
+        }
+        error?.let { FeedbackErrorBar(it, onDismissError) }
+        FeedbackComposer(
+            thread = thread,
+            reply = reply,
+            onReplyChange = onReplyChange,
+            onSend = onSend,
+            sending = sending,
+            canSend = canSend,
+            socketState = socketState,
+            onReconnect = onReconnect,
+            attachmentName = attachmentName,
+            attachmentSize = attachmentSize,
+            onClearAttachment = onClearAttachment,
+            onPickImage = onPickImage,
+            onPickFile = onPickFile,
+            onPickVideo = onPickVideo,
+            onHint = onHint,
+        )
+    }
+}
+
+@Composable
+private fun E2eeBadge() {
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        Modifier.clip(shape).background(Color(0x143BE3A4)).border(1.dp, Color(0x2E3BE3A4), shape).padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Lock, contentDescription = null, tint = FAccentBright, modifier = Modifier.size(9.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(L.t("端到端加密 · 仅你和管理员可读", "End-to-end encrypted · Only you and support can read"), color = FAccentBright, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun E2eeFooter(issue: Boolean) {
+    val tint = if (issue) FEncryptionWarn else Color(0xFF6B9385)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.Top) {
+        Icon(if (issue) Icons.Rounded.LockOpen else Icons.Rounded.Lock, contentDescription = null, tint = tint, modifier = Modifier.padding(top = 1.dp).size(9.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(
+            if (issue) L.t("端到端加密已启用 · 本机无法解密部分消息（密钥缺失或不匹配）", "Encrypted chat · Some messages can't be decrypted on this device")
+            else L.t("本会话消息已端到端加密", "Messages in this chat are end-to-end encrypted"),
+            color = tint, fontSize = 9.sp, lineHeight = 14.sp, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** 普通（服务器加密）会话的琥珀脚注：明确告诉用户本条会话没有端到端加密，有确认过的原因就带上原因。 */
+@Composable
+private fun PlainFooter(reason: String?) {
+    val text = if (!reason.isNullOrBlank()) L.t("未启用端到端加密：${fbLocalizeReason(reason)}", "Not end-to-end encrypted: ${fbLocalizeReason(reason)}")
+    else L.t("未启用端到端加密 · 消息由服务器加密存储", "Not end-to-end encrypted · Stored with server-side encryption")
+    val shape = RoundedCornerShape(12.dp)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.clip(shape).background(Color(0x12EEBE5C)).border(1.dp, Color(0x24EEBE5C), shape).padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = FGold, modifier = Modifier.size(9.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(text, color = FGold, fontSize = 9.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+/** 端到端加密会话里本机解不开的消息：不展示密文/乱码，用居中的琥珀提示条说明原因。 */
+@Composable
+private fun EncryptedUnavailableNote(noKey: Boolean) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.clip(shape).background(Color(0x12EEBE5C)).border(1.dp, Color(0x24EEBE5C), shape).padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = FGold, modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (noKey) L.t("端到端加密消息 · 本机缺少会话密钥，无法解密", "Encrypted message · This device doesn't have the chat key")
+                else L.t("无法解密这条消息 · 密钥不匹配或内容已损坏", "Couldn't decrypt this message · Key mismatch or corrupted data"),
+                color = FGold, fontSize = 10.5.sp, lineHeight = 15.sp, textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** 刚创建、还没有任何消息的会话：居中系统提示（DESIGN_SPEC §6.5）。 */
+@Composable
+private fun EmptyHint() {
+    val shape = RoundedCornerShape(12.dp)
+    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.clip(shape).background(Color(0x0AFFFFFF)).border(1.dp, Color(0x0FFFFFFF), shape).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, tint = Color(0xFF6E857A), modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(L.t("反馈已提交，管理员会尽快回复你", "Feedback submitted. Support will reply soon."), color = Color(0xFF6E857A), fontSize = 10.5.sp, lineHeight = 15.sp)
+        }
+    }
+}
+
+/** 管理员正在输入：只在服务端真的下发 typing 事件时出现，不伪造在线/输入状态。 */
+@Composable
+private fun TypingIndicator() {
+    val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 5.dp)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+        Row(
+            Modifier.clip(shape).background(Brush.linearGradient(listOf(FAdminStart, FAdminEnd))).border(1.dp, FAdminLine, shape)
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(color = FAccent.copy(alpha = 0.75f), strokeWidth = 1.4.dp, modifier = Modifier.size(11.dp))
+            Spacer(Modifier.width(7.dp))
+            Text(L.t("管理员正在输入…", "Support is typing…"), color = Color(0xFF9DB4A8), fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun DayChip(text: String) {
+    val shape = RoundedCornerShape(999.dp)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(Modifier.clip(shape).background(Color(0x09FFFFFF)).border(1.dp, Color(0x0DFFFFFF), shape).padding(horizontal = 10.dp, vertical = 4.dp)) {
+            Text(text, color = Color(0xFF52685E), fontSize = 9.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun PermissionNote(text: String) {
+    val shape = RoundedCornerShape(999.dp)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(Modifier.clip(shape).background(FGoldBg).border(1.dp, FGoldLine, shape).padding(horizontal = 10.dp, vertical = 5.dp)) {
+            Text(text, color = FGold, fontSize = 9.5.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+private fun permissionNote(thread: FbThread): String? {
+    if (thread.encryptionMode == "e2ee") return null
+    val img = thread.filePermissionImage
+    val file = thread.filePermissionFile
+    val video = thread.filePermissionVideo
+    val maxMB = thread.fileMaxMB
+    // 文案逐条对齐 DESIGN_SPEC v1.1 §14.4 真值表：顺序统一「图片 → 视频 → 文件」（同一时刻只显示这一条权限胶囊）
+    if (L.en) {
+        return when {
+            !img && !video && !file -> "Attachments are off · Text only for now"
+            img && video && file -> "Support has enabled images, videos and files"
+            img && file && !video -> "Support has enabled images and files (up to $maxMB MB)"
+            img && video && !file -> "Support has enabled images and videos"
+            img && !video && !file -> "Support has enabled images · File sharing is off"
+            !img && video && file -> "Support has enabled videos and files"
+            !img && video && !file -> "Support has enabled video"
+            else -> "Support has enabled files (up to $maxMB MB) · Images are off"
+        }
+    }
+    return when {
+        !img && !video && !file -> "管理员尚未开放附件 · 当前仅支持文字消息"
+        img && video && file -> "管理员已允许发送图片、视频和文件"
+        img && file && !video -> "管理员已允许发送图片和文件（≤${maxMB}MB）"
+        img && video && !file -> "管理员已允许发送图片、视频"
+        img && !video && !file -> "管理员已允许发送图片 · 文件发送未开启"
+        !img && video && file -> "管理员已允许发送视频、文件"
+        !img && video && !file -> "管理员已允许发送视频"
+        else -> "管理员已允许发送文件（≤${maxMB}MB） · 图片发送未开启"
+    }
+}
+
+/**
+ * 输入栏右下状态（DESIGN_SPEC v1.1 §14.4 真值表 · 单一事实来源）：
+ * E2EE → 端到端加密已启用；普通会话 → 全关/仅图片为「文件权限未开启」，其余按「图片/视频/文件」顺序给出「可发送…」。
+ */
+private fun composerRightNote(thread: FbThread): String {
+    if (thread.encryptionMode == "e2ee") return L.t("端到端加密已启用", "End-to-end encryption on")
+    val img = thread.filePermissionImage
+    val video = thread.filePermissionVideo
+    val file = thread.filePermissionFile
+    if (!img && !video && !file) return L.t("文件权限未开启", "File sharing off")
+    if (!video && !file) return L.t("文件权限未开启", "File sharing off")
+    val zh = buildList {
+        if (img) add("图片")
+        if (video) add("视频")
+        if (file) add("文件")
+    }
+    val en = buildList {
+        if (img) add("images")
+        if (video) add(if (file || img) "videos" else "video")
+        if (file) add("files")
+    }
+    return L.t("可发送" + zh.joinToString("/"), "Can send " + en.joinToString("/"))
+}
+
+@Composable
+private fun DiagnosticCard(thread: FbThread) {
+    val detail = buildString {
+        append(fbDisplayDevice(thread.deviceModel))
+        if (thread.appVersion.isNotBlank()) append(" · Android ${thread.appVersion}")
+        if (thread.nodeName.isNotBlank()) append(" · " + L.t("节点：", "Node: ") + thread.nodeName)
+        append(" · " + L.t("最近错误：", "Last error: ") + fbShortError(fbLocalizeError(thread.lastError)).ifBlank { L.t("无", "None") })
+    }
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(Color(0x175967FF)).border(1.dp, FDiagLine, shape).padding(horizontal = 11.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(27.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x29747FFF)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.BarChart, contentDescription = null, tint = FDiagIcon, modifier = Modifier.size(15.dp))
+        }
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
+            Text(L.t("已附带诊断信息", "Diagnostics attached"), color = FDiagTitle, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(2.dp))
+            // 不设 maxLines：超长时整段换行；只有「最近错误」在数据侧截到 60 字符 + 省略号（机型已归一）
+            Text(detail, color = FDiagText, fontSize = 10.sp, lineHeight = 15.5.sp)
+        }
+    }
+}
+
+@Composable
+private fun MessageRow(message: FbMessage) {
+    val mine = message.sender == "user"
+    val clock = formatClock(message.createdAt)
+    val undecryptable = message.ciphertext.isNotEmpty() && (message.body == E2EECrypto.NO_KEY_BODY || message.body == E2EECrypto.DECRYPT_FAILED_BODY)
+    if (undecryptable) {
+        // 解不开的消息绝不把密文/乱码当正文展示，用提示条说明原因（文末脚注同步变为「无法解密部分消息」）。
+        EncryptedUnavailableNote(message.body == E2EECrypto.NO_KEY_BODY)
+        return
+    }
+    val hasImage = message.attachmentUrl.isNotBlank() && message.attachmentType == "image"
+    val hasOtherAttachment = message.attachmentUrl.isNotBlank() && !hasImage
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 气泡最大宽度 = 消息区宽度的 82%（对齐 DESIGN_SPEC §6.3.3/§6.3.4）
+        val bubbleMax = maxWidth * 0.82f
+        if (mine) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 5.dp, bottomStart = 16.dp)
+                if (message.body.isNotBlank() || hasOtherAttachment) {
+                    Column(
+                        Modifier.widthIn(max = bubbleMax).clip(shape)
+                            .background(Brush.linearGradient(listOf(FUserStart, FUserEnd)))
+                            .padding(start = 13.dp, end = 13.dp, top = 11.dp, bottom = 7.dp)
+                    ) {
+                        if (message.body.isNotBlank()) Text(message.body, color = FUserInk, fontSize = 13.sp, lineHeight = 20.5.sp, fontWeight = FontWeight.Medium)
+                        if (hasOtherAttachment) InlineAttachment(message, mine = true)
+                        if (clock.isNotBlank() || message.adminReadAt != null) {
+                            Spacer(Modifier.height(3.dp))
+                            Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                                // 管理员读过之后才显示「已读」；未读时保持设计稿里的只显示时间
+                                if (message.adminReadAt != null) {
+                                    Text(L.t("已读", "Read"), color = Color(0xA60A4635), fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                if (clock.isNotBlank()) Text(clock, color = Color(0x9E0A4635), fontSize = 8.5.sp)
+                            }
+                        }
                     }
-                } else {
-                    Button(onClick = { showNew = true }, modifier = Modifier.padding(16.dp)) { Text(L.t("新建问题反馈", "New feedback")) }
+                }
+                if (hasImage) {
+                    if (message.body.isNotBlank()) Spacer(Modifier.height(6.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        // 真实图片消息：图片本身就是气泡（圆角 13、最大宽 69%、最高 205dp），不再套一层假截图边框
+                        val imageShape = RoundedCornerShape(13.dp)
+                        Box(
+                            Modifier.widthIn(max = minOf(bubbleMax, 230.dp)).heightIn(max = 205.dp)
+                                .shadow(9.dp, imageShape, ambientColor = Color.Black, spotColor = Color.Black)
+                                .clip(imageShape).border(1.dp, Color(0x298CE7C4), imageShape)
+                        ) {
+                            FeedbackImage(url = Net.BACKEND + message.attachmentUrl, modifier = Modifier.widthIn(max = 230.dp).heightIn(max = 205.dp))
+                        }
+                        if (clock.isNotBlank() && message.body.isBlank()) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(clock, color = Color(0xFF6F8A7D), fontSize = 8.5.sp, modifier = Modifier.padding(end = 3.dp))
+                        }
+                    }
+                }
+            }
+        } else {
+            val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 5.dp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                Column(
+                    Modifier.widthIn(max = bubbleMax).clip(shape)
+                        .background(Brush.linearGradient(listOf(FAdminStart, FAdminEnd)))
+                        .border(1.dp, FAdminLine, shape)
+                        .padding(start = 13.dp, end = 13.dp, top = 11.dp, bottom = 11.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(20.dp).clip(RoundedCornerShape(7.dp)).background(Brush.linearGradient(listOf(Color(0xFF7F72F4), Color(0xFFA799FF)))),
+                            contentAlignment = Alignment.Center,
+                        ) { Text("M", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold) }
+                        Spacer(Modifier.width(6.dp))
+                        Text(L.t("MyVPN 管理员", "MyVPN Support"), color = FAdminLabel, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (message.body.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(message.body, color = FAdminText, fontSize = 13.sp, lineHeight = 20.5.sp)
+                    }
+                    if (hasImage) {
+                        Spacer(Modifier.height(if (message.body.isNotBlank()) 8.dp else 6.dp))
+                        FeedbackImage(url = Net.BACKEND + message.attachmentUrl, modifier = Modifier.widthIn(max = 232.dp).heightIn(max = 200.dp).clip(RoundedCornerShape(12.dp)))
+                    }
+                    if (hasOtherAttachment) InlineAttachment(message, mine = false)
+                    if (clock.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(clock, color = Color(0x73D7E6DF), fontSize = 8.5.sp, modifier = Modifier.align(Alignment.End))
+                    }
                 }
             }
         }
@@ -349,52 +1569,890 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
 }
 
 @Composable
-private fun NewFeedbackForm(context: Context, types: List<FbType>, onCancel: () -> Unit, onSubmit: (Int, String, String, Pair<ByteArray, String>?) -> Unit, sending: Boolean) {
-    var category by remember { mutableStateOf(types.firstOrNull()?.id ?: 0) }
+private fun InlineAttachment(message: FbMessage, mine: Boolean) {
+    val context = LocalContext.current
+    val isVideo = message.attachmentType == "video"
+    val label = (if (isVideo) L.t("视频：", "Video: ") else L.t("附件：", "Attachment: ")) + message.attachmentName.ifBlank { L.t("未命名文件", "Unnamed file") }
+    val uri = Net.BACKEND + message.attachmentUrl
+    Row(
+        Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).clickable {
+            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(uri))) }
+        }.padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.AttachFile, contentDescription = null, tint = if (mine) FUserInk else Color(0xFF8FD5FF), modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = if (mine) FUserInk else Color(0xFFB9D8FF), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun FeedbackImage(url: String, modifier: Modifier = Modifier) {
+    var attempt by remember(url) { mutableStateOf(0) }
+    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(url) { mutableStateOf(false) }
+    LaunchedEffect(url, attempt) {
+        val cached = FeedbackImageCache.get(url)
+        if (cached != null) { bitmap = cached; failed = false; return@LaunchedEffect }
+        failed = false
+        val result = withContext(Dispatchers.IO) { runCatching { loadFeedbackBitmap(url) } }
+        result.onSuccess { FeedbackImageCache.put(url, it); bitmap = it; failed = false }.onFailure { failed = true }
+    }
+    val loaded = bitmap
+    val shape = RoundedCornerShape(12.dp)
+    val placeholder = modifier.width(190.dp).height(104.dp).clip(shape).background(Color(0xFF0D1412))
+    when {
+        loaded != null -> Image(
+            bitmap = loaded.asImageBitmap(), contentDescription = L.t("反馈图片附件", "Feedback image attachment"),
+            modifier = modifier, contentScale = ContentScale.Fit,
+        )
+        // 失败卡（C-11e）：圆角 12、底 #0D1412、描边 line、警告图标 14 + 文案 11 #FF9999；整卡可点重试，不出现破图图标/文件名
+        failed -> Box(placeholder.border(1.dp, Color(0x1CB0E0D0), shape).clickable { attempt++ }, contentAlignment = Alignment.Center) {
+            Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = Color(0xFFFF9999), modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(L.t("图片加载失败，点击重试", "Failed to load image. Tap to retry."), color = Color(0xFFFF9999), fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+            }
+        }
+        else -> Box(placeholder, contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = FAccent.copy(alpha = 0.65f), strokeWidth = 1.5.dp, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun FeedbackErrorBar(message: String, onDismiss: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).heightIn(min = 44.dp).clip(shape)
+            .background(Color(0x17FF8B8B)).border(1.dp, Color(0x38FF8B8B), shape)
+            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = Color(0xFFFE9A9A), modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(message, color = Color(0xFFFFB3B3), fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Close, contentDescription = L.t("关闭提示", "Dismiss"), tint = Color(0xFFFFB3B3), modifier = Modifier.size(13.dp))
+        }
+    }
+}
+
+@Composable
+private fun FeedbackComposer(
+    thread: FbThread,
+    reply: String,
+    onReplyChange: (String) -> Unit,
+    onSend: () -> Unit,
+    sending: Boolean,
+    canSend: Boolean,
+    socketState: FbSocketState,
+    onReconnect: () -> Unit,
+    attachmentName: String?,
+    attachmentSize: Int,
+    onClearAttachment: () -> Unit,
+    onPickImage: () -> Unit,
+    onPickFile: () -> Unit,
+    onPickVideo: () -> Unit,
+    onHint: (String) -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    val e2ee = thread.encryptionMode == "e2ee"
+    val online = socketState == FbSocketState.Connected
+    val canImage = thread.filePermissionImage && !e2ee
+    val canFile = thread.filePermissionFile && !e2ee
+    val canVideo = thread.filePermissionVideo && !e2ee
+    var focused by remember { mutableStateOf(false) }
+    val offlineText = L.t("连接已断开，正在重连…", "Disconnected · Reconnecting…")
+
+    fun unavailable(kind: String): String {
+        if (e2ee) return L.t("端到端加密会话暂不支持附件", "Attachments aren't available in end-to-end encrypted chats")
+        return when (kind) {
+            "image" -> L.t("管理员尚未开放图片发送权限", "Support hasn't enabled image sharing yet")
+            "file" -> L.t("管理员尚未开放文件发送权限", "Support hasn't enabled file sharing yet")
+            else -> L.t("管理员尚未开放视频发送权限", "Support hasn't enabled video sharing yet")
+        }
+    }
+    fun toolClick(allowed: Boolean, kind: String, pick: () -> Unit) {
+        if (sending) return
+        when {
+            !allowed -> onHint(unavailable(kind))
+            !online -> onHint(offlineText)
+            else -> pick()
+        }
+    }
+
+    Column(
+        Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0x00050807), FBg, FBg)))
+            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 6.dp)
+    ) {
+        if (attachmentName != null) {
+            val chip = RoundedCornerShape(12.dp)
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 7.dp).clip(chip).background(Color(0xFF0F1B17)).border(1.dp, Color(0x243BE3A4), chip)
+                    .padding(start = 10.dp, end = 2.dp, top = 0.dp, bottom = 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.AttachFile, contentDescription = null, tint = FAccent, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(attachmentName, color = Color(0xFFCDE9DC), fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (attachmentSize > 0) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(formatAttachmentSize(attachmentSize), color = FMuted, fontSize = 10.sp)
+                }
+                // 视觉图标 15dp；可点击热区 48dp（不放大图形）
+                Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClearAttachment), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Close, contentDescription = L.t("移除附件", "Remove attachment"), tint = Color(0xFFB7CBC1), modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+        val inputShape = RoundedCornerShape(19.dp)
+        Row(
+            Modifier.fillMaxWidth()
+                // 聚焦态：accent 描边 + 外侧一圈很淡的 accent 光晕（DESIGN_SPEC §6.4）
+                .then(
+                    if (focused) Modifier.drawBehind {
+                        val halo = 2.dp.toPx()
+                        drawRoundRect(
+                            color = Color(0x1A3BE3A4), topLeft = Offset(-halo, -halo),
+                            size = Size(size.width + halo * 2, size.height + halo * 2),
+                            cornerRadius = CornerRadius(19.dp.toPx() + halo, 19.dp.toPx() + halo),
+                        )
+                    } else Modifier
+                )
+                .clip(inputShape).background(FInputBg).border(1.dp, if (focused) Color(0x663BE3A4) else FInputLine, inputShape)
+                .padding(start = 12.dp, end = 0.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+            BasicTextField(
+                value = reply,
+                onValueChange = { value -> onReplyChange(value.take(2000)) },
+                modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }.alpha(if (sending) 0.7f else 1f),
+                enabled = !sending,
+                textStyle = TextStyle(color = Color(0xFFEEF7F3), fontSize = 13.sp, lineHeight = 20.sp),
+                maxLines = 4,
+                cursorBrush = SolidColor(FAccent),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (canSend) { focusManager.clearFocus(); onSend() } }),
+                decorationBox = { innerTextField ->
+                    Box(Modifier.fillMaxWidth().padding(vertical = 5.dp), contentAlignment = Alignment.CenterStart) {
+                        if (reply.isEmpty()) Text(L.t("输入消息…", "Type a message…"), color = Color(0xFF61786D), fontSize = 13.sp)
+                        innerTextField()
+                    }
+                },
+            )
+            // 工具顺序（DESIGN_SPEC v1.1 §14.4）：图片 → 视频（仅授权且非 E2EE 时出现）→ 文件
+            ToolButton(Icons.Outlined.Image, L.t("发送图片", "Send image"), active = canImage, onClick = {
+                toolClick(canImage, "image") { onPickImage() }
+            })
+            if (canVideo) {
+                ToolButton(Icons.Outlined.Videocam, L.t("发送视频", "Send video"), active = true, onClick = {
+                    toolClick(true, "video") { onPickVideo() }
+                })
+            }
+            ToolButton(Icons.Outlined.AttachFile, L.t("发送文件", "Send file"), active = canFile, onClick = {
+                toolClick(canFile, "file") { onPickFile() }
+            })
+            val sendShape = RoundedCornerShape(12.dp)
+            // 发送按钮：视觉 33dp、热区 48dp；发送中输入框图标换 16dp spinner，按钮尺寸不变
+            Box(
+                Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).clickable(enabled = canSend) { focusManager.clearFocus(); onSend() }
+                    .semantics { contentDescription = if (sending) L.t("发送中", "Sending") else L.t("发送消息", "Send message") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(33.dp).clip(sendShape)
+                        .background(if (canSend) Brush.linearGradient(listOf(Color(0xFF65EFBC), Color(0xFF29C98F))) else SolidColor(Color(0xFF1B4A3A))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (sending) {
+                        CircularProgressIndicator(color = FUserInk.copy(alpha = 0.8f), strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    } else {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = if (canSend) FUserInk else Color(0xFF3E7A65), modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            val (statusText, statusColor) = when (socketState) {
+                FbSocketState.Connected -> L.t("WebSocket 已连接", "WebSocket connected") to FFooter
+                FbSocketState.Connecting -> L.t("正在连接…", "Connecting…") to FMuted
+                FbSocketState.Disconnected -> L.t("连接已断开，正在重连…", "Disconnected · Reconnecting…") to Color(0xFFE0B36A)
+                FbSocketState.Idle -> L.t("正在连接…", "Connecting…") to FMuted
+            }
+            Text(
+                statusText, color = statusColor, fontSize = 9.sp,
+                modifier = if (socketState == FbSocketState.Disconnected) Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onReconnect).padding(horizontal = 2.dp, vertical = 2.dp) else Modifier,
+            )
+            Spacer(Modifier.weight(1f))
+            if (e2ee) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFF6B9385), modifier = Modifier.size(9.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(composerRightNote(thread), color = Color(0xFF6B9385), fontSize = 9.sp)
+            } else {
+                Text(composerRightNote(thread), color = FFooter, fontSize = 9.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolButton(icon: ImageVector, description: String, active: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(11.dp)
+    // 外圈 48dp 透明热区（Android 最小触控目标），内圈才是 31dp 视觉方块，图标 15dp 线性
+    Box(
+        Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(31.dp).clip(shape).background(if (active) Color(0x173BE3A4) else Color(0x09FFFFFF))
+                .border(1.dp, if (active) Color(0x1F3BE3A4) else Color.Transparent, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = description, tint = if (active) Color(0xFF65D9B0) else Color(0xFF465A51), modifier = Modifier.size(15.dp))
+        }
+    }
+}
+
+/**
+ * 明文（服务器加密）提交前的二次确认：端到端加密不可用或图片附件不支持 E2EE 时，绝不静默降级。
+ * 文案对齐 iOS：标题「本次不使用端到端加密」，正文「{原因}。继续提交后，消息会以服务器加密存储，管理员可读。」，
+ * 按钮「取消 / 继续提交」。默认安全选项「取消」用 accent 描边强调，「继续提交」用琥珀警示色。
+ */
+@Composable
+private fun PlaintextConfirmDialog(reason: String, onCancel: () -> Unit, onContinue: () -> Unit) {
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
+    ) {
+        val shape = RoundedCornerShape(20.dp)
+        val buttonShape = RoundedCornerShape(13.dp)
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 28.dp).clip(shape)
+                .background(Brush.linearGradient(listOf(Color(0xFF15211D), Color(0xFF0A110F))))
+                .border(1.dp, Color(0x3DEEBE5C), shape)
+                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(Color(0x26EEBE5C)).border(1.dp, Color(0x47EEBE5C), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = FEncryptionWarn, modifier = Modifier.size(17.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    L.t("本次不使用端到端加密", "Continue without end-to-end encryption"),
+                    color = Color(0xFFEEF7F3), fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                L.t(
+                    "$reason。继续提交后，消息会以服务器加密存储，管理员可读。",
+                    "$reason. If you continue, this feedback is stored with server-side encryption that support can read.",
+                ),
+                color = Color(0xFFB9CEC4), fontSize = 13.sp, lineHeight = 20.5.sp,
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier.weight(1f).height(48.dp).clip(buttonShape).background(Color(0x1A3BE3A4)).border(1.dp, Color(0x4D3BE3A4), buttonShape)
+                        .clickable(onClick = onCancel),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(L.t("取消", "Cancel"), color = Color(0xFFA9F5D8), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(
+                    Modifier.weight(1f).height(48.dp).clip(buttonShape).background(Color(0x26EEBE5C)).border(1.dp, Color(0x47EEBE5C), buttonShape)
+                        .clickable(onClick = onContinue),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(L.t("继续提交", "Continue anyway"), color = Color(0xFFF0CE86), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+// ───────────────────────── 新建反馈表单 ─────────────────────────
+
+@Composable
+private fun NewFeedbackForm(
+    types: List<FbType>,
+    sending: Boolean,
+    image: Pair<ByteArray, String>?,
+    onImageChange: (Pair<ByteArray, String>?) -> Unit,
+    encryption: FbEncryptionInfo,
+    modifier: Modifier = Modifier,
+    onSubmit: (Int, String, String, Pair<ByteArray, String>?) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var category by remember { mutableStateOf(0) }
     var description by remember { mutableStateOf("") }
     var contact by remember { mutableStateOf("") }
-    var image by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
     var formError by remember { mutableStateOf<String?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) kotlinx.coroutines.GlobalScope.launch { runCatching { prepareFeedbackImage(context, uri) }.onSuccess { image = it }.onFailure { formError = it.message } } }
-    LaunchedEffect(types) { if (category == 0) category = types.firstOrNull()?.id ?: 0 }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        Text(L.t("问题类型", "Problem type"), color = FMuted, fontSize = 12.sp)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { types.forEach { type -> FilterChip(selected = category == type.id, onClick = { category = type.id }, label = { Text(type.name, fontSize = 12.sp) }) } }
-        OutlinedTextField(description, { description = it.take(500) }, modifier = Modifier.fillMaxWidth().height(130.dp), label = { Text(L.t("问题描述", "Description"), fontSize = 12.sp) }, placeholder = { Text(L.t("请描述一下具体现象…", "Describe the issue…"), fontSize = 12.sp) })
-        OutlinedTextField(contact, { contact = it.take(120) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(L.t("联系方式（可选）", "Contact (optional)"), fontSize = 12.sp) })
-        OutlinedButton(onClick = { picker.launch("image/*") }) { Text(if (image == null) L.t("添加一张图片（可选，≤3MB）", "Add one image (optional, ≤3MB)") else L.t("重新选择图片", "Change image"), fontSize = 12.sp) }
-        image?.let { Text("已选择图片 · ${it.second} · ${it.first.size / 1024} KB", color = FAccent, fontSize = 11.sp) }
-        formError?.let { Text(it, color = Color(0xFFFF9B9B), fontSize = 12.sp) }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { OutlinedButton(onClick = onCancel) { Text(L.t("取消", "Cancel")) }; Button(enabled = !sending && category > 0 && description.isNotBlank(), onClick = { onSubmit(category, description.trim(), contact.trim(), image) }) { Text(if (sending) L.t("提交中…", "Sending…") else L.t("提交反馈", "Submit")) } }
+    var picking by remember { mutableStateOf(false) }
+    LaunchedEffect(types) { if (types.none { it.id == category }) category = types.firstOrNull()?.id ?: 0 }
+
+    // 系统照片选择器单选（PickVisualMedia.ImageOnly），只读取用户选中的这一张
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) {
+            picking = true; formError = null
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { prepareFeedbackImage(context, uri) } }
+                picking = false
+                result.onSuccess { onImageChange(it) }.onFailure { formError = fbHumanError(it) }
+            }
+        }
+    }
+
+    val canSubmit = !sending && !picking && category > 0 && description.isNotBlank()
+    val heroTitle = buildAnnotatedString {
+        if (L.en) {
+            withStyle(SpanStyle(color = Color(0xFFEEF7F3))) { append("What can we ") }
+            withStyle(SpanStyle(color = FAccent)) { append("help") }
+            withStyle(SpanStyle(color = Color(0xFFEEF7F3))) { append(" with?") }
+        } else {
+            withStyle(SpanStyle(color = Color(0xFFEEF7F3))) { append("遇到什么") }
+            withStyle(SpanStyle(color = FAccent)) { append("问题") }
+            withStyle(SpanStyle(color = Color(0xFFEEF7F3))) { append("了吗？") }
+        }
+    }
+    Column(modifier.fillMaxSize()) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.padding(start = 2.dp, end = 2.dp, bottom = 5.dp)) {
+                Text(heroTitle, color = Color(0xFFEEF7F3), fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    L.t("选一个问题类型，简单描述一下。我们会带上必要的连接诊断信息，帮你尽快排查。", "Pick a topic and tell us what happened. We'll attach the connection diagnostics needed to help troubleshoot."),
+                    color = FMuted, fontSize = 12.sp, lineHeight = 19.5.sp,
+                )
+            }
+
+            FbGlassCard {
+                FbSectionTitle(L.t("问题类型", "Topic"), L.t("必选", "Required"))
+                Spacer(Modifier.height(10.dp))
+                if (types.isEmpty()) {
+                    Text(L.t("暂时没有可用的问题类型，请稍后重试", "No topics available right now. Please try again later."), color = FMuted, fontSize = 11.5.sp)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        types.chunked(3).forEach { rowTypes ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rowTypes.forEach { type -> FormTypeChip(type.name, category == type.id, Modifier.weight(1f), enabled = !sending) { category = type.id } }
+                                repeat(3 - rowTypes.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val descShape = RoundedCornerShape(14.dp)
+            Column(
+                Modifier.fillMaxWidth().clip(descShape).background(Color(0x85040A08)).border(1.dp, Color(0x18B0E0D0), descShape)
+                    .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 10.dp)
+            ) {
+                BasicTextField(
+                    value = description,
+                    onValueChange = { description = it.take(500) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 51.dp).alpha(if (sending) 0.6f else 1f),
+                    enabled = !sending,
+                    textStyle = TextStyle(color = Color(0xFFEEF7F3), fontSize = 13.sp, lineHeight = 21.5.sp),
+                    cursorBrush = SolidColor(FAccent),
+                    maxLines = 7,
+                    decorationBox = { innerTextField ->
+                        Box(Modifier.fillMaxWidth()) {
+                            if (description.isEmpty()) {
+                                Text(
+                                    L.t("请描述一下具体现象，例如：什么时候开始、操作了什么、有没有错误提示……", "Describe what happened — when it started, what you did, and any error shown…"),
+                                    color = Color(0xFF7E9389), fontSize = 12.5.sp, lineHeight = 20.5.sp,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Default),
+                )
+                Spacer(Modifier.height(5.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    // 达到 500 字：只把左侧计数变危险色提醒，右侧「最多 500 字」保持 --dim（F-06）
+                    Text(L.t("已输入 ${description.length} 字", "${description.length} / 500 characters"), color = if (description.length >= 500) FDanger else Color(0xFF5E746A), fontSize = 10.sp)
+                    Spacer(Modifier.weight(1f))
+                    Text(L.t("最多 500 字", "Up to 500 characters"), color = Color(0xFF5E746A), fontSize = 10.sp)
+                }
+            }
+
+            val fieldShape = RoundedCornerShape(12.dp)
+            Row(
+                Modifier.fillMaxWidth().height(40.dp).clip(fieldShape).background(Color(0x7A040A08)).border(1.dp, Color(0x16B0E0D0), fieldShape)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.MailOutline, contentDescription = null, tint = Color(0xFF739087), modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(9.dp))
+                BasicTextField(
+                    value = contact,
+                    onValueChange = { contact = it.take(120) },
+                    modifier = Modifier.weight(1f).alpha(if (sending) 0.6f else 1f),
+                    enabled = !sending,
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color(0xFFEEF7F3), fontSize = 13.sp),
+                    cursorBrush = SolidColor(FAccent),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+                    decorationBox = { innerTextField ->
+                        Box {
+                            if (contact.isEmpty()) Text(L.t("联系方式", "Contact"), color = Color(0xFF748E82), fontSize = 12.5.sp)
+                            innerTextField()
+                        }
+                    },
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(L.t("选填 · 邮箱 / 微信", "Optional · email / WeChat"), color = Color(0xFF52685E), fontSize = 10.sp, maxLines = 1)
+            }
+
+            FormAttachmentCard(
+                image = image,
+                picking = picking,
+                enabled = !sending,
+                onPick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onRemove = { onImageChange(null); formError = null },
+                error = formError,
+            )
+
+            DiagnosticHintCard(encryption = encryption)
+
+            Row(Modifier.fillMaxWidth().padding(start = 3.dp, end = 3.dp, top = 1.dp), verticalAlignment = Alignment.Top) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFF6AA991), modifier = Modifier.padding(top = 1.dp).size(12.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    L.t("不会上传浏览记录、定位或其他相册图片。图片仅用于本次问题排查。", "We never upload your browsing history, location or other photos. The image is used only to troubleshoot this issue."),
+                    color = Color(0xFF61776D), fontSize = 10.sp, lineHeight = 15.5.sp,
+                )
+            }
+        }
+
+        // 底部固定提交区（表单内容可滚动，按钮始终可见）
+        Column(
+            Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0x00050807), FBg, FBg)))
+                .padding(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 20.dp)
+        ) {
+            val submitShape = RoundedCornerShape(16.dp)
+            Box(
+                Modifier.fillMaxWidth().height(52.dp)
+                    // 提交中（F-12）：按钮保持全亮渐变与投影，只把图标位换成 spinner，避免被误认为禁用
+                    .shadow(if (sending || canSubmit) 12.dp else 0.dp, submitShape, ambientColor = Color(0x4D2ED89E), spotColor = Color(0x4D2ED89E))
+                    .clip(submitShape).alpha(if (sending || canSubmit) 1f else 0.45f)
+                    .background(Brush.linearGradient(listOf(Color(0xFF65EFBC), Color(0xFF32D99C), Color(0xFF24C38D))))
+                    .clickable(enabled = canSubmit) { onSubmit(category, description.trim(), contact.trim(), image) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (sending) {
+                        CircularProgressIndicator(color = FUserInk, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                    } else {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = FUserInk, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        if (sending) L.t("提交中…", "Submitting…") else L.t("提交反馈", "Submit feedback"),
+                        color = FUserInk, fontSize = if (sending) 15.sp else 14.5.sp, fontWeight = if (sending) FontWeight.Bold else FontWeight.ExtraBold, letterSpacing = 0.2.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.height(9.dp))
+            Text(
+                L.t("提交后我们会尽快查看 · MyVPN 支持", "We'll review it as soon as possible · MyVPN Support"),
+                color = Color(0xFF4E645A), fontSize = 9.5.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
 @Composable
-private fun RemoteFeedbackImage(url: String) {
-    val bitmap by produceState<Bitmap?>(null, url) { value = withContext(Dispatchers.IO) { runCatching { val stream = java.net.URL(url).openStream(); BitmapFactory.decodeStream(stream).also { stream.close() } }.getOrNull() } }
-    bitmap?.let { Image(it.asImageBitmap(), contentDescription = "附件图片", modifier = Modifier.padding(top = 6.dp).widthIn(max = 220.dp).heightIn(max = 180.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Fit) }
-}
-
-private fun readFeedbackFile(context: Context, uri: Uri): Pair<ByteArray, String> {
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error(L.t("无法读取文件", "Unable to read file"))
-    val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: "attachment"
-    return bytes to name
-}
-
-private fun prepareFeedbackImage(context: Context, uri: Uri): Pair<ByteArray, String> {
-    val original = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error(L.t("无法读取图片", "Unable to read image"))
-    if (original.size <= 3 * 1024 * 1024) return original to "image.jpg"
-    val bitmap = android.graphics.BitmapFactory.decodeByteArray(original, 0, original.size) ?: error(L.t("图片无法解码", "Invalid image"))
-    var quality = 88
-    while (quality >= 45) {
-        val output = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
-        if (output.size() <= 3 * 1024 * 1024) return output.toByteArray() to "image.jpg"
-        quality -= 10
+private fun FormTypeChip(name: String, selected: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(11.dp)
+    val tint = if (selected) Color(0xFF052118) else Color(0xFFA9BCB3)
+    val label = fbTypeLabel(name)
+    // 英文标签更长：长标签收半号，保证三列等宽胶囊单行不截断
+    val fontSize = if (L.en && label.length > 12) 10.sp else 11.5.sp
+    Box(
+        modifier.height(36.dp).alpha(if (enabled) 1f else 0.45f)
+            // 选中态：薄荷绿渐变 + 统一 11dp 圆角 + 绿色投影（DESIGN_SPEC §5.2）
+            .shadow(if (selected) 9.dp else 0.dp, shape, clip = false, ambientColor = Color(0x663BE3A4), spotColor = Color(0x663BE3A4))
+            .clip(shape).background(if (selected) Brush.linearGradient(listOf(Color(0xFF52E9B0), Color(0xFF2FD695))) else SolidColor(Color(0x08FFFFFF)))
+            .border(1.dp, if (selected) Color.Transparent else Color(0x1AB0E0D0), shape).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+            Icon(fbTypeIcon(name), contentDescription = null, tint = tint.copy(alpha = if (selected) 0.9f else 0.78f), modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(
+                label, color = tint, fontSize = fontSize, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
-    error(L.t("图片压缩后仍超过 3MB，请重新选择", "Image still exceeds 3MB after compression"))
 }
 
+/** 问题类型图标（线性 Outlined，单色 12dp）：连接失败=向下箭头入托盘 / 速度慢=信号弧 / 节点不可用=时钟 / 通知问题=铃铛 / 其他=三点。 */
+private fun fbTypeIcon(name: String): ImageVector = when {
+    name.contains("连接") || name.contains("网络") -> Icons.Outlined.FileDownload
+    name.contains("慢") || name.contains("速度") -> Icons.Outlined.Wifi
+    name.contains("节点") -> Icons.Outlined.Schedule
+    name.contains("通知") -> Icons.Outlined.NotificationsNone
+    name.contains("其他") || name.contains("其它") -> Icons.Outlined.MoreHoriz
+    else -> Icons.Outlined.ChatBubbleOutline
+}
+
+@Composable
+private fun FormAttachmentCard(
+    image: Pair<ByteArray, String>?, picking: Boolean, enabled: Boolean,
+    onPick: () -> Unit, onRemove: () -> Unit, error: String?,
+) {
+    FbGlassCard {
+        FbSectionTitle(L.t("图片附件", "Image attachment"), L.t("单张，可选", "One image, optional"))
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth().height(108.dp), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+            // 空态只显示上传槽（横向撑满）；选了图才出现 112×108 的缩略图 + 「更换图片」槽
+            if (image != null) {
+                FormAttachmentThumb(image = image, onRemove = onRemove, modifier = Modifier.width(112.dp).fillMaxHeight())
+            }
+            FormUploadSlot(
+                hasImage = image != null, picking = picking, modifier = Modifier.weight(1f).fillMaxHeight(),
+                onClick = { if (enabled && !picking) onPick() },
+            )
+        }
+        error?.let {
+            Spacer(Modifier.height(7.dp))
+            Text(it, color = Color(0xFFFFB3B3), fontSize = 11.sp, lineHeight = 16.sp)
+        }
+    }
+}
+
+@Composable
+private fun FormAttachmentThumb(image: Pair<ByteArray, String>?, onRemove: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(13.dp)
+    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = image?.first) {
+        value = if (image == null) null else withContext(Dispatchers.IO) { runCatching { decodeFeedbackPreview(image.first) }.getOrNull() }
+    }
+    Box(modifier.clip(shape).background(Brush.linearGradient(listOf(Color(0xFF10251E), Color(0xFF0A1512)))).border(1.dp, Color(0x338CE7C4), shape)) {
+        val preview = bitmap
+        if (preview != null) {
+            Image(bitmap = preview.asImageBitmap(), contentDescription = L.t("已选择的图片预览", "Selected image preview"), contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Column(Modifier.fillMaxSize().padding(start = 11.dp, top = 12.dp)) {
+                Box(Modifier.width(28.dp).height(6.dp).clip(RoundedCornerShape(4.dp)).background(FAccent.copy(alpha = 0.75f)))
+                Spacer(Modifier.height(11.dp))
+                Box(Modifier.padding(end = 12.dp).fillMaxWidth().height(42.dp).clip(RoundedCornerShape(7.dp)).background(Color(0x0BFFFFFF)).border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(7.dp)))
+            }
+        }
+        Box(
+            Modifier.align(Alignment.BottomStart).padding(7.dp).clip(RoundedCornerShape(5.dp)).background(Color(0x6B000000)).padding(horizontal = 6.dp, vertical = 3.dp)
+        ) { Text(L.t("截图预览", "Screenshot preview"), color = Color(0xFFBFE8D8), fontSize = 9.sp) }
+        if (image != null) {
+            // 视觉仍是 22dp 圆钮；热区扩到 48dp（贴右上角，多出来的透明区域只扩大点击范围，不放大图形）
+            Box(
+                Modifier.align(Alignment.TopEnd).size(48.dp).clip(CircleShape).clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(22.dp).clip(CircleShape).background(Color(0xB8030806)).border(1.dp, Color(0x24FFFFFF), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = L.t("移除图片", "Remove image"), tint = Color(0xFFD9E6DF), modifier = Modifier.size(11.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormUploadSlot(hasImage: Boolean, picking: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(13.dp)
+    Column(
+        modifier.clip(shape).background(Color(0x093BE3A4)).fbDashedBorder(Color(0x4A7CD1AF), 13.dp)
+            .clickable(enabled = !picking, onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (picking) {
+            Box(Modifier.size(25.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = FAccent, strokeWidth = 1.5.dp, modifier = Modifier.size(18.dp))
+            }
+        } else {
+            Box(Modifier.size(25.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x1F3BE3A4)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = FAccent, modifier = Modifier.size(18.dp))
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            when {
+                picking -> L.t("正在处理图片…", "Preparing image…")
+                hasImage -> L.t("更换图片", "Change image")
+                else -> L.t("添加图片", "Add an image")
+            },
+            color = Color(0xFFC7E7DA), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            L.t("JPG / PNG / WebP\n不超过 3MB", "JPG / PNG / WebP\nUp to 3 MB"), color = Color(0xFF6F8C7E),
+            fontSize = 9.5.sp, lineHeight = 13.sp, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+private fun Modifier.fbDashedBorder(color: Color, radius: Dp): Modifier = drawBehind {
+    val stroke = 1.dp.toPx()
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(stroke / 2f, stroke / 2f),
+        size = Size(size.width - stroke, size.height - stroke),
+        cornerRadius = CornerRadius(radius.toPx() - stroke / 2f, radius.toPx() - stroke / 2f),
+        style = Stroke(width = stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)),
+    )
+}
+
+private fun decodeFeedbackPreview(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > 640 || bounds.outHeight / sample > 640) sample *= 2
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}
+
+@Composable
+private fun FbGlassCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(19.dp)
+    Column(
+        modifier.fillMaxWidth().clip(shape).background(Brush.linearGradient(listOf(Color(0xEB15201C), Color(0xF20B1210))))
+            .border(1.dp, Color(0x1CB0E0D0), shape).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 15.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun FbSectionTitle(title: String, hint: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(10.dp).drawBehind {
+                drawCircle(brush = Brush.radialGradient(listOf(FAccent.copy(alpha = 0.55f), Color.Transparent), center = center, radius = size.minDimension / 2f))
+            },
+            contentAlignment = Alignment.Center,
+        ) { Box(Modifier.size(6.dp).clip(CircleShape).background(FAccent)) }
+        Spacer(Modifier.width(6.dp))
+        Text(title, color = Color(0xFFE5F2EC), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.weight(1f))
+        Text(hint, color = Color(0xFF61766D), fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun DiagnosticHintCard(encryption: FbEncryptionInfo) {
+    val shape = RoundedCornerShape(19.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(Brush.linearGradient(listOf(Color(0xEB15201C), Color(0xF20B1210))))
+            .border(1.dp, Color(0x1CB0E0D0), shape).padding(horizontal = 14.dp, vertical = 13.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Box(Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(Color(0x21708FFF)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.BarChart, contentDescription = null, tint = Color(0xFFAEBCFF), modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(L.t("附带诊断信息", "Diagnostic info attached"), color = Color(0xFFE1EEF0), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    L.t("设备型号、App 版本、当前节点、最近一次连接错误", "Device model, app version, current node and last connection error"),
+                    color = Color(0xFF81988D), fontSize = 10.sp, lineHeight = 15.5.sp,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(Modifier.padding(top = 1.dp).clip(RoundedCornerShape(999.dp)).background(Color(0x173BE3A4)).border(1.dp, Color(0x293BE3A4), RoundedCornerShape(999.dp)).padding(horizontal = 7.dp, vertical = 4.dp)) {
+                Text(L.t("自动附带", "Included"), color = FAccent, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
+        Spacer(Modifier.height(10.dp))
+        // 「消息加密」状态行（DESIGN_SPEC §8.1 扩展 / §9.1）：按真实加密状态显示，绝不把不可用的 E2EE 标成已启用
+        Row(verticalAlignment = Alignment.Top) {
+            val secure = encryption.tint == FAccent
+            Box(Modifier.size(20.dp).clip(RoundedCornerShape(6.dp)).background(encryption.tint.copy(alpha = 0.11f)), contentAlignment = Alignment.Center) {
+                Icon(if (secure) Icons.Rounded.Lock else Icons.Rounded.LockOpen, contentDescription = null, tint = encryption.tint, modifier = Modifier.size(11.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(L.t("消息加密", "Message encryption"), color = Color(0xFFEEF7F3), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(6.dp))
+                    Text(encryption.title, color = encryption.tint, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(encryption.detail, color = FMuted, fontSize = 10.sp, lineHeight = 15.5.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsDialog(appVersion: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val vpnError by VpnState.error.collectAsStateWithLifecycle()
+    val device = fbDeviceModel()
+    val node = Store.selected()?.name?.trim()?.takeIf { it.isNotEmpty() } ?: L.t("未选择", "Not selected")
+    val errorText = vpnError?.trim()?.takeIf { it.isNotEmpty() }?.let { fbLocalizeError(it) } ?: L.t("无", "None")
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val shape = RoundedCornerShape(20.dp)
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp).clip(shape)
+                .background(Brush.linearGradient(listOf(Color(0xFF131F1B), Color(0xFF0A1110)))).border(1.dp, Color(0x24B0E0D0), shape)
+                .padding(horizontal = 20.dp, vertical = 18.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(L.t("诊断报告", "Diagnostics"), color = Color(0xFFEEF7F3), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onDismiss).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                    Text(L.t("完成", "Done"), color = FAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                L.t("提交反馈时会自动附带以下信息，仅用于问题排查。", "The following information is attached automatically when you submit feedback and is used only for troubleshooting."),
+                color = FMuted, fontSize = 12.sp, lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            val cardShape = RoundedCornerShape(16.dp)
+            Column(Modifier.fillMaxWidth().clip(cardShape).background(Color(0xFF0D1412)).border(1.dp, Color(0x1AB0E0D0), cardShape).padding(horizontal = 14.dp, vertical = 4.dp)) {
+                DiagValueRow(L.t("设备型号", "Device model"), device)
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
+                DiagValueRow(L.t("App 版本", "App version"), appVersion)
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
+                DiagValueRow(L.t("当前节点", "Current node"), node)
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x14FFFFFF)))
+                DiagValueRow(L.t("最近连接错误", "Last connection error"), errorText)
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFF6AA991), modifier = Modifier.padding(top = 1.dp).size(11.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(L.t("不会上传浏览记录、定位或其他相册图片。", "We never upload browsing history, location or other photos."), color = Color(0xFF61776D), fontSize = 10.5.sp, lineHeight = 15.5.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagValueRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.Top) {
+        Text(label, color = FMuted, fontSize = 12.sp, modifier = Modifier.weight(0.40f))
+        Spacer(Modifier.width(10.dp))
+        Text(value, color = Color(0xFFEEF7F3), fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.End, modifier = Modifier.weight(0.60f))
+    }
+}
+
+// ───────────────────────── 附件读取 ─────────────────────────
+
+/**
+ * 读取待发送的文件/视频：先看 ContentProvider 声明的 SIZE，再流式读取并在超限时立刻中止，
+ * 避免把超过上限的大文件整个读进内存（上限来自当前会话的 fileMaxMB / videoMaxMB）。
+ */
+private fun readFeedbackFile(context: Context, uri: Uri, limitBytes: Long, tooLarge: String): Pair<ByteArray, String> {
+    val resolver = context.contentResolver
+    var name: String? = null
+    var declaredSize = -1L
+    runCatching {
+        resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                name = cursor.getString(0)
+                declaredSize = if (cursor.isNull(1)) -1L else cursor.getLong(1)
+            }
+        }
+    }
+    if (declaredSize > limitBytes) error(tooLarge)
+    val out = ByteArrayOutputStream()
+    val input = resolver.openInputStream(uri) ?: error(L.t("无法读取文件", "Unable to read file"))
+    input.use { stream ->
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val read = stream.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > limitBytes) error(tooLarge)
+            out.write(buffer, 0, read)
+        }
+    }
+    return out.toByteArray() to (name?.takeIf { it.isNotBlank() } ?: "attachment")
+}
+
+/**
+ * 相册选图统一转成 JPEG 并压到 3MB 以内（对齐 iOS prepareImage / DESIGN_SPEC §5.5）：
+ * 服务端只接受 JPG / PNG / WebP，而相册里常见 PNG / WebP / HEIC / 带 EXIF 旋转的原图，原样上传会出现
+ * 「字节是 PNG 却声明 image/jpeg」、方向躺倒或后台无法预览。这里一律：解码（按需降采样防 OOM）→ 按 EXIF 摆正
+ * → 最长边缩到 ≤2048 → JPEG 质量阶梯 86..36 直到 ≤3MB。返回的字节与文件名/媒体类型（image/jpeg、image.jpg）一致。
+ */
+private fun prepareFeedbackImage(context: Context, uri: Uri): Pair<ByteArray, String> {
+    val limit = 3 * 1024 * 1024
+    val resolver = context.contentResolver
+    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error(L.t("无法读取所选图片，请重新选择", "Couldn't read the selected image. Please choose another one."))
+    val orientation = runCatching {
+        resolver.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+    }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val badImage = L.t("读取图片失败，请重试", "Couldn't read the image. Please try again.")
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error(badImage)
+    // 降采样到大致 [1280, 2560) 区间再精缩到 2048，兼顾清晰度与内存峰值
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= 1280 || bounds.outHeight / (sample * 2) >= 1280) sample *= 2
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: error(badImage)
+    var current = applyExifOrientation(decoded, orientation)
+    if (current !== decoded) decoded.recycle()
+    val maxDim = 2048
+    val longest = max(current.width, current.height)
+    if (longest > maxDim) {
+        val scale = maxDim.toFloat() / longest
+        val target = Bitmap.createScaledBitmap(current, max(1, (current.width * scale).roundToInt()), max(1, (current.height * scale).roundToInt()), true)
+        if (target !== current) current.recycle()
+        current = target
+    }
+    try {
+        for (quality in intArrayOf(86, 76, 66, 56, 46, 36)) {
+            val output = ByteArrayOutputStream()
+            current.compress(Bitmap.CompressFormat.JPEG, quality, output)
+            if (output.size() <= limit) return output.toByteArray() to "image.jpg"
+        }
+    } finally {
+        current.recycle()
+    }
+    error(L.t("图片压缩后仍超过 3MB，请重新选择", "The image is still over 3 MB after compression. Please choose another one."))
+}
+
+/** 按 EXIF Orientation 摆正位图；无需变换时原样返回（不复制）。 */
+private fun applyExifOrientation(source: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> { matrix.setRotate(180f); matrix.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.setRotate(90f); matrix.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.setRotate(-90f); matrix.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+        else -> return source
+    }
+    return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+}
+
+// ───────────────────────── 通知轮询 ─────────────────────────
 
 object FeedbackNotifier {
     fun poll(context: Context) {
