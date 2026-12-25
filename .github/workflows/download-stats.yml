@@ -15,6 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # release 事件默认检出的是 tag（detached HEAD），提交后无法 git push；固定检出 main。
+          ref: main
       - name: Update README download table
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -30,4 +33,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add README.md
           git commit -m "docs: 更新下载统计 [skip ci]"
-          git push
+          git push origin HEAD:main
