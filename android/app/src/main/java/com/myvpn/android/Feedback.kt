@@ -92,15 +92,22 @@ private object FeedbackApi {
         return thread(root.getJSONObject("thread")) to root.optJSONArray("messages").objects().map(::message)
     }
     fun create(deviceId: String, categoryId: Int, description: String, contact: String, image: Pair<ByteArray, String>?): Int {
-        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("deviceId", deviceId).addFormDataPart("categoryId", categoryId.toString())
-            .addFormDataPart("description", description).addFormDataPart("contact", contact)
-            .addFormDataPart("platform", "android").addFormDataPart("appVersion", appVersion)
-            .addFormDataPart("deviceModel", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
-            .addFormDataPart("nodeName", Store.selected()?.name ?: "").addFormDataPart("lastError", VpnState.error.value ?: "")
-        image?.let { multipart.addFormDataPart("file", it.second, it.first.toRequestBody("image/jpeg".toMediaTypeOrNull())) }
-        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads").post(multipart.build()).build()
-        val root = JSONObject(http.newCall(request).execute().use { it.body?.string() ?: "{}" })
+        val base = JSONObject().put("deviceId", deviceId).put("categoryId", categoryId).put("description", description).put("contact", contact)
+            .put("platform", "android").put("appVersion", appVersion)
+            .put("deviceModel", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+            .put("nodeName", Store.selected()?.name ?: "").put("lastError", VpnState.error.value ?: "")
+        val request = if (image == null) {
+            Request.Builder().url(Net.BACKEND + "/api/feedback/threads").post(base.toString().toRequestBody(json)).build()
+        } else {
+            val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+            for ((key, value) in listOf("deviceId" to deviceId, "categoryId" to categoryId.toString(), "description" to description, "contact" to contact, "platform" to "android", "appVersion" to appVersion, "deviceModel" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", "nodeName" to (Store.selected()?.name ?: ""), "lastError" to (VpnState.error.value ?: ""))) multipart.addFormDataPart(key, value)
+            multipart.addFormDataPart("file", image.second, image.first.toRequestBody("image/jpeg".toMediaTypeOrNull()))
+            Request.Builder().url(Net.BACKEND + "/api/feedback/threads").post(multipart.build()).build()
+        }
+        val response = http.newCall(request).execute()
+        val text = response.use { it.body?.string() ?: "{}" }
+        val root = runCatching { JSONObject(text) }.getOrElse { error("提交失败（${response.code}）") }
+        if (!response.isSuccessful) error(root.optString("message", "提交失败（${response.code}）"))
         return root.optJSONObject("thread")?.optInt("id") ?: error(root.optString("message", "提交失败"))
     }
     fun send(id: Int, deviceId: String, body: String, attachment: Pair<ByteArray, String>?, mime: String) {
@@ -123,6 +130,17 @@ private object FeedbackApi {
     fun adminE2EEKeys(): List<Pair<Int, String>> {
         val arr = JSONObject(get("/api/feedback/e2ee/keys")).optJSONArray("items") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { obj -> obj.optInt("id") to obj.optString("publicKey") } }
+    }
+    fun createE2EE(deviceId: String, categoryId: Int, description: String, contact: String, aes: SecretKey): Int {
+        val envelopes = E2EECrypto.envelopes(aes)
+        val payload = JSONObject().put("deviceId", deviceId).put("categoryId", categoryId).put("contact", contact)
+            .put("platform", "android").put("appVersion", "1.0.42").put("deviceModel", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+            .put("nodeName", Store.selected()?.name ?: "").put("lastError", VpnState.error.value ?: "")
+            .put("envelopes", envelopes)
+        val (cipher, nonce) = E2EECrypto.encryptWith(aes, description); payload.put("ciphertext", cipher).put("nonce", nonce)
+        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/e2ee").post(payload.toString().toRequestBody(json)).build()
+        val root = JSONObject(http.newCall(request).execute().use { it.body?.string() ?: "{}" })
+        return root.optJSONObject("thread")?.optInt("id") ?: error("创建加密反馈失败")
     }
     fun enableE2EE(threadId: Int, deviceId: String, envelopes: JSONArray) {
         val payload = JSONObject().put("deviceId", deviceId).put("envelopes", envelopes).toString().toRequestBody(json)
@@ -158,15 +176,21 @@ object E2EECrypto {
         c.init(mode, key, OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT)); return c
     }
     fun generateAes(): SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-    fun enable(context: Context, threadId: Int, deviceId: String, key: SecretKey) {
+    fun envelopes(key: SecretKey): JSONArray {
         val admins = FeedbackApi.adminE2EEKeys(); if (admins.isEmpty()) error("管理员尚未配置加密密钥")
         val envelopes = JSONArray()
         for ((id, pub) in admins) {
             val encrypted = rsaCipher(Cipher.ENCRYPT_MODE, rawPublic(pub)).doFinal(key.encoded)
             envelopes.put(JSONObject().put("adminKeyId", id).put("ephemeralKey", "rsa-oaep-256").put("nonce", b64.encodeToString(ByteArray(12).also { SecureRandom().nextBytes(it) })).put("ciphertext", b64.encodeToString(encrypted)))
         }
-        FeedbackApi.enableE2EE(threadId, deviceId, envelopes)
-        context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).edit().putString("thread_$threadId", b64.encodeToString(key.encoded)).apply()
+        return envelopes
+    }
+    fun store(context: Context, threadId: Int, key: SecretKey) { context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).edit().putString("thread_$threadId", b64.encodeToString(key.encoded)).apply() }
+    fun enable(context: Context, threadId: Int, deviceId: String, key: SecretKey) { FeedbackApi.enableE2EE(threadId, deviceId, envelopes(key)); store(context, threadId, key) }
+    fun encryptWith(key: SecretKey, text: String): Pair<String, String> {
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return b64.encodeToString(c.doFinal(text.toByteArray(Charsets.UTF_8))) to b64.encodeToString(iv)
     }
     private fun keyFor(context: Context, threadId: Int): SecretKey? { val s = context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).getString("thread_$threadId", null) ?: return null; return SecretKeySpec(b64d.decode(s), "AES") }
     fun encrypt(context: Context, threadId: Int, text: String): Pair<String, String> {
@@ -250,9 +274,15 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                     NewFeedbackForm(context, types, onCancel = { if (threads.isNotEmpty()) { showNew = false } else onClose() }, onSubmit = { category, description, contact, image ->
                         scope.launch {
                             sending = true; error = null
-                            val result = withContext(Dispatchers.IO) { runCatching { FeedbackApi.create(deviceId, category, description, contact, image) } }
+                            val result = withContext(Dispatchers.IO) { runCatching {
+                                if (image == null && FeedbackApi.adminE2EEKeys().isNotEmpty()) {
+                                    val aes = E2EECrypto.generateAes()
+                                    val id = FeedbackApi.createE2EE(deviceId, category, description, contact, aes)
+                                    E2EECrypto.store(context, id, aes); id
+                                } else FeedbackApi.create(deviceId, category, description, contact, image)
+                            } }
                             sending = false
-                            result.onSuccess { id -> runCatching { withContext(Dispatchers.IO) { E2EECrypto.enable(context, id, deviceId, E2EECrypto.generateAes()) } }.onFailure { error = it.message }; reload(); openThread(id) }.onFailure { error = it.message }
+                            result.onSuccess { id -> reload(); openThread(id) }.onFailure { error = it.message }
                         }
                     }, sending = sending)
                 } else if (activeThread != null) {

@@ -174,6 +174,21 @@ enum FBService {
         }
     }
 
+    static func createE2EE(categoryId: Int, description: String, contact: String, aes: SymmetricKey) async throws -> Int {
+        let admins = try await adminE2EEKeys()
+        guard !admins.isEmpty else { throw FBError.noAdminKey }
+        var envelopes: [[String: Any]] = []
+        for (id, pub) in admins {
+            guard let publicKey = RSA.publicKey(fromJWK: pub), let cipher = SecKeyCreateEncryptedData(publicKey, .rsaEncryptionOAEPSHA256, aes.withUnsafeBytes { Data($0) } as CFData, nil) as Data? else { continue }
+            envelopes.append(["adminKeyId": id, "ephemeralKey": "rsa-oaep-256", "nonce": Data((0..<12).map { _ in UInt8.random(in: 0...255) }).base64EncodedString(), "ciphertext": cipher.base64EncodedString()])
+        }
+        let box = try AES.GCM.seal(Data(description.utf8), using: aes)
+        let payload: [String: Any] = ["deviceId": deviceId, "categoryId": categoryId, "contact": contact, "platform": "ios", "appVersion": appVersion, "deviceModel": DeviceHeartbeat.modelIdentifier(), "envelopes": envelopes, "ciphertext": (box.ciphertext + box.tag).base64EncodedString(), "nonce": Data(box.nonce).base64EncodedString()]
+        let root = try await json("/api/feedback/threads/e2ee", method: "POST", body: payload)
+        guard let thread = root["thread"] as? [String: Any], let id = (thread["id"] as? NSNumber)?.intValue else { throw URLError(.cannotParseResponse) }
+        return id
+    }
+
     static func enableE2EE(threadId: Int, aes: SymmetricKey, deviceId: String) async throws {
         let admins = try await adminE2EEKeys()
         guard !admins.isEmpty else { throw FBError.noAdminKey }
@@ -383,9 +398,13 @@ struct FeedbackView: View {
         sending = true
         Task {
             do {
-                let id = try await FBService.create(categoryId: categoryId, description: reply, contact: contact, image: imageOrNilForE2EE())
-                if let aes = try? SymmetricKey(size: .bits256) {
-                    do { try await FBService.enableE2EE(threadId: id, aes: aes, deviceId: FBService.deviceId); FBKeychain.save(id: id, key: aes.withUnsafeBytes { Data($0) }) } catch { errorMessage = "未开启端到端加密：管理员尚未配置密钥" }
+                var id = 0
+                let admins = try await FBService.adminE2EEKeys()
+                if attachments.isEmpty && !admins.isEmpty, let aes = try? SymmetricKey(size: .bits256) {
+                    id = try await FBService.createE2EE(categoryId: categoryId, description: reply, contact: contact, aes: aes)
+                    FBKeychain.save(id: id, key: aes.withUnsafeBytes { Data($0) })
+                } else {
+                    id = try await FBService.create(categoryId: categoryId, description: reply, contact: contact, image: attachments.first)
                 }
                 reply = ""; contact = ""; attachments = []; await openThread(id)
             }
