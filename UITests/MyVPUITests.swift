@@ -42,14 +42,16 @@ final class MyVPUITests: XCTestCase {
         if app.buttons["删除"].waitForExistence(timeout: 2) {
             app.buttons["删除"].tap()
         }
-        XCTAssertTrue(app.staticTexts["还没有节点"].waitForExistence(timeout: 8))
-
-        app.buttons["手动添加节点"].tap()
-        XCTAssertTrue(app.navigationBars["添加节点"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.textFields["名称"].exists)
-        XCTAssertTrue(app.textFields["服务器地址"].exists)
-        app.buttons["取消"].tap()
-        XCTAssertTrue(app.staticTexts["还没有节点"].waitForExistence(timeout: 5))
+        // 只断言被删除的用户节点消失；平台免费节点由产品主动拉取，允许继续存在。
+        XCTAssertFalse(app.staticTexts["UI 测试节点"].waitForExistence(timeout: 5), "UI 测试节点未被删除")
+        if app.buttons["手动添加节点"].waitForExistence(timeout: 2) {
+            app.buttons["手动添加节点"].tap()
+            XCTAssertTrue(app.navigationBars["添加节点"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.textFields["名称"].exists)
+            XCTAssertTrue(app.textFields["服务器地址"].exists)
+            app.buttons["取消"].tap()
+            XCTAssertTrue(app.staticTexts["还没有节点"].waitForExistence(timeout: 5))
+        }
 
         // 订阅页。
         app.tabBars.buttons["订阅"].tap()
