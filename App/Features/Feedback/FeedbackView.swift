@@ -248,6 +248,7 @@ enum FBService {
 @MainActor
 struct FeedbackView: View {
     var initialThreadId: Int = 0
+    @Environment(\.dismiss) private var dismiss
     @State private var types: [FBType] = []
     @State private var threads: [FBThread] = []
     @State private var activeThread: FBThread?
@@ -290,9 +291,10 @@ struct FeedbackView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            Button { replyFocused = false; if showNew || activeThread != nil { showNew = false; activeThread = nil; Task { await initialLoad() } } else { dismissPage() } } label: {
+            Button { replyFocused = false; dismiss() } label: {
                 Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(red: 0.86, green: 0.96, blue: 0.92)).frame(width: 38, height: 38).background(Color.white.opacity(0.06)).clipShape(Circle())
             }
+            .accessibilityLabel("返回")
             Text("问题反馈").font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
             Spacer()
             if let thread = activeThread, thread.encryptionMode == "e2ee" {
@@ -415,10 +417,6 @@ struct FeedbackView: View {
 
     private var FBServiceBase: String { ServiceEndpoint.backendBase }
 
-    private func dismissPage() {
-        if let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap({ $0.windows }).first(where: { $0.isKeyWindow }), let nav = window.rootViewController?.findNavigationController() { nav.popViewController(animated: true) } else { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
-    }
-
     private func initialLoad() async {
         do {
             types = try await FBService.types(); if categoryId == 0 { categoryId = types.first?.id ?? 0 }
@@ -473,14 +471,6 @@ struct FeedbackView: View {
 
     private func sendSocket(_ payload: [String: Any]) { guard let task = socket else { return }; sendRaw(task, payload) }
     private func sendRaw(_ task: URLSessionWebSocketTask, _ payload: [String: Any]) { if let data = try? JSONSerialization.data(withJSONObject: payload), let text = String(data: data, encoding: .utf8) { task.send(.string(text)) { _ in } } }
-}
-
-private extension UIViewController {
-    func findNavigationController() -> UINavigationController? {
-        if let nav = self as? UINavigationController { return nav }
-        if let nav = presentedViewController?.findNavigationController() { return nav }
-        return parent?.findNavigationController()
-    }
 }
 
 private func prepareImage(_ data: Data) -> Data? {

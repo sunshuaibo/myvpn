@@ -111,5 +111,10 @@ final class MyVPUITests: XCTestCase {
             sleep(1)
             attachScreenshot(named: "feedback-screen-scrolled")
         }
+        // 自定义返回按钮必须能回到设置页。
+        let back = app.buttons["返回"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 3), "反馈页缺少返回按钮")
+        back.tap()
+        XCTAssertTrue(app.staticTexts["分流模式"].waitForExistence(timeout: 6), "返回按钮没有回到设置页")
     }
 }
