@@ -2,6 +2,8 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 import UIKit
+import CryptoKit
+import Security
 
 extension Notification.Name {
     static let openFeedbackFromNotification = Notification.Name("openFeedbackFromNotification")
@@ -17,6 +19,8 @@ struct FBMessage: Identifiable {
     let attachmentType: String
     let createdAt: String
     let userReadAt: String?
+    let ciphertext: String
+    let nonce: String
 }
 struct FBThread {
     let id: Int
@@ -28,6 +32,71 @@ struct FBThread {
     let fileMaxMB: Int
     let videoMaxMB: Int
     let lastError: String
+    let encryptionMode: String
+}
+
+
+enum FBError: Error { case noAdminKey, cryptoFailed, attachmentsDisabled }
+
+enum RSA {
+    static func b64url(_ value: String) -> Data? {
+        var text = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while text.count % 4 != 0 { text.append("=") }
+        return Data(base64Encoded: text)
+    }
+    static func length(_ value: Int) -> Data {
+        if value < 128 { return Data([UInt8(value)]) }
+        var bytes: [UInt8] = []; var v = value
+        while v > 0 { bytes.insert(UInt8(v & 0xff), at: 0); v >>= 8 }
+        return Data([0x80 | UInt8(bytes.count)] + bytes)
+    }
+    static func integer(_ input: Data) -> Data {
+        var data = input; while data.count > 1 && data.first == 0 { data.removeFirst() }
+        if let first = data.first, first & 0x80 != 0 { data.insert(0, at: 0) }
+        return Data([0x02]) + length(data.count) + data
+    }
+    static func publicKey(fromJWK jwk: String) -> SecKey? {
+        guard let json = jwk.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let nText = obj["n"] as? String, let eText = obj["e"] as? String,
+              let n = b64url(nText), let e = b64url(eText) else { return nil }
+        let seq = integer(n) + integer(e)
+        let der = Data([0x30]) + length(seq.count) + seq
+        let attrs: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeRSA, kSecAttrKeyClass as String: kSecAttrKeyClassPublic]
+        var error: Unmanaged<CFError>?
+        return SecKeyCreateWithData(der as CFData, attrs as CFDictionary, &error)
+    }
+}
+
+enum FBKeychain {
+    private static let service = "com.myvpn.feedback.e2ee"
+    private static func query(_ id: Int) -> [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "thread-\(id)"] }
+    static func save(id: Int, key: Data) {
+        var q = query(id); q[kSecValueData as String] = key; q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemDelete(query(id) as CFDictionary); SecItemAdd(q as CFDictionary, nil)
+    }
+    static func load(id: Int) -> Data? {
+        var q = query(id); q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess else { return nil }
+        return item as? Data
+    }
+}
+
+enum FBAES {
+    static func encrypt(_ text: String, threadId: Int) throws -> (String, String) {
+        guard let raw = FBKeychain.load(id: threadId), let key = try? SymmetricKey(data: raw) else { throw FBError.cryptoFailed }
+        let box = try AES.GCM.seal(Data(text.utf8), using: key)
+        return ((box.ciphertext + box.tag).base64EncodedString(), Data(box.nonce).base64EncodedString())
+    }
+    static func decrypt(_ message: FBMessage, threadId: Int) -> String {
+        guard let raw = FBKeychain.load(id: threadId), let key = try? SymmetricKey(data: raw),
+              let nonceData = Data(base64Encoded: message.nonce), let all = Data(base64Encoded: message.ciphertext), all.count >= 16 else { return "[端到端加密消息，本机密钥不可用]" }
+        do {
+            let nonce = try AES.GCM.Nonce(data: nonceData)
+            let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: all.dropLast(16), tag: all.suffix(16))
+            return String(decoding: try AES.GCM.open(box, using: key), as: UTF8.self)
+        } catch { return "[无法解密该消息]" }
+    }
 }
 
 enum FBService {
@@ -97,6 +166,31 @@ enum FBService {
         _ = try? await json("/api/feedback/threads/\(id)/read", method: "POST", body: ["deviceId": deviceId])
     }
 
+    static func adminE2EEKeys() async throws -> [(Int, String)] {
+        let root = try await json("/api/feedback/e2ee/keys")
+        return (root["items"] as? [[String: Any]] ?? []).compactMap { item in
+            guard let id = (item["id"] as? NSNumber)?.intValue, let key = item["publicKey"] as? String else { return nil }
+            return (id, key)
+        }
+    }
+
+    static func enableE2EE(threadId: Int, aes: SymmetricKey, deviceId: String) async throws {
+        let admins = try await adminE2EEKeys()
+        guard !admins.isEmpty else { throw FBError.noAdminKey }
+        var envelopes: [[String: Any]] = []
+        for (id, pub) in admins {
+            guard let publicKey = RSA.publicKey(fromJWK: pub) else { continue }
+            var error: Unmanaged<CFError>?
+            guard let cipher = SecKeyCreateEncryptedData(publicKey, .rsaEncryptionOAEPSHA256, aes.withUnsafeBytes { Data($0) } as CFData, &error) as Data? else { throw FBError.cryptoFailed }
+            envelopes.append(["adminKeyId": id, "ephemeralKey": "rsa-oaep-256", "nonce": Data((0..<12).map { _ in UInt8.random(in: 0...255) }).base64EncodedString(), "ciphertext": cipher.base64EncodedString()])
+        }
+        _ = try await json("/api/feedback/threads/\(threadId)/e2ee", method: "POST", body: ["deviceId": deviceId, "envelopes": envelopes])
+    }
+
+    static func sendEncrypted(threadId: Int, deviceId: String, ciphertext: String, nonce: String) async throws {
+        _ = try await json("/api/feedback/threads/\(threadId)/messages", method: "POST", body: ["deviceId": deviceId, "ciphertext": ciphertext, "nonce": nonce])
+    }
+
     private static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.39" }
     private static func q(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "" }
     private static func parseThread(from item: [String: Any]) -> FBThread? {
@@ -104,14 +198,14 @@ enum FBService {
         return FBThread(id: id, categoryName: item["categoryName"] as? String ?? "其他", deviceModel: item["deviceModel"] as? String ?? "iPhone",
                         filePermissionImage: item["filePermissionImage"] as? Bool ?? false, filePermissionFile: item["filePermissionFile"] as? Bool ?? false,
                         filePermissionVideo: item["filePermissionVideo"] as? Bool ?? false, fileMaxMB: (item["fileMaxMB"] as? NSNumber)?.intValue ?? 5,
-                        videoMaxMB: (item["videoMaxMB"] as? NSNumber)?.intValue ?? 30, lastError: item["lastError"] as? String ?? "")
+                        videoMaxMB: (item["videoMaxMB"] as? NSNumber)?.intValue ?? 30, lastError: item["lastError"] as? String ?? "", encryptionMode: item["encryptionMode"] as? String ?? "server")
     }
     private static func message(from item: [String: Any]) -> FBMessage? {
         guard let id = (item["id"] as? NSNumber)?.intValue else { return nil }
         return FBMessage(id: id, sender: item["sender"] as? String ?? "user", body: item["body"] as? String ?? "",
                          attachmentUrl: item["attachmentUrl"] as? String ?? "", attachmentName: item["attachmentName"] as? String ?? "",
                          attachmentType: item["attachmentType"] as? String ?? "", createdAt: item["createdAt"] as? String ?? "",
-                         userReadAt: item["userReadAt"] as? String)
+                         userReadAt: item["userReadAt"] as? String, ciphertext: item["ciphertext"] as? String ?? "", nonce: item["nonce"] as? String ?? "")
     }
 
     private static func multipart(path: String, fields: inout [(String, String)], file: (Data, String, String)?) async throws -> [String: Any] {
@@ -197,6 +291,7 @@ struct FeedbackView: View {
             }
             if let errorMessage { Text(errorMessage).foregroundStyle(.red).font(.footnote) }
             Section {
+                Text("管理员配置加密密钥后，新反馈将自动启用端到端加密；加密会话暂不支持附件。").font(.caption).foregroundStyle(Theme.textSecondary)
                 Button(sending ? "提交中…" : "提交反馈") { submitNew() }.disabled(sending || reply.trimmingCharacters(in: .whitespaces).isEmpty || types.isEmpty)
             }
         }.scrollDismissesKeyboard(.interactively)
@@ -206,6 +301,7 @@ struct FeedbackView: View {
         VStack(spacing: 0) {
             HStack {
                 Text("\(thread.categoryName) · \(thread.deviceModel)").font(.footnote.weight(.semibold))
+                if thread.encryptionMode == "e2ee" { Text("🔒 端到端加密").font(.caption2).foregroundStyle(Theme.accent) }
                 Spacer()
                 Button("新建反馈") { showNew = true; activeThread = nil; messages = [] }.font(.footnote)
             }.padding(.horizontal, 16).padding(.vertical, 8)
@@ -270,17 +366,29 @@ struct FeedbackView: View {
     private func openThread(_ id: Int) async {
         do {
             let (thread, items) = try await FBService.threadDetail(id)
-            activeThread = thread; messages = items; showNew = false; errorMessage = nil
+            let plain = items.map { item -> FBMessage in
+                guard !item.ciphertext.isEmpty else { return item }
+                return FBMessage(id: item.id, sender: item.sender, body: FBAES.decrypt(item, threadId: id), attachmentUrl: item.attachmentUrl, attachmentName: item.attachmentName, attachmentType: item.attachmentType, createdAt: item.createdAt, userReadAt: item.userReadAt, ciphertext: item.ciphertext, nonce: item.nonce)
+            }
+            activeThread = thread; messages = plain; showNew = false; errorMessage = nil
             await FBService.markRead(id)
             connectSocket(threadId: id)
         } catch { errorMessage = error.localizedDescription }
     }
 
+    private func imageOrNilForE2EE() -> Data? { attachments.first }
+
     private func submitNew() {
         guard categoryId > 0 else { return }
         sending = true
         Task {
-            do { let id = try await FBService.create(categoryId: categoryId, description: reply, contact: contact, image: attachments.first); reply = ""; contact = ""; attachments = []; await openThread(id) }
+            do {
+                let id = try await FBService.create(categoryId: categoryId, description: reply, contact: contact, image: imageOrNilForE2EE())
+                if let aes = try? SymmetricKey(size: .bits256) {
+                    do { try await FBService.enableE2EE(threadId: id, aes: aes, deviceId: FBService.deviceId); FBKeychain.save(id: id, key: aes.withUnsafeBytes { Data($0) }) } catch { errorMessage = "未开启端到端加密：管理员尚未配置密钥" }
+                }
+                reply = ""; contact = ""; attachments = []; await openThread(id)
+            }
             catch { errorMessage = error.localizedDescription }
             sending = false
         }
@@ -291,7 +399,13 @@ struct FeedbackView: View {
         sending = true
         Task {
             do {
-                try await FBService.send(threadId: thread.id, body: body, attachment: attachments.first, filename: attachmentName, mime: attachmentMime)
+                if thread.encryptionMode == "e2ee" {
+                    if !attachments.isEmpty { throw FBError.attachmentsDisabled }
+                    let (cipher, nonce) = try FBAES.encrypt(body, threadId: thread.id)
+                    try await FBService.sendEncrypted(threadId: thread.id, deviceId: FBService.deviceId, ciphertext: cipher, nonce: nonce)
+                } else {
+                    try await FBService.send(threadId: thread.id, body: body, attachment: attachments.first, filename: attachmentName, mime: attachmentMime)
+                }
                 reply = ""; attachments = []; photoItem = nil; sendSocket(["type": "typing", "threadId": thread.id, "isTyping": false])
                 await openThread(thread.id)
             } catch { errorMessage = error.localizedDescription }
