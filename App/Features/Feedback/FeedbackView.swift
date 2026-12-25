@@ -53,6 +53,7 @@ struct FBThread {
 enum FBError: LocalizedError {
     case noAdminKey, cryptoFailed, attachmentsDisabled, adminKeyInvalid, missingThreadKey, keychainFailed
     case adminKeyUnavailable(String)
+    case uploadFailed(String)
     case server(String)
 
     var errorDescription: String? {
@@ -64,9 +65,19 @@ enum FBError: LocalizedError {
         case .missingThreadKey: return "本机缺少会话密钥，无法加密"
         case .keychainFailed: return "无法在本机安全保存会话密钥，已取消端到端加密提交"
         case .adminKeyUnavailable(let reason): return "无法获取管理员加密公钥（\(reason)）"
+        case .uploadFailed(let reason): return reason
         case .server(let message): return message
         }
     }
+}
+
+/// 后端签发的 OSS 直传预签名（docs/OSS_DIRECT_UPLOAD.md v1）。
+struct FBPresign {
+    let objectKey: String
+    let uploadUrl: String
+    let method: String
+    let headers: [String: String]
+    let expiresAt: String
 }
 
 /// 把人读错误原因统一成中文：网络类系统英文错误映射为可理解文案，不把堆栈/JSON 直接抛给用户。
@@ -230,29 +241,72 @@ enum FBService {
         ]
     }
 
-    static func create(categoryId: Int, description: String, contact: String, image: Data?) async throws -> Int {
-        var payload = diagnosticFields()
-        payload.append(contentsOf: [("categoryId", String(categoryId)), ("description", description), ("contact", contact)])
-        let root: [String: Any]
-        if let image {
-            var fields = payload
-            root = try await multipart(path: "/api/feedback/threads", fields: &fields, file: (image, "image.jpg", "image/jpeg"))
-        } else {
-            var body: [String: Any] = [:]
-            for (key, value) in payload { body[key] = value }
-            root = try await json("/api/feedback/threads", method: "POST", body: body)
-        }
+    /// 新建会话（纯 JSON）。附件不再随 multipart 上传：先直传 OSS 拿到 attachmentKey，再在这里引用。
+    static func create(categoryId: Int, description: String, contact: String, attachmentKey: String?) async throws -> Int {
+        var body: [String: Any] = [:]
+        for (key, value) in diagnosticFields() { body[key] = value }
+        body["categoryId"] = categoryId
+        body["description"] = description
+        body["contact"] = contact
+        if let attachmentKey, !attachmentKey.isEmpty { body["attachmentKey"] = attachmentKey }
+        let root = try await json("/api/feedback/threads", method: "POST", body: body)
         guard let thread = root["thread"] as? [String: Any], let id = (thread["id"] as? NSNumber)?.intValue else { throw URLError(.cannotParseResponse) }
         return id
     }
 
-    static func send(threadId: Int, body: String, attachment: Data?, filename: String?, mime: String) async throws {
-        if let attachment {
-            var fields: [(String, String)] = [("deviceId", deviceId), ("body", body)]
-            _ = try await multipart(path: "/api/feedback/threads/\(threadId)/messages", fields: &fields, file: (attachment, filename ?? "attachment", mime))
-        } else {
-            _ = try await json("/api/feedback/threads/\(threadId)/messages", method: "POST", body: ["deviceId": deviceId, "body": body])
+    /// 发送明文会话消息（纯 JSON）。附件由客户端直传 OSS 后只提交 attachmentKey。
+    static func send(threadId: Int, body: String, attachmentKey: String?) async throws {
+        var payload: [String: Any] = ["deviceId": deviceId, "body": body]
+        if let attachmentKey, !attachmentKey.isEmpty { payload["attachmentKey"] = attachmentKey }
+        _ = try await json("/api/feedback/threads/\(threadId)/messages", method: "POST", body: payload)
+    }
+
+    /// 申请 OSS 直传预签名：POST /api/feedback/attachments/presign。
+    /// purpose: "thread"（新建反馈首条消息，仅 image）/ "message"（已有明文会话的 image/video/file）。
+    static func presign(purpose: String, threadId: Int?, kind: String, filename: String, mime: String, size: Int) async throws -> FBPresign {
+        var body: [String: Any] = ["deviceId": deviceId, "purpose": purpose, "kind": kind, "filename": filename, "mime": mime, "size": size]
+        if let threadId { body["threadId"] = threadId }
+        let root = try await json("/api/feedback/attachments/presign", method: "POST", body: body)
+        guard let objectKey = root["objectKey"] as? String, !objectKey.isEmpty,
+              let uploadUrl = root["uploadUrl"] as? String, !uploadUrl.isEmpty, URL(string: uploadUrl) != nil,
+              let method = root["method"] as? String, !method.isEmpty else {
+            throw FBError.uploadFailed("上传服务返回的数据异常，请重试")
         }
+        var headers: [String: String] = [:]
+        if let raw = root["headers"] as? [String: Any] {
+            for (name, value) in raw { if let text = value as? String { headers[name] = text } }
+        }
+        return FBPresign(objectKey: objectKey, uploadUrl: uploadUrl, method: method, headers: headers, expiresAt: root["expiresAt"] as? String ?? "")
+    }
+
+    /// 按预签名里的 method + headers 把原始字节直接 PUT 到 OSS；不附加任何 Authorization（客户端不持有 AK/SK）。
+    static func putToOSS(_ ticket: FBPresign, data: Data) async throws {
+        guard let url = URL(string: ticket.uploadUrl) else { throw FBError.uploadFailed("上传地址无效，请重试") }
+        var request = URLRequest(url: url)
+        request.httpMethod = ticket.method
+        request.timeoutInterval = 180
+        var hasContentType = false
+        for (name, value) in ticket.headers {
+            request.setValue(value, forHTTPHeaderField: name)
+            if name.lowercased() == "content-type" { hasContentType = true }
+        }
+        if !hasContentType { request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type") }
+        let uploadResult: (Data, URLResponse)
+        do {
+            uploadResult = try await URLSession.shared.upload(for: request, from: data)
+        } catch {
+            throw FBError.uploadFailed("附件上传中断，请检查网络后重试")
+        }
+        let response = uploadResult.1
+        guard let http = response as? HTTPURLResponse else { throw FBError.uploadFailed("上传服务无响应，请重试") }
+        guard (200..<300).contains(http.statusCode) else { throw FBError.uploadFailed("上传失败（OSS \(http.statusCode)），请重试") }
+    }
+
+    /// 一步完成「申请预签名 → 直传 OSS」，返回可提交的 attachmentKey（即 objectKey）。
+    static func uploadAttachment(purpose: String, threadId: Int?, kind: String, filename: String, mime: String, data: Data) async throws -> String {
+        let ticket = try await presign(purpose: purpose, threadId: threadId, kind: kind, filename: filename, mime: mime, size: data.count)
+        try await putToOSS(ticket, data: data)
+        return ticket.objectKey
     }
 
     static func markRead(_ id: Int) async {
@@ -343,27 +397,6 @@ enum FBService {
                          userReadAt: item["userReadAt"] as? String, ciphertext: item["ciphertext"] as? String ?? "", nonce: item["nonce"] as? String ?? "")
     }
 
-    private static func multipart(path: String, fields: inout [(String, String)], file: (Data, String, String)?) async throws -> [String: Any] {
-        guard let url = URL(string: base + path) else { throw URLError(.badURL) }
-        let boundary = "----MyVPNBoundary\(UUID().uuidString)"
-        var body = Data()
-        func append(_ string: String) { body.append(string.data(using: .utf8)!) }
-        for (key, value) in fields {
-            append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n")
-        }
-        if let (data, filename, mime) = file {
-            append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: \(mime)\r\n\r\n")
-            body.append(data); append("\r\n")
-        }
-        append("--\(boundary)--\r\n")
-        var request = URLRequest(url: url); request.httpMethod = "POST"; request.timeoutInterval = 60
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard (200..<300).contains(http.statusCode) else { throw error(from: data, status: http.statusCode) }
-        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-    }
 }
 
 @MainActor
@@ -406,6 +439,7 @@ struct FeedbackView: View {
     @State private var toolHint: String?
     @State private var slowLoading = false
     @State private var imageRetryTokens: [Int: Int] = [:]
+    @State private var uploadingAttachment = false
     @FocusState private var replyFocused: Bool
 
     // 与 design/feedback-ui.html、design/feedback-chat-ui.html 对齐的色板
@@ -887,7 +921,7 @@ struct FeedbackView: View {
                 } else {
                     Image(systemName: "paperplane.fill").font(.system(size: 14, weight: .bold))
                 }
-                Text(sending ? "提交中…" : "提交反馈").font(.system(size: 15, weight: .bold))
+                Text(sending ? (uploadingAttachment ? "上传中…" : "提交中…") : "提交反馈").font(.system(size: 15, weight: .bold))
             }
             .foregroundStyle(userInk).frame(maxWidth: .infinity).frame(height: 52)
             .background(LinearGradient(colors: [Color(red: 0.396, green: 0.937, blue: 0.737), Color(red: 0.196, green: 0.851, blue: 0.612), Color(red: 0.141, green: 0.765, blue: 0.553)], startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -1087,7 +1121,7 @@ struct FeedbackView: View {
     }
 
     @ViewBuilder private func attachmentView(_ message: FBMessage, mine: Bool) -> some View {
-        if let url = URL(string: FBServiceBase + message.attachmentUrl) {
+        if let url = attachmentURL(message.attachmentUrl) {
             if message.attachmentType == "image" {
                 AsyncImage(url: url) { phase in
                     if let image = phase.image {
@@ -1119,6 +1153,12 @@ struct FeedbackView: View {
                 }
             }
         }
+    }
+
+    /// 附件地址兼容两种形态：OSS 直传返回绝对签名 GET URL；旧本地附件仍是后端相对路径。
+    private func attachmentURL(_ raw: String) -> URL? {
+        if raw.hasPrefix("http://") || raw.hasPrefix("https://") { return URL(string: raw) }
+        return URL(string: FBServiceBase + raw)
     }
 
     /// C-11e：图片加载失败卡（圆角 12、#0D1412 底、line 描边、#FF9999 图标与文案），整卡可点重试。
@@ -1236,12 +1276,19 @@ struct FeedbackView: View {
             if !attachments.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "paperclip").font(.system(size: 11, weight: .semibold))
+                    if sending && uploadingAttachment {
+                        ProgressView().tint(accent).scaleEffect(0.6).frame(width: 14, height: 14)
+                    }
                     Text(attachmentName.isEmpty ? "已选择附件" : attachmentName).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 6)
-                    Button { clearAttachments() } label: {
-                        Text("移除").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(red: 1, green: 0.6, blue: 0.6))
+                    if sending && uploadingAttachment {
+                        Text("上传中…").font(.system(size: 11, weight: .semibold))
+                    } else {
+                        Button { clearAttachments() } label: {
+                            Text("移除").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(red: 1, green: 0.6, blue: 0.6))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 .foregroundStyle(accent)
                 .padding(.horizontal, 10).padding(.vertical, 7)
@@ -1581,6 +1628,14 @@ struct FeedbackView: View {
         return (item.lastMessageSender == "admin" ? "管理员：" : "我：") + content
     }
 
+    /// OSS 直传的 kind 归类：image / video / 其它一律 file（与后端 presign 的权限位和大小上限口径一致）。
+    private func uploadKind(for mime: String) -> String {
+        let lower = mime.lowercased()
+        if lower.hasPrefix("image/") { return "image" }
+        if lower.hasPrefix("video/") { return "video" }
+        return "file"
+    }
+
     private static let listDayFormatter: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "M月d日"; return f
     }()
@@ -1914,7 +1969,14 @@ struct FeedbackView: View {
                     id = try await FBService.createE2EE(categoryId: categoryId, description: note, contact: contactValue, aes: aes)
                     guard FBKeychain.save(id: id, key: aes.withUnsafeBytes { Data($0) }) else { throw FBError.keychainFailed }
                 } else {
-                    id = try await FBService.create(categoryId: categoryId, description: note, contact: contactValue, image: image)
+                    var attachmentKey: String? = nil
+                    if let image {
+                        // 附件直传 OSS（不经后端中转）：先申请预签名，再 PUT 原始字节；失败保留草稿、联系方式与已选图片。
+                        uploadingAttachment = true
+                        defer { uploadingAttachment = false }
+                        attachmentKey = try await FBService.uploadAttachment(purpose: "thread", threadId: nil, kind: "image", filename: "image.jpg", mime: "image/jpeg", data: image)
+                    }
+                    id = try await FBService.create(categoryId: categoryId, description: note, contact: contactValue, attachmentKey: attachmentKey)
                     if !plainReason.isEmpty {
                         UserDefaults.standard.set(plainReason, forKey: "feedback.plainReason.\(id)")
                     }
@@ -1928,7 +1990,7 @@ struct FeedbackView: View {
             } catch let error as FBError {
                 errorMessage = "提交失败：" + error.localizedDescription
                 switch error {
-                case .attachmentsDisabled, .keychainFailed:
+                case .attachmentsDisabled, .keychainFailed, .uploadFailed:
                     break
                 default:
                     await refreshE2EEStatus()
@@ -1959,7 +2021,17 @@ struct FeedbackView: View {
                     let (cipher, nonce) = try FBAES.encrypt(body, threadId: thread.id)
                     try await FBService.sendEncrypted(threadId: thread.id, deviceId: FBService.deviceId, ciphertext: cipher, nonce: nonce)
                 } else {
-                    try await FBService.send(threadId: thread.id, body: body, attachment: imageData, filename: name, mime: mime)
+                    var attachmentKey: String? = nil
+                    if let imageData {
+                        // 附件直传 OSS：按 MIME 归类 image / video / file；失败保留草稿与待发附件，不产生乐观气泡。
+                        let kind = uploadKind(for: mime)
+                        let safeMime = mime.isEmpty ? "application/octet-stream" : mime
+                        let safeName = name.isEmpty ? "attachment" : name
+                        uploadingAttachment = true
+                        defer { uploadingAttachment = false }
+                        attachmentKey = try await FBService.uploadAttachment(purpose: "message", threadId: thread.id, kind: kind, filename: safeName, mime: safeMime, data: imageData)
+                    }
+                    try await FBService.send(threadId: thread.id, body: body, attachmentKey: attachmentKey)
                 }
                 reply = ""
                 clearAttachments()
