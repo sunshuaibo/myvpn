@@ -799,6 +799,8 @@ $('#content').addEventListener('click', async (event) => {
     if (action === 'feedback-open-device') { await openDeviceFromFeedback(button.dataset.id); return; }
     if (action === 'clear-device-search') { state.deviceListSearch = ''; state.pages['device-list'] = 1; const input = $('#device-list-search'); if (input) input.value = ''; await loadDeviceList(); return; }
     if (action === 'feedback-e2ee-key') { await openAdminE2eeModal(); return; }
+    if (action === 'feedback-e2ee-attach') { const fileInput = $('#feedback-reply-file'); if (fileInput && !fileInput.disabled) fileInput.click(); return; }
+    if (action === 'feedback-e2ee-attachment-clear') { state.feedback.pendingAttachment = null; renderFeedbackActive(); return; }
     if (action === 'feedback-types') { await openFeedbackTypes(); return; }
     if (action === 'refresh-feedback') { await loadFeedback(); return; }
     if (action === 'save-feedback-permissions') {
@@ -860,7 +862,7 @@ $('#content').addEventListener('click', async (event) => {
 
 
 // ===== 问题反馈会话（反馈会话 · 客户支持工作台，WebSocket 实时） =====
-state.feedback = { threads: [], activeId: null, active: null, socket: null, retryTimer: null, pingTimer: null, connecting: false, sending: false, conn: 'idle', typing: {} };
+state.feedback = { threads: [], activeId: null, active: null, socket: null, retryTimer: null, pingTimer: null, connecting: false, sending: false, conn: 'idle', typing: {}, pendingAttachment: null, attachmentBusy: null };
 state.deviceListSearch = '';
 
 let fbwOpenSeq = 0;
@@ -995,6 +997,29 @@ function renderFeedbackThreads() {
   }
 }
 
+const FBW_ENCRYPTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const FBW_ENCRYPTED_VIDEO_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+// E2EE 加密附件：只使用解密后生成的 Blob objectURL，绝不把 OSS 密文 URL 直接塞进 img/video
+function fbwEncryptedAttachmentHtml(row) {
+  const att = row._attachment || { state: 'decrypting' };
+  const isAdminBubble = row.sender === 'admin';
+  if (att.state !== 'ready') {
+    const decrypting = att.state !== 'failed';
+    return `<div class="fbw-attach-state${isAdminBubble ? ' admin' : ''}${decrypting ? ' decrypting' : ' failed'}" data-testid="e2ee-attachment-${decrypting ? 'decrypting' : 'failed'}" title="${esc(att.message || '')}"><span class="fbw-locked-ico" aria-hidden="true">🔒</span><span>${decrypting ? '正在解密加密附件…' : '加密附件 · 无法解密'}</span></div>`;
+  }
+  const url = esc(att.url || '');
+  const name = esc(att.name || '附件');
+  const mime = String(att.mime || '').toLowerCase();
+  if (row.attachmentType === 'image' && FBW_ENCRYPTED_IMAGE_TYPES.has(mime)) {
+    return `<div class="fbw-image fbw-image-decrypted" title="${esc(att.name || '')}"><img src="${url}" alt="${name}" data-testid="e2ee-attachment-image"></div>`;
+  }
+  if (row.attachmentType === 'video' && FBW_ENCRYPTED_VIDEO_TYPES.has(mime)) {
+    return `<video class="fbw-video" controls preload="metadata" src="${url}" data-testid="e2ee-attachment-video"></video>`;
+  }
+  // file 类型、未知 MIME 或不在安全内联白名单内的类型：只提供 Blob 下载（download 属性），不内联渲染
+  return `<a class="fbw-file" href="${url}" download="${name}" rel="noopener" data-testid="e2ee-attachment-download"><span aria-hidden="true">📎</span><span class="fbw-file-name">${name}</span><span class="fbw-file-size">${esc(formatBytes(att.size ?? row.attachmentSize))}</span></a>`;
+}
+
 function feedbackMessageHtml(row) {
   const isAdmin = row.sender === 'admin';
   const role = isAdmin ? '管理员' : '用户';
@@ -1003,8 +1028,9 @@ function feedbackMessageHtml(row) {
   const label = `<span class="fbw-msg-label"><span>${role} · ${esc(stamp)}</span>${readStatus}</span>`;
   const body = String(row.body || '');
   const encrypted = Boolean(row.ciphertext);
+  const hasAttachment = Boolean(row.attachmentUrl);
   let html = '';
-  if (body || !row.attachmentUrl) {
+  if (body || row._undecrypted || !hasAttachment) {
     let content = body ? `<div class="fbw-msg-text">${esc(body)}</div>` : '';
     let stateClass = '';
     if (encrypted && !body) {
@@ -1018,13 +1044,19 @@ function feedbackMessageHtml(row) {
     }
     html += `<div class="fbw-msg ${isAdmin ? 'admin' : 'user'}${stateClass}" data-msg-id="${row.id}">${label}${content}</div>`;
   }
-  if (row.attachmentUrl) {
-    const url = `${BASE_PATH}${esc(row.attachmentUrl)}`;
-    const name = esc(row.attachmentName || '附件');
+  if (hasAttachment) {
     if (!body) html += `<div class="fbw-attach-label">${role} · ${esc(stamp)}</div>`;
-    if (row.attachmentType === 'image') html += `<a class="fbw-image" href="${url}" target="_blank" rel="noopener" title="点击查看原图"><img src="${url}" alt="${name}" loading="lazy"></a>`;
-    else if (row.attachmentType === 'video') html += `<video class="fbw-video" controls preload="metadata" src="${url}"></video>`;
-    else html += `<a class="fbw-file" href="${url}" target="_blank" rel="noopener"><span aria-hidden="true">📎</span><span class="fbw-file-name">${name}</span><span class="fbw-file-size">${esc(formatBytes(row.attachmentSize))}</span></a>`;
+    if (row.attachmentEncrypted) {
+      html += fbwEncryptedAttachmentHtml(row);
+    } else {
+      // 旧本地附件为相对 URL（拼 BASE_PATH）；OSS 明文附件的签名 GET 是绝对 https URL，直接使用
+      const rawUrl = String(row.attachmentUrl || '');
+      const url = /^https?:\/\//i.test(rawUrl) ? esc(rawUrl) : `${BASE_PATH}${esc(rawUrl)}`;
+      const name = esc(row.attachmentName || '附件');
+      if (row.attachmentType === 'image') html += `<a class="fbw-image" href="${url}" target="_blank" rel="noopener" title="点击查看原图"><img src="${url}" alt="${name}" loading="lazy"></a>`;
+      else if (row.attachmentType === 'video') html += `<video class="fbw-video" controls preload="metadata" src="${url}"></video>`;
+      else html += `<a class="fbw-file" href="${url}" target="_blank" rel="noopener"><span aria-hidden="true">📎</span><span class="fbw-file-name">${name}</span><span class="fbw-file-size">${esc(formatBytes(row.attachmentSize))}</span></a>`;
+    }
   }
   return html;
 }
@@ -1091,11 +1123,29 @@ function renderFeedbackActive() {
   const input = $('#feedback-reply-input');
   const send = $('#feedback-reply-form button[type="submit"]');
   const blocked = fbwReplyBlocked(active);
+  const busy = state.feedback.attachmentBusy;
+  const busyHere = Boolean(busy && Number(busy.threadId) === Number(thread.id));
   if (input) {
-    input.disabled = blocked;
+    input.disabled = blocked || busyHere;
     input.placeholder = blocked ? '无法回复：缺少该会话的管理员私钥' : (e2ee ? '回复用户…（内容将端到端加密）' : '回复用户…');
   }
-  if (send) send.disabled = blocked;
+  if (send) send.disabled = blocked || busyHere;
+  // 管理员加密附件入口：仅 E2EE 会话显示；加密附件先在浏览器用线程密钥加密，再 presign→PUT→随回复提交
+  const attachBtn = $('#feedback-reply-attach');
+  const fileInput = $('#feedback-reply-file');
+  if (attachBtn) { attachBtn.hidden = !e2ee; attachBtn.disabled = blocked || busyHere; attachBtn.title = '添加加密附件（用会话密钥加密后直传 OSS）'; }
+  if (fileInput) fileInput.disabled = blocked || !e2ee || busyHere;
+  const chip = $('#feedback-attachment-chip');
+  if (chip) {
+    const pending = state.feedback.pendingAttachment;
+    if (e2ee && busyHere) {
+      chip.hidden = false;
+      chip.innerHTML = `<span class="fbw-attach-chip-ico" aria-hidden="true">🔒</span><span class="fbw-attach-chip-name">正在加密并上传 ${esc(busy.name || '附件')}…</span>`;
+    } else if (e2ee && pending && Number(pending.threadId) === Number(thread.id)) {
+      chip.hidden = false;
+      chip.innerHTML = `<span class="fbw-attach-chip-ico" aria-hidden="true">🔒</span><span class="fbw-attach-chip-name" title="${esc(pending.name)}">${esc(pending.name)}</span><span class="fbw-attach-chip-size">${esc(formatBytes(pending.size))}</span><button type="button" class="fbw-attach-chip-x" data-action="feedback-e2ee-attachment-clear" aria-label="移除待发送的加密附件">×</button>`;
+    } else { chip.hidden = true; chip.innerHTML = ''; }
+  }
   renderFeedbackThreads();
 }
 
@@ -1110,6 +1160,8 @@ function renderFeedbackEmpty() {
   const alert = $('#feedback-e2ee-alert'); if (alert) { alert.hidden = true; alert.innerHTML = ''; alert.className = 'fbw-e2ee-alert'; }
   const input = $('#feedback-reply-input'); if (input) { input.disabled = true; input.placeholder = '选择会话后回复…'; }
   const send = $('#feedback-reply-form button[type="submit"]'); if (send) send.disabled = true;
+  const attachBtn = $('#feedback-reply-attach'); if (attachBtn) { attachBtn.hidden = true; attachBtn.disabled = true; }
+  const chip = $('#feedback-attachment-chip'); if (chip) { chip.hidden = true; chip.innerHTML = ''; }
   renderFeedbackThreads();
 }
 
@@ -1117,6 +1169,7 @@ async function openFeedbackThread(id, options = {}) {
   const seq = ++fbwOpenSeq;
   const data = await api(`/admin/feedback/threads/${id}`);
   if (seq !== fbwOpenSeq || state.view !== 'feedback') return;
+  if (state.feedback.active) fbwReleaseAttachmentBlobs(state.feedback.active);
   state.feedback.activeId = id; state.feedback.active = data; data._decrypted = false;
   const isE2ee = (data.thread?.encryptionMode || 'server') === 'e2ee';
   data._e2ee = isE2ee ? { state: 'decrypting' } : { state: 'none' };
@@ -1212,13 +1265,22 @@ $('#feedback-reply-form')?.addEventListener('submit', async (event) => {
   const active = state.feedback.active; const input = $('#feedback-reply-input'); const body = input?.value.trim();
   if (!active) { toast('请先选择反馈会话', 'error'); return; }
   if (fbwReplyBlocked(active)) { toast(active._e2ee?.message || '正在解密会话密钥，请稍候再试', 'error'); return; }
-  if (!body) { toast('请输入回复内容', 'error'); return; }
+  const isE2ee = fbwIsE2ee(active.thread);
+  const pending = isE2ee && state.feedback.pendingAttachment && Number(state.feedback.pendingAttachment.threadId) === Number(active.thread.id) ? state.feedback.pendingAttachment : null;
+  if (state.feedback.attachmentBusy && Number(state.feedback.attachmentBusy.threadId) === Number(active.thread.id)) { toast('加密附件正在上传，请稍候再发送', 'error'); return; }
+  if (!body && !pending) { toast(isE2ee ? '请输入回复内容或添加加密附件' : '请输入回复内容', 'error'); return; }
   if (state.feedback.sending) return;
   const button = event.currentTarget.querySelector('button[type="submit"]');
   state.feedback.sending = true; if (button) button.disabled = true;
   try {
-    const payload = fbwIsE2ee(active.thread) ? await encryptFeedbackForThread(active, body) : { body };
+    let payload;
+    if (isE2ee) {
+      payload = {};
+      if (body) Object.assign(payload, await encryptFeedbackForThread(active, body));
+      if (pending) { payload.attachmentKey = pending.attachmentKey; payload.attachmentNonce = pending.attachmentNonce; payload.attachmentType = pending.kind; }
+    } else payload = { body };
     await api(`/admin/feedback/threads/${active.thread.id}/messages`, { method: 'POST', body: payload });
+    if (pending) state.feedback.pendingAttachment = null;
     if (input) { input.value = ''; input.style.height = ''; }
     await loadFeedbackThreadsOnly();
     if (state.feedback.activeId === active.thread.id) await openFeedbackThread(active.thread.id, { connect: false });
@@ -1228,6 +1290,29 @@ $('#feedback-reply-form')?.addEventListener('submit', async (event) => {
     const sendButton = $('#feedback-reply-form button[type="submit"]');
     if (sendButton && state.feedback.active) sendButton.disabled = fbwReplyBlocked(state.feedback.active);
   }
+});
+
+// 管理员加密附件：选文件 → 浏览器内用线程密钥封装 MVFB + AES-256-GCM → presign → PUT 密文到 OSS → 待发送
+$('#feedback-reply-file')?.addEventListener('change', async (event) => {
+  const input = event.currentTarget;
+  const file = input.files && input.files[0]; input.value = '';
+  if (!file) return;
+  const active = state.feedback.active;
+  if (!active || !fbwIsE2ee(active.thread)) { toast('仅端到端加密会话支持加密附件', 'error'); return; }
+  if (fbwReplyBlocked(active)) { toast(active._e2ee?.message || '当前会话暂不可加密附件', 'error'); return; }
+  if (state.feedback.attachmentBusy || state.feedback.sending) return;
+  const threadId = active.thread.id;
+  state.feedback.attachmentBusy = { threadId, name: file.name || '附件' };
+  renderFeedbackActive();
+  try {
+    const prepared = await prepareEncryptedReplyAttachment(active, file);
+    // 上传期间 WebSocket 事件可能刷新同一个会话（active 对象被替换），按 threadId 判断而不是对象引用
+    if (state.feedback.activeId === threadId) {
+      state.feedback.pendingAttachment = { threadId, ...prepared };
+      toast('加密附件已就绪，点击发送即可随回复提交');
+    }
+  } catch (error) { toast(error.message || '加密附件处理失败，请重试', 'error'); }
+  finally { state.feedback.attachmentBusy = null; if (state.feedback.activeId === threadId) renderFeedbackActive(); }
 });
 
 // ===== 后台 E2EE 管理员密钥与会话加解密 =====
@@ -1352,6 +1437,69 @@ function updateFeedbackE2eeAlert(active) {
   alert.hidden = false;
 }
 
+function fbwReleaseAttachmentBlobs(active) {
+  for (const msg of active?.messages || []) {
+    if (msg._attachment?.url) { try { URL.revokeObjectURL(msg._attachment.url); } catch {} msg._attachment.url = ''; }
+  }
+}
+
+// 从签名 GET 绝对 URL 还原 objectKey（仅用于调用同源管理员密文读取接口）
+function fbwAttachmentObjectKey(row) {
+  try { return decodeURIComponent(new URL(row.attachmentUrl, location.origin).pathname.replace(/^\/+/, '')); }
+  catch { return ''; }
+}
+
+// MVFB v1 附件明文封装：MVFB(4) | version=1(1) | headerLen uint32 BE(4) | header JSON(UTF-8) | payload
+function fbwParseAttachmentBundle(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.byteLength < 9) throw new Error('加密附件封装过短');
+  if (!(bytes[0] === 0x4d && bytes[1] === 0x56 && bytes[2] === 0x46 && bytes[3] === 0x42)) throw new Error('加密附件封装魔数不匹配');
+  if (bytes[4] !== 1) throw new Error('不支持的加密附件封装版本');
+  const headerLen = new DataView(bytes.buffer, bytes.byteOffset + 5, 4).getUint32(0, false);
+  if (headerLen < 2 || 9 + headerLen > bytes.byteLength) throw new Error('加密附件封装头长度无效');
+  let header;
+  try { header = JSON.parse(new TextDecoder().decode(bytes.subarray(9, 9 + headerLen))); }
+  catch { throw new Error('加密附件封装头不是有效 JSON'); }
+  if (!header || typeof header !== 'object' || Array.isArray(header)) throw new Error('加密附件封装头无效');
+  const type = String(header.type || '');
+  if (!['image', 'video', 'file'].includes(type)) throw new Error('加密附件封装类型无效');
+  const name = String(header.name || '').trim().slice(0, 255) || '附件';
+  const mime = String(header.mime || '').toLowerCase().split(';')[0].trim();
+  if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mime)) throw new Error('加密附件封装 MIME 无效');
+  const payload = bytes.slice(9 + headerLen);
+  if (!Number.isInteger(header.size) || header.size !== payload.byteLength) throw new Error('加密附件封装的 payload 大小不符');
+  return { name, mime, type, size: payload.byteLength, bytes: payload };
+}
+
+function fbwBuildAttachmentBundle(name, mime, type, fileBytes) {
+  const safeName = String(name || '附件').trim().slice(0, 255) || '附件';
+  const header = new TextEncoder().encode(JSON.stringify({ name: safeName, mime, type, size: fileBytes.byteLength }));
+  const bundle = new Uint8Array(9 + header.byteLength + fileBytes.byteLength);
+  bundle.set([0x4d, 0x56, 0x46, 0x42], 0); bundle[4] = 1;
+  new DataView(bundle.buffer).setUint32(5, header.byteLength, false);
+  bundle.set(header, 9); bundle.set(fileBytes, 9 + header.byteLength);
+  return { bundle, name: safeName };
+}
+
+// 拉密文（同源管理员接口，仅密文字节）→ AES-256-GCM（iv=attachmentNonce）→ 校验 MVFB → Blob objectURL
+async function fbwDecryptEncryptedAttachment(msg, key) {
+  const objectKey = fbwAttachmentObjectKey(msg);
+  if (!objectKey) throw new Error('缺少加密附件对象位置');
+  let nonce;
+  try { nonce = unb64(msg.attachmentNonce || ''); } catch { throw new Error('加密附件 nonce 无效'); }
+  if (!nonce || nonce.byteLength !== 12) throw new Error('加密附件 nonce 无效');
+  const blob = await api(`/admin/feedback/attachments/object?key=${encodeURIComponent(objectKey)}`, { responseType: 'blob' });
+  const cipher = new Uint8Array(await blob.arrayBuffer());
+  let plain;
+  try { plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, cipher)); }
+  catch { throw new Error('加密附件解密失败（密钥不匹配或密文损坏）'); }
+  const att = fbwParseAttachmentBundle(plain);
+  if (att.type !== msg.attachmentType) throw new Error('加密附件声明类型与解密内容不一致');
+  const inlineSafe = (att.type === 'image' && FBW_ENCRYPTED_IMAGE_TYPES.has(att.mime)) || (att.type === 'video' && FBW_ENCRYPTED_VIDEO_TYPES.has(att.mime));
+  const objectUrl = URL.createObjectURL(new Blob([att.bytes], { type: inlineSafe ? att.mime : 'application/octet-stream' }));
+  return { state: 'ready', url: objectUrl, name: att.name, mime: att.mime, type: att.type, size: att.size };
+}
+
 async function decryptFeedbackE2EE(id) {
   const active = state.feedback.active;
   if (!active || active._decrypted) return;
@@ -1359,32 +1507,79 @@ async function decryptFeedbackE2EE(id) {
   active._decrypted = true;
   if (!fbwIsE2ee(active.thread)) { active._e2ee = { state: 'none' }; return; }
   try {
-    let bundle;
-    try { bundle = await e2eeUnwrapThreadKey(active); }
+    let threadKey;
+    try { threadKey = await e2eeUnwrapThreadKey(active); }
     catch (error) {
       const code = error instanceof E2eeError ? error.code : 'unwrap-failed';
       active._e2ee = { state: code === 'unwrap-failed' ? 'error' : 'no-key', reason: code, message: error?.message || '无法解密该会话' };
-      for (const msg of active.messages || []) if (msg.ciphertext && !msg.body) msg._undecrypted = true;
+      for (const msg of active.messages || []) {
+        if (msg.ciphertext && !msg.body) msg._undecrypted = true;
+        if (msg.attachmentEncrypted) msg._attachment = { state: 'failed', message: '会话密钥不可用，无法解密加密附件' };
+      }
       return;
     }
-    fbwBackfillEnvelopes(active, bundle.raw).catch(() => {});
-    let failed = 0; let decrypted = 0;
+    fbwBackfillEnvelopes(active, threadKey.raw).catch(() => {});
+    let failed = 0; let decrypted = 0; let attachmentFailed = 0; let attachmentsDecrypted = 0;
+    // 多个加密附件并行拉取/解密，避免逐个 OSS 往返拖慢会话打开
+    const attachmentTasks = [];
     for (const msg of active.messages || []) {
-      if (!msg.ciphertext) continue;
-      try {
-        const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(msg.nonce) }, bundle.key, unb64(msg.ciphertext));
-        msg.body = new TextDecoder().decode(plain); delete msg._undecrypted; decrypted += 1;
-      } catch { failed += 1; msg.body = ''; msg._undecrypted = true; }
+      if (msg.attachmentEncrypted) {
+        msg._attachment = { state: 'decrypting' };
+        attachmentTasks.push(
+          fbwDecryptEncryptedAttachment(msg, threadKey.key)
+            .then((att) => { msg._attachment = att; attachmentsDecrypted += 1; })
+            .catch((error) => { attachmentFailed += 1; msg._attachment = { state: 'failed', message: error?.message || '加密附件无法解密' }; })
+        );
+      }
     }
-    active._e2ee = failed > 0
-      ? { state: 'partial', failed, decrypted, message: `共 ${failed} 条加密消息无法解密（密钥不匹配或密文损坏），其余 ${decrypted} 条已正常显示。` }
-      : { state: 'ready', decrypted };
+    for (const msg of active.messages || []) {
+      if (msg.ciphertext) {
+        try {
+          const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(msg.nonce) }, threadKey.key, unb64(msg.ciphertext));
+          msg.body = new TextDecoder().decode(plain); delete msg._undecrypted; decrypted += 1;
+        } catch { failed += 1; msg.body = ''; msg._undecrypted = true; }
+      }
+    }
+    await Promise.all(attachmentTasks);
+    const problems = [];
+    if (failed) problems.push(`共 ${failed} 条加密消息无法解密（密钥不匹配或密文损坏）`);
+    if (attachmentFailed) problems.push(`共 ${attachmentFailed} 个加密附件无法解密（密钥不匹配或密文损坏）`);
+    active._e2ee = problems.length
+      ? { state: 'partial', failed: failed + attachmentFailed, failedMessages: failed, failedAttachments: attachmentFailed, decrypted, attachmentsDecrypted, message: `${problems.join('；')}${(decrypted || attachmentsDecrypted) ? '，其余已正常显示。' : '。'}` }
+      : { state: 'ready', decrypted, attachmentsDecrypted };
   } catch (error) {
     active._e2ee = { state: 'error', reason: 'unexpected', message: `解密会话时出现异常：${error?.message || '未知错误'}` };
-    for (const msg of active.messages || []) if (msg.ciphertext && !msg.body) msg._undecrypted = true;
+    for (const msg of active.messages || []) {
+      if (msg.ciphertext && !msg.body) msg._undecrypted = true;
+      if (msg.attachmentEncrypted && msg._attachment?.state !== 'ready') msg._attachment = { state: 'failed', message: '解密会话时出现异常，无法解密加密附件' };
+    }
   } finally {
     if (state.feedback.active === active) renderFeedbackActive();
   }
+}
+
+// 管理员回复加密附件：浏览器内 MVFB 封装 + AES-256-GCM → presign(application/octet-stream, size=密文长) → PUT 密文到 OSS
+async function prepareEncryptedReplyAttachment(active, file) {
+  const { key } = await e2eeUnwrapThreadKey(active);
+  const raw = new Uint8Array(await file.arrayBuffer());
+  const mime = String(file.type || '').toLowerCase().split(';')[0].trim() || 'application/octet-stream';
+  const kind = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : 'file';
+  const thread = active.thread || {};
+  const configuredMb = kind === 'video' ? (Number(thread.videoMaxMB) || 30) : (Number(thread.fileMaxMB) || 5);
+  const limitMb = kind === 'image' ? 3 : Math.min(configuredMb, 60);
+  const label = kind === 'image' ? '图片' : kind === 'video' ? '视频' : '文件';
+  if (raw.byteLength > limitMb * 1024 * 1024) throw new Error(`${label}不能超过 ${limitMb}MB`);
+  const { bundle, name } = fbwBuildAttachmentBundle(file.name || '附件', mime, kind, raw);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const cipherBytes = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, bundle));
+  if (cipherBytes.byteLength > limitMb * 1024 * 1024) throw new Error(`${label}（含加密封装开销）不能超过 ${limitMb}MB`);
+  const presign = await api('/feedback/attachments/presign', { method: 'POST', body: { deviceId: thread.deviceId, purpose: 'message', threadId: thread.id, kind, filename: file.name || '附件', mime: 'application/octet-stream', size: cipherBytes.byteLength } });
+  let putResponse;
+  try {
+    putResponse = await fetch(presign.uploadUrl, { method: presign.method || 'PUT', headers: presign.headers || { 'Content-Type': 'application/octet-stream' }, body: cipherBytes });
+  } catch { throw new Error('加密附件上传失败（网络错误），请重试'); }
+  if (!putResponse.ok) throw new Error(`加密附件上传失败（OSS ${putResponse.status}），请重试`);
+  return { attachmentKey: presign.objectKey, attachmentNonce: b64(nonce), kind, name, size: cipherBytes.byteLength };
 }
 async function encryptFeedbackForThread(active, plaintext) {
   const { key } = await e2eeUnwrapThreadKey(active);

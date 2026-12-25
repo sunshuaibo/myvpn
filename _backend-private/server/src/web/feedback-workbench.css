@@ -199,3 +199,22 @@
 .e2ee-keys-empty{font-size:12px;color:#8fa0b7;border:1px dashed #2b3849;border-radius:10px;padding:12px;line-height:1.6}
 .e2ee-label-field{margin-top:2px}
 .e2ee-modal-foot{margin:8px 0 0}
+
+/* ===== v2 E2EE 加密附件：后台加密回复入口、待发送附件 chip、解密失败占位 ===== */
+.fbw-attach-btn{flex:none;width:38px;height:38px;border-radius:11px;border:1px solid #263144;background:#111824;color:#b4a8ff;font-size:16px;line-height:1;display:inline-flex;align-items:center;justify-content:center;padding:0;transition:background .15s,border-color .15s;font-family:inherit}
+.fbw-attach-btn[hidden]{display:none}
+.fbw-attach-btn:hover:not(:disabled){background:#1a2434;border-color:#3a4660}
+.fbw-attach-btn:disabled{opacity:.45;cursor:not-allowed}
+.fbw-attach-btn:focus-visible{outline:2px solid #b4a8ff;outline-offset:2px}
+.fbw-attach-chip{flex:none;max-width:210px;height:34px;display:flex;align-items:center;gap:6px;padding:0 6px 0 9px;border-radius:10px;border:1px solid rgba(148,132,255,.22);background:rgba(124,108,245,.10);color:#c3ccff;font-size:10px;line-height:1.4;white-space:nowrap}
+.fbw-attach-chip[hidden]{display:none}
+.fbw-attach-chip-ico{flex:none;font-size:10px}
+.fbw-attach-chip-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d8dcff;font-weight:500}
+.fbw-attach-chip-size{flex:none;font-size:9px;color:#8896c9}
+.fbw-attach-chip-x{flex:none;width:18px;height:18px;border-radius:50%;border:0;background:rgba(255,255,255,.08);color:#cbd3f5;font-size:11px;line-height:1;display:grid;place-items:center;padding:0;font-family:inherit}
+.fbw-attach-chip-x:hover{background:rgba(255,255,255,.18);color:#fff}
+.fbw-attach-state{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;max-width:min(78%,320px);padding:9px 12px;border-radius:13px;border:1px solid #252f40;background:#151c29;color:#f0c98f;font-size:11.5px;line-height:1.5;flex:none;white-space:nowrap}
+.fbw-attach-state.decrypting{color:#aab6c8}
+.fbw-attach-state.failed{color:#f3c2c9;border-color:rgba(240,138,154,.28);background:rgba(240,138,154,.07)}
+.fbw-attach-state.admin{align-self:flex-end;background:linear-gradient(135deg,#6d5fe5,#8b7af4);color:#fff;border-color:transparent;border-bottom-right-radius:4px}
+.fbw-image-decrypted{cursor:default}

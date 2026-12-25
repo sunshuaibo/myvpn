@@ -404,7 +404,8 @@ test('E2EE 消息收发：用户与管理员都只落密文，密文可互解，
   expectStatus(await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/messages`, payload: { deviceId, body: '明文混入' } }), 400, /不接受明文消息|缺少密文/);
   expectStatus(await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/messages`, payload: { deviceId, body: '明文混入', ...userMsg } }), 400, /不接受明文消息/);
   const withFile = imageMultipart({ deviceId, ciphertext: userMsg.ciphertext, nonce: userMsg.nonce });
-  expectStatus(await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/messages`, headers: withFile.headers, payload: withFile.payload }), 400, /端到端加密模式下暂不支持附件/);
+  // v2：E2EE 附件改为加密直传（attachmentKey + attachmentNonce），旧的 multipart 明文上传仍被拒绝
+  expectStatus(await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/messages`, headers: withFile.headers, payload: withFile.payload }), 400, /端到端加密模式下请使用加密附件直传/);
   expectStatus(await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/messages`, payload: { deviceId: 'someone-else-0001', ...userMsg } }), 400, /反馈会话不存在/);
 
   // 管理员加密回复：明文 body / 坏密文一律拒绝

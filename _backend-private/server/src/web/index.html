@@ -139,6 +139,9 @@
                 <div id="feedback-e2ee-alert" class="fbw-e2ee-alert" hidden role="status"></div>
                 <div id="feedback-messages" class="fbw-messages" data-testid="feedback-messages"><div class="fbw-empty">暂无反馈会话</div></div>
                 <form id="feedback-reply-form" class="fbw-composer" autocomplete="off">
+                  <input id="feedback-reply-file" type="file" hidden aria-hidden="true" tabindex="-1">
+                  <button class="fbw-attach-btn" id="feedback-reply-attach" type="button" data-action="feedback-e2ee-attach" title="添加加密附件（用会话密钥加密后直传 OSS）" aria-label="添加加密附件" hidden>📎</button>
+                  <div id="feedback-attachment-chip" class="fbw-attach-chip" hidden></div>
                   <div class="fbw-inputwrap"><textarea id="feedback-reply-input" rows="1" placeholder="回复用户…" maxlength="4000" aria-label="回复用户"></textarea></div>
                   <button class="fbw-send" type="submit"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg><span>发送</span></button>
                 </form>

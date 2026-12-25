@@ -12,6 +12,7 @@ import { closeDatabase, createDatabase } from './db/connection.js';
 import { migrateDatabase } from './db/migrate.js';
 import { seedDatabase } from './db/seed.js';
 import { errorHandler, notFoundHandler } from './lib/errors.js';
+import { ossPublicOrigin } from './lib/oss.js';
 import { setupAuth } from './plugins/auth.js';
 import { setupRoles } from './plugins/roles.js';
 import authRoutes from './modules/auth/routes.js';
@@ -48,6 +49,8 @@ export async function buildApp(options = {}) {
   await seedDatabase(db, config);
   app.decorate('db', db);
   app.decorate('config', config);
+  // 测试/脚本可注入 OSS 存储替身；生产走 createOssStorage(config) 的真实 ali-oss 客户端（在 feedback 路由内创建）
+  if (options.ossStorage) app.decorate('ossStorage', options.ossStorage);
   // 实际打开的 SQLite 文件（测试/演示会覆盖 options.databasePath，上传目录要跟着它走）
   app.decorate('databasePath', databasePath);
   app.addHook('onClose', async () => closeDatabase(db));
@@ -55,11 +58,16 @@ export async function buildApp(options = {}) {
   app.setErrorHandler(errorHandler);
   app.setNotFoundHandler(notFoundHandler);
   const httpsDeployment = config.publicBaseUrl.startsWith('https://');
+  const ossOrigin = ossPublicOrigin(config);
+  const imgSrc = ["'self'", 'data:', 'blob:', 'https://www.google.com', 'https://icons.duckduckgo.com'];
+  if (ossOrigin) imgSrc.push(ossOrigin);
   await app.register(helmet, {
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"], scriptSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"],
-        imgSrc: ["'self'", 'data:', 'https://www.google.com', 'https://icons.duckduckgo.com'], connectSrc: ["'self'"], objectSrc: ["'none'"],
+        // 管理后台要直接显示 OSS 短时签名 URL 的图片/视频；只放行配置的私有 Bucket 源
+        // connect-src 放行私有 Bucket 源：管理后台浏览器要对预签名 PUT URL 发起直传 fetch（AK/SK 不下发，仅用短时签名 URL）
+        imgSrc, mediaSrc: ["'self'", 'blob:', ...(ossOrigin ? [ossOrigin] : [])], connectSrc: ["'self'", ...(ossOrigin ? [ossOrigin] : [])], objectSrc: ["'none'"],
         baseUri: ["'self'"], frameAncestors: ["'none'"],
         // HTTP deployments must not upgrade relative assets to HTTPS; the
         // browser would block app.js/styles.css and the login form degrades to
