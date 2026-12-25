@@ -38,7 +38,7 @@ struct RootView: View {
                 .tabItem { Label("节点", systemImage: "server.rack") }
                 .tag(RootTab.nodes)
 
-            if ProcessInfo.processInfo.arguments.contains("-uiTesting") || !AppGroup.defaults.bool(forKey: "vpn.uiHideSubscriptions") {
+            if isUITestingBypass() || !AppGroup.defaults.bool(forKey: "vpn.uiHideSubscriptions") {
                 SubscriptionsView()
                     .tabItem { Label("订阅", systemImage: "arrow.triangle.2.circlepath") }
                     .tag(RootTab.subscriptions)

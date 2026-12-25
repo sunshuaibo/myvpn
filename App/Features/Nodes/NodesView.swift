@@ -67,7 +67,7 @@ struct NodesView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        if ProcessInfo.processInfo.arguments.contains("-uiTesting") || !AppGroup.defaults.bool(forKey: "vpn.uiHideAddNode") {
+                        if isUITestingBypass() || !AppGroup.defaults.bool(forKey: "vpn.uiHideAddNode") {
                             Button {
                                 editingNode = nil
                                 showEditor = true

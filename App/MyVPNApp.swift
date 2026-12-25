@@ -27,6 +27,7 @@ struct MyVPNApp: App {
     /// UI 测试专用：只有测试进程显式设置环境变量时才注入确定性节点。
     /// 正常启动、Release 包和用户数据都不受影响。
     private static func prepareUITestDataIfNeeded(store: ConfigStore) {
+#if DEBUG
         guard ProcessInfo.processInfo.environment["MYVPN_UITEST_SEED"] == "1" else { return }
         store.delete(at: IndexSet(integersIn: 0..<store.nodes.count))
         store.add([
@@ -45,5 +46,6 @@ struct MyVPNApp: App {
                 realityEnabled: false
             )
         ])
+#endif
     }
 }
