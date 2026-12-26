@@ -361,6 +361,19 @@ test('cleanupOldFeedback：已结束满保留期的会话删除 OSS/本地附件
   assert.equal(db.prepare('SELECT COUNT(*) AS c FROM feedback_threads WHERE id = ?').get(freshClosed).c, 1);
   assert.equal(db.prepare('SELECT COUNT(*) AS c FROM feedback_messages WHERE thread_id = ?').get(freshClosed).c, 1);
   assert.equal(db.prepare('SELECT COUNT(*) AS c FROM feedback_e2ee_envelopes WHERE thread_id = ?').get(freshClosed).c, 1);
+
+  // 清理删除会话后，客户端列表 / 未读 / 单会话详情均不再返回该会话（客户端据此立即删除本地缓存）
+  for (const [deviceId, deletedId] of [['device-clean-old-closed', oldClosed], ['device-clean-inactive-open', inactiveOpen]]) {
+    const list = await app.inject({ method: 'GET', url: `/api/feedback/threads?deviceId=${deviceId}` });
+    assert.equal(list.statusCode, 200, list.body);
+    assert.equal(list.json().items.some((item) => Number(item.id) === Number(deletedId)), false, '清理后 GET /api/feedback/threads 不再含已删除会话');
+    const unread = await app.inject({ method: 'GET', url: `/api/feedback/unread?deviceId=${deviceId}` });
+    assert.equal(unread.statusCode, 200, unread.body);
+    assert.equal(unread.json().items.some((item) => Number(item.threadId) === Number(deletedId)), false, '清理后 GET /api/feedback/unread 不再含已删除会话');
+    const detail = await app.inject({ method: 'GET', url: `/api/feedback/threads/${deletedId}?deviceId=${deviceId}` });
+    assert.equal(detail.statusCode, 400, detail.body);
+    assert.deepEqual(detail.json(), { error: { code: 'VALIDATION_ERROR', message: '反馈会话不存在' } }, '单会话详情返回明确的会话不存在');
+  }
 });
 
 test('管理端清理接口 + 配置：默认 7/7/30，可修改/禁用自动结束，手动立即清理先自动结束再按 closed 保留期删除', async (t) => {
