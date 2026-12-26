@@ -57,14 +57,21 @@ public final class ConfigStore: ObservableObject {
     /// 平台免费节点后台拉取状态（首页 loading / 禁用重复点击 / 失败原因展示）。
     @Published public private(set) var freeNodesLoading = false
     @Published public private(set) var freeNodesError: String?
+    /// 最近一次平台免费节点同步完成（成功/304/失败尝试）的时间，用于按 freeNodesRefreshMinutes 定时调度。
+    @Published public private(set) var lastFreeNodesSyncAt: Date?
 
     private let defaults: UserDefaults
+    public typealias FreeNodesFetcher = (_ etag: String?, _ previousVersion: String?, _ previousHash: String?) async throws -> FreeNodesFetchResult
+    private let freeNodesFetcher: FreeNodesFetcher
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private var freeNodesRefreshTask: Task<Bool, Never>?
 
-    public init(defaults: UserDefaults = AppGroup.defaults) {
+    public init(defaults: UserDefaults = AppGroup.defaults, freeNodesFetcher: FreeNodesFetcher? = nil) {
         self.defaults = defaults
+        self.freeNodesFetcher = freeNodesFetcher ?? { etag, previousVersion, previousHash in
+            try await FreeNodesService.fetch(etag: etag, previousVersion: previousVersion, previousHash: previousHash)
+        }
         encoder.dateEncodingStrategy = .iso8601
         decoder.dateDecodingStrategy = .iso8601
         reload()
@@ -87,6 +94,8 @@ public final class ConfigStore: ObservableObject {
             selectedNodeID = nodes.first?.id
             persistSelection()
         }
+        let lastSync = defaults.double(forKey: FreeNodesCacheKeys.lastSyncAt)
+        lastFreeNodesSyncAt = lastSync > 0 ? Date(timeIntervalSince1970: lastSync) : nil
     }
 
     public var selectedNode: ProxyNode? {
@@ -133,7 +142,7 @@ public final class ConfigStore: ObservableObject {
             tagged[index].isFree = true
             tagged[index].sourceName = "平台免费"
         }
-        nodes.append(contentsOf: tagged)
+        let activeKey = AppGroup.defaults.string(forKey: AppGroup.Key.activeNodeKey) ?? ""
         if let previousSelectedNode, !previousSelectedNode.isFree, nodes.contains(where: { $0.id == previousSelectedNode.id }) {
             // 手动 / 订阅节点被选中：保持原选择不动。
             selectedNodeID = previousSelectedNode.id
@@ -142,12 +151,20 @@ public final class ConfigStore: ObservableObject {
                       ?? tagged.first(where: { $0.endpointIdentity == previousSelectedNode.endpointIdentity }) {
             selectedNodeID = matched.id
         } else if previousSelectedNode?.isFree == true {
-            selectedNodeID = tagged.first?.id ?? nodes.first?.id
+            if let previousSelectedNode, !activeKey.isEmpty, activeKey == "\(previousSelectedNode.server):\(previousSelectedNode.port)" {
+                // 当前正在连接的平台免费节点被后台下架：保持隧道/选中不自动切换或断开；暂保留该当前行供首页/状态显示，
+                // 待用户断开（activeNodeKey 清空）后的下一次同步再移除。
+                tagged.append(previousSelectedNode)
+                selectedNodeID = previousSelectedNode.id
+            } else {
+                selectedNodeID = tagged.first?.id ?? nodes.first?.id
+            }
         } else if let previousSelection, nodes.contains(where: { $0.id == previousSelection }) {
             selectedNodeID = previousSelection
         } else {
             selectedNodeID = nodes.first?.id
         }
+        nodes.append(contentsOf: tagged)
         syncActiveNodeNameFromSelection(previousName: previousSelectedNode?.name)
         persistSelection()
         persistNodes()
@@ -166,19 +183,33 @@ public final class ConfigStore: ObservableObject {
         }
         freeNodesLoading = true
         freeNodesError = nil
+        let etag = defaults.string(forKey: FreeNodesCacheKeys.etag)
+        let previousVersion = defaults.string(forKey: FreeNodesCacheKeys.version)
+        let previousHash = defaults.string(forKey: FreeNodesCacheKeys.contentHash)
+        let fetcher = freeNodesFetcher
         let task = Task { [weak self] () -> Bool in
             do {
-                let fetched = try await FreeNodesService.fetch()
+                let fetched = try await fetcher(etag, previousVersion, previousHash)
                 guard let self else { return false }
-                guard !fetched.isEmpty else {
-                    self.freeNodesError = "获取免费节点失败：暂时没有可用的免费节点，请稍后重试"
-                    return false
+                let now = Date()
+                self.lastFreeNodesSyncAt = now
+                self.defaults.set(now.timeIntervalSince1970, forKey: FreeNodesCacheKeys.lastSyncAt)
+                if fetched.notModified {
+                    // 304 或版本/内容 hash 未变：不动 nodes、不重写存储、不同步显示名、不触发任何切换/重启。
+                    self.freeNodesError = nil
+                    return true
                 }
-                self.replacePlatformNodes(with: fetched)
+                self.replacePlatformNodes(with: fetched.nodes)
+                if let etag = fetched.etag { self.defaults.set(etag, forKey: FreeNodesCacheKeys.etag) }
+                if let version = fetched.version { self.defaults.set(version, forKey: FreeNodesCacheKeys.version) }
+                if let hash = fetched.contentHash { self.defaults.set(hash, forKey: FreeNodesCacheKeys.contentHash) }
                 self.freeNodesError = nil
                 return true
             } catch {
                 guard let self else { return false }
+                let now = Date()
+                self.lastFreeNodesSyncAt = now
+                self.defaults.set(now.timeIntervalSince1970, forKey: FreeNodesCacheKeys.lastSyncAt)
                 self.freeNodesError = "获取免费节点失败：" + FreeNodesService.readableMessage(for: error)
                 return false
             }

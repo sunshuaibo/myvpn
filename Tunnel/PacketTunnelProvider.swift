@@ -16,6 +16,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var nodeGateTimer: DispatchSourceTimer?
     private var nodeGateInterval: TimeInterval = 5
     private var vpnHeartbeatTimer: DispatchSourceTimer?
+    private var trafficReportTimer: DispatchSourceTimer?
     private var lastVpnHeartbeatAt: TimeInterval = 0
     private let stateQueue = DispatchQueue(label: "com.myvpn.client.tunnel.state")
     private var lastCounters: TrafficCounters?
@@ -109,6 +110,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         startNodeGate()
         startVpnHeartbeat()
         DomainStatsService.shared.start()
+        startTrafficReporting()
         DeviceHeartbeat.send(vpnConnected: true)
         trace("6/6 流量采样已启动")
 
@@ -121,6 +123,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         stopTrafficSampling()
         stopNodeGate()
         stopVpnHeartbeat()
+        stopTrafficReporting(flush: true)
         DomainStatsService.shared.stop()
         VPNLiveActivityUpdater.endAll()
 
@@ -141,6 +144,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         stopTrafficSampling()
         stopNodeGate()
         stopVpnHeartbeat()
+        stopTrafficReporting(flush: true)
         DomainStatsService.shared.stop()
     }
 
@@ -150,6 +154,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         startNodeGate()
         startVpnHeartbeat()
         DomainStatsService.shared.start()
+        startTrafficReporting()
         DeviceHeartbeat.send(vpnConnected: true)
     }
 
@@ -319,6 +324,31 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
         stateQueue.async { [weak self] in
             self?.vpnHeartbeatTimer?.cancel()
             self?.vpnHeartbeatTimer = nil
+        }
+    }
+
+    /// 实时流量增量上报：每秒检查一次后台 trafficReportIntervalSeconds，按间隔读取 DomainStatsService
+    /// 的真连接增量并独立 POST /api/telemetry/traffic；扩展进程负责（App 进程不启动，避免双计）。
+    private func startTrafficReporting() {
+        stateQueue.async { [weak self] in
+            guard let self else { return }
+            self.trafficReportTimer?.cancel()
+            let timer = DispatchSource.makeTimerSource(queue: self.stateQueue)
+            timer.schedule(deadline: .now() + 1, repeating: 1)
+            timer.setEventHandler { [weak self] in
+                guard let self, !self.isStopping else { return }
+                TrafficReportService.shared.reportTick()
+            }
+            self.trafficReportTimer = timer
+            timer.resume()
+        }
+    }
+
+    private func stopTrafficReporting(flush: Bool) {
+        stateQueue.async { [weak self] in
+            if flush { TrafficReportService.shared.reportTick(force: true) }
+            self?.trafficReportTimer?.cancel()
+            self?.trafficReportTimer = nil
         }
     }
 

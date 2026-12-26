@@ -40,7 +40,6 @@ final class DomainStatsService {
             self.uploadTimer?.cancel()
             self.timer = nil
             self.uploadTimer = nil
-            self.snapshots.removeAll()
             self.upload()
         }
     }
@@ -61,7 +60,9 @@ final class DomainStatsService {
 
     /// 读取 sing-box 本机 Clash API 的连接快照。只查看域名和字节计数。
     private func poll() {
-        if let enabled = AppGroup.defaults.object(forKey: "vpn.privacyDomainStatsEnabled") as? Bool, !enabled { return }
+        let domainEnabled = (AppGroup.defaults.object(forKey: "vpn.privacyDomainStatsEnabled") as? Bool) ?? true
+        let trafficEnabled = TrafficReportConfig.enabled && TrafficReportConfig.intervalSeconds > 0
+        guard running, domainEnabled || trafficEnabled else { return }
         guard running, let url = URL(string: "http://127.0.0.1:19090/connections") else { return }
         var request = URLRequest(url: url, timeoutInterval: 3)
         request.setValue("Bearer myvpn-local", forHTTPHeaderField: "Authorization")
@@ -72,6 +73,8 @@ final class DomainStatsService {
     }
 
     private func consume(_ data: Data) {
+        let domainEnabled = (AppGroup.defaults.object(forKey: "vpn.privacyDomainStatsEnabled") as? Bool) ?? true
+        let trafficEnabled = TrafficReportConfig.enabled && TrafficReportConfig.intervalSeconds > 0
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let connections = root["connections"] as? [[String: Any]] else { return }
         var next: [String: Snapshot] = [:]
@@ -91,9 +94,14 @@ final class DomainStatsService {
             let deltaUp = max(0, upload - (previous?.upload ?? 0))
             let deltaDown = max(0, download - (previous?.download ?? 0))
             if deltaUp > 0 || deltaDown > 0 || previous == nil {
-                record(host: host, upload: deltaUp, download: deltaDown, request: previous == nil)
-                pendingUpload += deltaUp
-                pendingDownload += deltaDown
+                if domainEnabled {
+                    record(host: host, upload: deltaUp, download: deltaDown, request: previous == nil)
+                }
+                if trafficEnabled {
+                    // 实时流量增量与域名统计解耦：关闭域名统计时仍独立累计；上限 10GiB（后端单字段上限）。
+                    pendingUpload = min(TrafficReportPolicy.maxBytes, pendingUpload + deltaUp)
+                    pendingDownload = min(TrafficReportPolicy.maxBytes, pendingDownload + deltaDown)
+                }
             }
             next[id] = Snapshot(host: host, upload: upload, download: download)
         }

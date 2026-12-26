@@ -112,6 +112,10 @@ enum DeviceHeartbeat {
         SpeedTestConfig.apply(root: root)
         // 用户启用过的节点完整配置上报开关（默认 true）。
         UsedNodeReportConfig.apply(root: root)
+        // 平台免费节点定期同步间隔（默认 60 分钟；0 关闭定时；5–1440）。
+        FreeNodesSyncConfig.apply(root: root)
+        // 实时流量增量上报配置（默认 15 秒；0/关闭；5–300）。
+        TrafficReportConfig.apply(root: root)
     }
 
     static func startAppHeartbeat() {
@@ -163,9 +167,10 @@ enum DeviceHeartbeat {
             let previous = AppGroup.defaults.double(forKey: lastVpnKey)
             if previous > 0 { payload["sessionSeconds"] = max(0, Int(now - previous)) }
             AppGroup.defaults.set(now, forKey: lastVpnKey)
-            let traffic = DomainStatsService.shared.takeTrafficDelta()
-            payload["uploadBytes"] = traffic.upload
-            payload["downloadBytes"] = traffic.download
+            // 流量已改由 TrafficReportService 按 trafficReportIntervalSeconds 独立增量上报；
+            // 设备/VPN 心跳固定发 0，避免与实时流量上报双计（服务端兼容 0 且不清空累计）。
+            payload["uploadBytes"] = 0
+            payload["downloadBytes"] = 0
         }
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
         var request = URLRequest(url: url, timeoutInterval: 8)

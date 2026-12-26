@@ -67,6 +67,22 @@ struct RootView: View {
             }
             syncLiveActivity()
         }
+        .task {
+            // 平台免费节点定期同步：前台 App 或 VPN 连接期间按后台 freeNodesRefreshMinutes（默认 60，0 关闭）
+            // 动态调度；每 15 秒读一次最新配置/上次同步时间，间隔变化即生效；后台被挂起时不要求。
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                if Task.isCancelled { break }
+                guard !RuntimeEnvironment.productionNetworkDisabled else { continue }
+                guard scenePhase == .active || tunnel.phase.isConnected else { continue }
+                let minutes = FreeNodesSyncConfig.minutes
+                guard minutes > 0 else { continue }
+                let last = store.lastFreeNodesSyncAt ?? .distantPast
+                if Date().timeIntervalSince(last) >= Double(minutes * 60) {
+                    _ = await store.refreshFreeNodes()
+                }
+            }
+        }
         .onChange(of: tunnel.phase) { _ in syncLiveActivity() }
         // 平台/订阅节点刷新后选中线路显示名可能由后台更新（如 US-Reality-… → USA）：同步刷新灵动岛/锁屏中的节点名。
         .onChange(of: store.selectedNode?.name) { _ in syncLiveActivity() }
