@@ -496,13 +496,21 @@ private object FeedbackApi {
         put("closedAt", t.closedAt); put("closedBy", t.closedBy ?: JSONObject.NULL); put("closeReason", t.closeReason)
     }
     fun encodeMessage(m: FbMessage): JSONObject = JSONObject().apply {
-        put("id", m.id); put("sender", m.sender); put("body", m.body); put("attachmentUrl", m.attachmentUrl); put("attachmentName", m.attachmentName)
+        // 隐私：缓存不保存 attachmentUrl（可能带签名 query/过期 token/绝对域名），只保存 objectKey 等非签名元数据；
+        // 附件实际下载地址由每次后台刷新从服务端重新获取，离线缓存先展示文本/元数据。
+        put("id", m.id); put("sender", m.sender); put("body", m.body); put("attachmentObjectKey", cacheObjectKey(m.attachmentUrl)); put("attachmentName", m.attachmentName)
         put("attachmentType", m.attachmentType); put("createdAt", m.createdAt); put("userReadAt", m.userReadAt ?: JSONObject.NULL)
         put("ciphertext", m.ciphertext); put("nonce", m.nonce); put("adminReadAt", m.adminReadAt ?: JSONObject.NULL)
         put("attachmentNonce", m.attachmentNonce); put("attachmentEncrypted", m.attachmentEncrypted); put("attachmentSize", m.attachmentSize)
     }
+    private fun cacheObjectKey(url: String): String {
+        if (url.isBlank()) return ""
+        val clean = url.substringBefore('?').substringBefore('#')
+        Regex("""(feedback/\d{4,6}/[A-Za-z0-9._-]+)$""").find(clean)?.let { return it.groupValues[1] }
+        return clean.substringAfter("/__oss-get/", "").ifBlank { clean.substringAfter("/api/feedback/attachments/", "") }.ifBlank { clean.substringAfterLast('/') }
+    }
     fun decodeThread(o: JSONObject): FbThread = thread(o)
-    fun decodeMessage(o: JSONObject): FbMessage = message(o)
+    fun decodeMessage(o: JSONObject): FbMessage = message(o).copy(attachmentUrl = "")
     fun ticket(deviceId: String): String {
         val body = JSONObject().put("deviceId", deviceId).toString().toRequestBody(json)
         val request = Request.Builder().url(Net.BACKEND + "/api/feedback/ws-ticket").post(body).build()
@@ -950,7 +958,37 @@ internal object FeedbackLocalCache {
     private val lock = Any()
     private fun file(context: Context) = File(context.filesDir, FILE)
     private fun blankRoot() = JSONObject().put("version", 1).put("devices", JSONObject())
-    private fun readRoot(context: Context): JSONObject = runCatching { JSONObject(file(context).readText()) }.getOrNull() ?: blankRoot()
+    /** 旧版缓存可能含 attachmentUrl（带签名 query）：读取时迁移为 attachmentObjectKey 并立即写回脱敏后的文件。 */
+    private fun migrateLegacy(root: JSONObject): Boolean {
+        var changed = false
+        val devices = root.optJSONObject("devices") ?: return false
+        for (dev in devices.keys().asSequence().toList()) {
+            val dets = devices.optJSONObject(dev)?.optJSONObject("details") ?: continue
+            for (tid in dets.keys().asSequence().toList()) {
+                val msgs = dets.optJSONObject(tid)?.optJSONArray("messages") ?: continue
+                for (i in 0 until msgs.length()) {
+                    val o = msgs.optJSONObject(i) ?: continue
+                    if (o.has("attachmentUrl")) {
+                        val old = o.optString("attachmentUrl")
+                        o.remove("attachmentUrl")
+                        if (!o.has("attachmentObjectKey")) {
+                            val clean = old.substringBefore('?').substringBefore('#')
+                            val key = Regex("""(feedback/\d{4,6}/[A-Za-z0-9._-]+)$""").find(clean)?.groupValues?.getOrNull(1)
+                                ?: clean.substringAfter("/__oss-get/", "").ifBlank { clean.substringAfterLast('/') }
+                            o.put("attachmentObjectKey", key)
+                        }
+                        changed = true
+                    }
+                }
+            }
+        }
+        return changed
+    }
+    private fun readRoot(context: Context): JSONObject {
+        val root = runCatching { JSONObject(file(context).readText()) }.getOrNull() ?: blankRoot()
+        if (migrateLegacy(root)) runCatching { writeRoot(context, root) }
+        return root
+    }
     private fun writeRoot(context: Context, root: JSONObject) {
         runCatching {
             val dir = context.filesDir
@@ -1074,6 +1112,93 @@ internal object FeedbackLocalCache {
     }
 }
 
+/**
+ * E2EE 解密明文临时文件生命周期（lead/QA 隐私修复）：
+ * - 所有 E2EE 明文临时文件统一放 App 私有 cache/feedback/，使用随机名（e2ee_<uuid>.<ext> / preview_<uuid>.<ext>），不暴露原文件名。
+ * - 外部查看器（非视频附件）：registerExternal 后 TTL 2 分钟兜底删除；App 回到前台（用户从查看器返回）立即删除；切后台另排 3 分钟 TTL。
+ * - E2EE 视频：播放 Dialog 正常关闭立即释放删除；切后台 3 分钟 TTL；进程被杀由下次启动清空全部，进入反馈页时再清扫历史遗留。
+ * - 启动（MainActivity.onCreate）清空 cache/feedback 全部文件；进入反馈页 sweep 清非活动文件；回前台 onForeground 清外部查看文件与无主遗留。
+ */
+internal object FeedbackTempFiles {
+    private const val EXTERNAL_TTL_MS = 2 * 60 * 1000L
+    private const val BACKGROUND_TTL_MS = 3 * 60 * 1000L
+    private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private val external = mutableSetOf<File>()
+    private val activeVideo = mutableSetOf<File>()
+    private fun dir(context: Context) = File(context.cacheDir, "feedback")
+    @Synchronized
+    fun newTempFile(context: Context, prefix: String, ext: String): File {
+        val d = dir(context).apply { mkdirs() }
+        val safeExt = ext.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }.take(8).ifBlank { "bin" }
+        return File(d, "${prefix}_${java.util.UUID.randomUUID()}.$safeExt")
+    }
+    private fun deleteFile(file: File): Boolean {
+        val ok = runCatching { if (file.exists()) file.delete() else false }.getOrDefault(false)
+        if (ok) android.util.Log.d("MyVPN", "feedback-temp deleted ${file.name}")
+        return ok
+    }
+    @Synchronized
+    fun registerExternal(file: File) {
+        external.add(file)
+        handler.postDelayed({ deleteExternal(file) }, EXTERNAL_TTL_MS)
+    }
+    @Synchronized
+    private fun deleteExternal(file: File) { external.remove(file); deleteFile(file) }
+    @Synchronized
+    fun registerVideo(file: File) { activeVideo.add(file) }
+    @Synchronized
+    fun release(file: File?) {
+        if (file == null) return
+        external.remove(file); activeVideo.remove(file); deleteFile(file)
+    }
+    /** App 启动：清空 cache/feedback 全部历史明文/临时文件（含上次被杀进程残留）。 */
+    @Synchronized
+    fun cleanupAll(context: Context): Int {
+        external.clear(); activeVideo.clear()
+        var removed = 0
+        runCatching {
+            dir(context).listFiles()?.forEach { f ->
+                val ok = if (f.isDirectory) f.deleteRecursively() else f.delete()
+                if (ok) removed++
+            }
+        }
+        if (removed > 0) android.util.Log.d("MyVPN", "feedback-temp cleanup removed=$removed")
+        return removed
+    }
+    /** 回前台：从外部查看器返回后不再需要明文文件 → 立即删除；保留当前仍在播放的视频临时文件。 */
+    @Synchronized
+    fun onForeground(context: Context) {
+        val ex = external.toList(); external.clear(); ex.forEach { deleteFile(it) }
+        val keep = activeVideo.toSet()
+        runCatching { dir(context).listFiles()?.forEach { f -> if (f !in keep) deleteFile(f) } }
+    }
+    /** 切后台：外部查看器可能仍在前台读取，不立即删；统一排 TTL（3 分钟）兜底清理外部文件与视频临时文件；被杀则由下次启动清空。 */
+    @Synchronized
+    fun onBackground(context: Context) {
+        val files = mutableSetOf<File>()
+        files.addAll(external); files.addAll(activeVideo)
+        runCatching { dir(context).listFiles()?.forEach { files.add(it) } }
+        files.forEach { f ->
+            handler.postDelayed({
+                synchronized(this) { external.remove(f); activeVideo.remove(f); deleteFile(f) }
+            }, BACKGROUND_TTL_MS)
+        }
+    }
+    /** 进入反馈页：清扫所有非当前正在播放视频的临时/遗留明文文件。 */
+    @Synchronized
+    fun sweep(context: Context): Int {
+        val keep = activeVideo.toSet()
+        var removed = 0
+        runCatching {
+            dir(context).listFiles()?.forEach { f ->
+                if (f !in keep) { external.remove(f); if (deleteFile(f)) removed++ }
+            }
+        }
+        if (removed > 0) android.util.Log.d("MyVPN", "feedback-temp sweep removed=$removed")
+        return removed
+    }
+}
+
 // ───────────────────────── 会话页 ─────────────────────────
 
 @Composable
@@ -1081,7 +1206,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     val context = LocalContext.current
     val deviceId = remember { DeviceHeartbeat.deviceId(context) }
     val appVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.49"
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.50"
     }
     var types by remember { mutableStateOf<List<FbType>>(emptyList()) }
     var threads by remember { mutableStateOf<List<FbThread>>(emptyList()) }
@@ -1501,6 +1626,8 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     }
 
     LaunchedEffect(Unit) {
+        // 进入反馈页先清扫历史遗留的 E2EE 明文临时文件（上次进程被杀/查看器残留等；保留当前正在播放的视频临时文件）
+        runCatching { FeedbackTempFiles.sweep(context) }
         loadInitial()
         refreshE2EEStatus()
     }
@@ -1639,9 +1766,9 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime))) {
             val thread = activeThread
             val liveTitle = when (socketState) {
-                FbSocketState.Connected -> L.t("管理员在线 · 实时会话", "Support online · Live chat")
+                FbSocketState.Connected -> L.t("管理员在线 · 实时会话", "Support online")
                 FbSocketState.Connecting -> L.t("正在连接…", "Connecting…")
-                FbSocketState.Disconnected -> L.t("连接已断开，正在重连…", "Disconnected · Reconnecting…")
+                FbSocketState.Disconnected -> L.t("连接已断开，正在重连…", "Reconnecting…")
                 FbSocketState.Idle -> L.t("正在连接…", "Connecting…")
             }
             // Idle（还没有会话 / 还没开始连接）不属于任何连接态：不显示圆点，也不写「实时会话」，避免加载阶段出现误导性的红点
@@ -2453,13 +2580,23 @@ private fun EncryptedInlineAttachment(message: FbMessage, threadId: Int, mine: B
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val dir = java.io.File(context.cacheDir, "feedback").apply { mkdirs() }
-                    val safe = p.name.substringAfterLast('/').substringAfterLast('\\').filter { it.code >= 32 && it !in "/\\:*?\"<>|" }.take(120).ifBlank { "attachment" }
-                    val file = java.io.File(dir, safe)
-                    file.writeBytes(p.bytes)
-                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, p.mime).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    context.startActivity(intent)
+                    // 隐私：E2EE 解密明文只写 App 私有 cache/feedback 的随机临时名（不暴露原文件名）；
+                    // 交给外部查看器后按 TTL/回前台/下次启动清理，不再长期保留原名明文文件。
+                    val rawExt = p.name.substringAfterLast('.', "").filter { it.isLetterOrDigit() }.take(8)
+                    val mimeExt = when (p.mime.lowercase(Locale.ROOT)) {
+                        "application/pdf" -> "pdf"; "text/plain" -> "txt"; "application/zip" -> "zip"; "image/jpeg" -> "jpg"; "image/png" -> "png"; else -> ""
+                    }
+                    val file = FeedbackTempFiles.newTempFile(context, "e2ee", rawExt.ifBlank { mimeExt })
+                    try {
+                        file.writeBytes(p.bytes)
+                        FeedbackTempFiles.registerExternal(file)
+                        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, p.mime).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        context.startActivity(intent)
+                    } catch (e: Throwable) {
+                        FeedbackTempFiles.release(file)
+                        throw e
+                    }
                 }
             }
             opening = false
@@ -2579,22 +2716,20 @@ private fun FullScreenVideoPlayer(source: FbVideoSource, onClose: () -> Unit) {
     var preparing by remember(source) { mutableStateOf(source is FbVideoSource.Bytes) }
     LaunchedEffect(source) {
         if (source is FbVideoSource.Bytes) {
-            val res = withContext(Dispatchers.IO) {
-                runCatching {
-                    val dir = File(context.cacheDir, "feedback").apply { mkdirs() }
-                    val ext = when (source.mime.lowercase(Locale.ROOT)) { "video/mp4" -> "mp4"; "video/webm" -> "webm"; else -> "mov" }
-                    val f = File(dir, "preview_${source.key.hashCode()}_${System.nanoTime()}.$ext")
-                    f.writeBytes(source.bytes)
-                    f
-                }
-            }
-            res.onSuccess { tempFile = it; preparing = false }.onFailure {
+            // 随机临时名 preview_<uuid>.<ext>；先登记到活动视频集合，写入中被取消/失败也由 DisposableEffect/TTL/下次启动清理
+            val ext = when (source.mime.lowercase(Locale.ROOT)) { "video/mp4" -> "mp4"; "video/webm" -> "webm"; else -> "mov" }
+            val f = FeedbackTempFiles.newTempFile(context, "preview", ext)
+            tempFile = f
+            FeedbackTempFiles.registerVideo(f)
+            val res = withContext(Dispatchers.IO) { runCatching { f.writeBytes(source.bytes) } }
+            res.onSuccess { preparing = false }.onFailure {
+                FeedbackTempFiles.release(f); tempFile = null
                 prepareError = L.t("视频加载失败，请重试", "Couldn't load this video. Please try again."); preparing = false
             }
         }
     }
     DisposableEffect(source) {
-        onDispose { runCatching { tempFile?.delete() } }
+        onDispose { FeedbackTempFiles.release(tempFile) }
     }
     Dialog(
         onDismissRequest = onClose,

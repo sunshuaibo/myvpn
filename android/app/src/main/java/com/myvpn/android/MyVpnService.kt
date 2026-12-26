@@ -116,7 +116,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
                 // 已被 stopVpn()/新一次重启取代：旧线程不得把 running 改回 true 或启动流量线程
                 if (generation == coreGeneration) {
                     CrashReporter.event(this, "core_service_started")
-                    startTrafficClient()
+                    startTrafficClient(generation)
                     DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), true)
                     android.util.Log.d("MyVPN", "core started")
                     VpnState.running.value = true
@@ -147,7 +147,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
         }, 20_000)
     }
 
-    private fun startTrafficClient() {
+    private fun startTrafficClient(generation: Int) {
         kotlin.concurrent.thread {
             runCatching {
                 val options = io.nekohasekai.libbox.CommandClientOptions().apply {
@@ -158,15 +158,25 @@ class MyVpnService : VpnService(), CommandServerHandler {
                 commandClient = Libbox.newCommandClient(TrafficHandler(applicationContext), options).also { it.connect() }
             }.onFailure { android.util.Log.w("MyVPN", "traffic client failed", it) }
         }
-        kotlin.concurrent.thread(name = "myvpn-vpn-heartbeat") {
-            while (VpnState.running.value) {
-                DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), true)
+        // 后台 VPN 心跳：运行在前台服务进程（独立于 Activity，App 退后台/Activity 销毁不会停止该线程）；带核心代际校验避免自动重启后旧线程重复上报。
+        // 每次发送 vpnConnected 都取真实 VpnState.running.value；回前台由 MainActivity.onResume→DeviceHeartbeat.setAppForeground(true) 立即补发一次。
+        kotlin.concurrent.thread(name = "myvpn-vpn-heartbeat-$generation") {
+            heartbeat@ while (generation == coreGeneration && VpnState.running.value) {
+                val connected = VpnState.running.value
+                if (!connected) break
+                DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), connected)
                 val seconds = ClientConfig.vpnHeartbeatIntervalSeconds.coerceIn(5, 3600)
-                try { Thread.sleep(seconds * 1000L) } catch (_: InterruptedException) { break }
+                var remaining = seconds * 1000L
+                // 分段休眠：每 ≤1s 检查是否断开/被新一轮重启取代；Doze 冻结 CPU 后恢复时也会尽快补发下一次心跳
+                while (remaining > 0L && generation == coreGeneration && VpnState.running.value) {
+                    val step = minOf(remaining, 1000L)
+                    try { Thread.sleep(step) } catch (_: InterruptedException) { break@heartbeat }
+                    remaining -= step
+                }
             }
         }
-        kotlin.concurrent.thread(name = "myvpn-domain-flush") {
-            while (VpnState.running.value) {
+        kotlin.concurrent.thread(name = "myvpn-domain-flush-$generation") {
+            flush@ while (generation == coreGeneration && VpnState.running.value) {
                 if (VpnState.running.value) {
                     DomainStats.flush(applicationContext)
                     Announcements.poll(applicationContext)
@@ -191,7 +201,12 @@ class MyVpnService : VpnService(), CommandServerHandler {
                     }
                 }
                 val interval = ClientConfig.nodeCheckIntervalSeconds.coerceIn(3, 3600) * 1000L
-                try { Thread.sleep(interval) } catch (_: InterruptedException) { break }
+                var remaining = interval
+                while (remaining > 0L && generation == coreGeneration && VpnState.running.value) {
+                    val step = minOf(remaining, 1000L)
+                    try { Thread.sleep(step) } catch (_: InterruptedException) { break@flush }
+                    remaining -= step
+                }
             }
         }
     }
@@ -214,6 +229,8 @@ class MyVpnService : VpnService(), CommandServerHandler {
         VpnState.starting.value = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (wasRunning) {
+            // 只有真正断开（stopVpn/onRevoke/失败/超时/用户停止）才显式上报 vpnConnected=false；后台 onPause 不会触发这里
+            DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), false)
             Notifications.post(this, Notifications.STATUS_DISCONNECTED_ID, Notifications.CHANNEL_STATUS, "MyVPN", L.t("VPN 已断开", "VPN disconnected"))
         }
         stopSelf()

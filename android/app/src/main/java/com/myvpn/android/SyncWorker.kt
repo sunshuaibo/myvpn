@@ -14,7 +14,8 @@ import java.util.concurrent.TimeUnit
 class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         L.syncLanguage(applicationContext)
-        DeviceHeartbeat.send(applicationContext)
+        // 后台周期任务同样按真实隧道状态上报，避免 VPN 仍连着时被默认 false 覆盖成离线
+        DeviceHeartbeat.send(applicationContext, appForeground = DeviceHeartbeat.isAppForeground(), vpnConnected = VpnState.running.value)
         Announcements.poll(applicationContext)
         val current = runCatching {
             applicationContext.packageManager.getPackageInfo(applicationContext.packageName, 0).versionName ?: "0"

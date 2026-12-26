@@ -106,19 +106,29 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         CrashReporter.install(this)
         Store.init(this)
+        FeedbackTempFiles.cleanupAll(this)
         CrashReporter.flush(this)
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100)
         }
         BackgroundSync.schedule(this)
-        DeviceHeartbeat.send(this)
+        // 凭真实隧道路由状态上报：VPN 在运行中重建 Activity/进程恢复时绝不能默认当成 vpnConnected=false（会导致后台误显示未连接）
+        DeviceHeartbeat.send(this, appForeground = false, vpnConnected = VpnState.running.value)
         setContent { MyVpnApp() }
     }
 
     override fun onResume() {
         super.onResume()
+        // 用户从外部查看器/后台返回：立即清理 E2EE 明文临时文件与无主遗留（保留正在播放的视频临时文件）
+        FeedbackTempFiles.onForeground(this)
         UpdateInstaller.resumePending(this)
         DeviceHeartbeat.setAppForeground(this, true)
+    }
+
+    override fun onStop() {
+        // 切后台：外部查看器可能仍在前台读取，按 TTL（3 分钟）兜底清理
+        FeedbackTempFiles.onBackground(this)
+        super.onStop()
     }
 
     override fun onPause() {

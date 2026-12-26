@@ -56,9 +56,11 @@ object DeviceHeartbeat {
     @Synchronized
     fun setAppForeground(context: Context, active: Boolean) {
         appForeground = active
+        // 仅进入后台：只记录 appForeground=false，绝不上报 vpnConnected=false；真正断开由 MyVpnService.stopVpn() 上报
         if (!active) return
         // task-17：debug/测试包指向远端(生产)后端时不上报设备心跳，也不启动前台心跳循环，避免污染生产设备列表
         if (ReportGate.suppresses(context, "device-heartbeat-loop")) return
+        // 回前台立即补发一次（带真实 VpnState.running.value）
         send(context, appForeground = true, vpnConnected = VpnState.running.value)
         if (appLoopRunning) return
         appLoopRunning = true
@@ -87,16 +89,20 @@ object DeviceHeartbeat {
         if (!ClientConfig.privacyDeviceHeartbeatEnabled) return
         // task-17：debug/测试包指向远端(生产)后端时跳过设备心跳（mock 构建仍按 Net.BACKEND 打到本地 mock）
         if (ReportGate.suppresses(context, "device-heartbeat")) return
+        // 兜底：只要 VPN 仍真实运行（VpnState.running=true），任何调用方（后台 Worker/Activity 重建/默认参数）都不能把 vpnConnected 报成 false；
+        // 真正断开时 stopVpn() 先把 VpnState.running 置 false 再显式上报 false，因此不会阻止离线通知。
+        val connected = vpnConnected || VpnState.running.value
         val app = context.applicationContext
+        android.util.Log.d("MyVPN", "heartbeat appForeground=$appForeground vpnConnected=$connected vpnRunning=${VpnState.running.value}")
         kotlin.concurrent.thread(name = "myvpn-device-heartbeat") {
             runCatching {
                 val version = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "unknown"
-                val node = if (vpnConnected) Store.selected() else null
+                val node = if (connected) Store.selected() else null
                 val now = System.currentTimeMillis()
                 var uploadDelta = 0L
                 var downloadDelta = 0L
                 val sessionSeconds = synchronized(this) {
-                    if (!vpnConnected) 0L else {
+                    if (!connected) 0L else {
                         val delta = if (lastVpnAt == 0L) 0L else (now - lastVpnAt) / 1000L
                         lastVpnAt = now
                         uploadDelta = (lastUploadTotal - lastTrafficUpload).coerceAtLeast(0)
@@ -117,7 +123,7 @@ object DeviceHeartbeat {
                     .put("platform", "android")
                     .put("appVersion", version)
                     .put("appForeground", appForeground)
-                    .put("vpnConnected", vpnConnected)
+                    .put("vpnConnected", connected)
                     .put("sessionSeconds", sessionSeconds)
                     .put("uploadBytes", uploadDelta)
                     .put("downloadBytes", downloadDelta)
