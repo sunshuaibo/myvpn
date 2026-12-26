@@ -987,7 +987,7 @@ $('#content').addEventListener('click', async (event) => {
     if (action === 'feedback-e2ee-attachment-clear') { state.feedback.pendingAttachment = null; renderFeedbackActive(); return; }
     if (action === 'feedback-decrypt-retry') {
       const active = state.feedback.active; if (!active || active._loading) return;
-      decryptFeedbackE2EE(active.thread.id, { force: true }).catch(() => {}); return;
+      decryptFeedbackE2EE(active.thread.id, { force: true, retryFailed: true }).catch(() => {}); return;
     }
     if (action === 'feedback-attachment-retry') { await retryFeedbackAttachment(state.feedback.active, itemId); return; }
     if (action === 'feedback-message-retry') { await retryFeedbackTextMessage(state.feedback.active, itemId); return; }
@@ -1780,13 +1780,13 @@ function fbwHydrateAttachmentCache(active) {
   for (const msg of active?.messages || []) {
     if (!msg.attachmentEncrypted) continue;
     const hit = state.feedback.attachmentCache.get(fbwAttachmentCacheKey(threadId, msg));
-    if (hit?.state === 'ready') msg._attachment = hit;
+    if (hit && (hit.state === 'ready' || hit.state === 'failed')) msg._attachment = hit;
   }
 }
 
 function fbwStoreAttachment(threadId, msg, att) {
-  if (att?.state !== 'ready') return att;
-  const bytes = Number(att.size || 0);
+  if (!att || !['ready', 'failed'].includes(att.state)) return att;
+  const bytes = att.state === 'ready' ? Number(att.size || 0) : 0;
   if (bytes > FBW_ATTACHMENT_CACHE_MAX_BYTES) return att;
   const key = fbwAttachmentCacheKey(threadId, msg);
   const existing = state.feedback.attachmentCache.get(key);
@@ -1922,7 +1922,12 @@ async function decryptFeedbackE2EE(id, options = {}) {
   // 重试/首次解密时重置未成功的条目为进行中；已成功的文本/缓存附件保留，避免重复下载
   for (const msg of active.messages || []) {
     if (msg.ciphertext && !msg.body) delete msg._undecrypted;
-    if (msg.attachmentEncrypted && msg._attachment?.state !== 'ready') msg._attachment = { state: 'decrypting' };
+    if (msg.attachmentEncrypted && msg._attachment?.state !== 'ready') {
+      const cacheKey = fbwAttachmentCacheKey(active.thread.id, msg);
+      const cached = state.feedback.attachmentCache.get(cacheKey);
+      if (options.retryFailed && cached?.state === 'failed') state.feedback.attachmentCache.delete(cacheKey);
+      msg._attachment = (!options.retryFailed && cached?.state === 'failed') ? cached : { state: 'decrypting' };
+    }
   }
   if (isCurrent()) renderFeedbackActive();
   try {
@@ -1964,7 +1969,7 @@ async function decryptFeedbackE2EE(id, options = {}) {
     const tasks = [];
     for (const msg of active.messages || []) {
       if (!msg.attachmentEncrypted) continue;
-      if (msg._attachment?.state === 'ready') continue; // 已命中会话内附件缓存
+      if (msg._attachment?.state === 'ready' || msg._attachment?.state === 'failed') continue; // 命中会话内附件缓存（含上次超时/失败态，需用户点重试才重新下载）
       msg._attachment = { state: 'decrypting' };
       tasks.push((async () => {
         try {
@@ -1975,6 +1980,7 @@ async function decryptFeedbackE2EE(id, options = {}) {
         } catch (error) {
           if (!isCurrent() || error?.code === 'ABORTED') return;
           msg._attachment = { state: 'failed', message: error?.message || '加密附件无法解密' };
+          fbwStoreAttachment(active.thread.id, msg, msg._attachment);
         }
         if (isCurrent()) { fbwComputeE2eeSummary(active); renderFeedbackActive(); }
       })());
@@ -1997,7 +2003,7 @@ async function retryFeedbackAttachment(active, msgId) {
   const msg = (active.messages || []).find((item) => Number(item.id) === Number(msgId));
   if (!msg || !msg.attachmentEncrypted) return;
   const key = active._decrypt?.key; const seq = active._decrypt?.seq; const signal = active._decrypt?.controller?.signal;
-  if (!key || !signal || signal.aborted) { return decryptFeedbackE2EE(active.thread.id, { force: true }).catch(() => {}); }
+  if (!key || !signal || signal.aborted) { return decryptFeedbackE2EE(active.thread.id, { force: true, retryFailed: true }).catch(() => {}); }
   const isCurrent = () => state.view === 'feedback' && state.feedback.active === active && active._decrypt?.seq === seq && !signal.aborted;
   msg._attachment = { state: 'decrypting' }; fbwComputeE2eeSummary(active); renderFeedbackActive();
   try {
@@ -2007,6 +2013,7 @@ async function retryFeedbackAttachment(active, msgId) {
   } catch (error) {
     if (!isCurrent() || error?.code === 'ABORTED') return;
     msg._attachment = { state: 'failed', message: error?.message || '加密附件无法解密' };
+    fbwStoreAttachment(active.thread.id, msg, msg._attachment);
   }
   if (isCurrent()) { fbwComputeE2eeSummary(active); renderFeedbackActive(); }
 }
@@ -2017,7 +2024,7 @@ async function retryFeedbackTextMessage(active, msgId) {
   const msg = (active.messages || []).find((item) => Number(item.id) === Number(msgId));
   if (!msg || !msg.ciphertext) return;
   const key = active._decrypt?.key; const seq = active._decrypt?.seq; const signal = active._decrypt?.controller?.signal;
-  if (!key || !signal || signal.aborted) { return decryptFeedbackE2EE(active.thread.id, { force: true }).catch(() => {}); }
+  if (!key || !signal || signal.aborted) { return decryptFeedbackE2EE(active.thread.id, { force: true, retryFailed: true }).catch(() => {}); }
   const isCurrent = () => state.view === 'feedback' && state.feedback.active === active && active._decrypt?.seq === seq && !signal.aborted;
   delete msg._undecrypted; msg.body = ''; renderFeedbackActive();
   try {
