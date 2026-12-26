@@ -9,14 +9,15 @@ const KEYS = [
   ['live_retention_hours', 'liveRetentionHours', 24, 1, 168],
 ];
 
-const SPEEDTEST_MAX_BYTES = 200 * 1024 * 1024;
-const SPEEDTEST_DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
+// Cloudflare 公共 __down 端点实测 bytes>50000000 会返回 403；默认与允许上限统一为 50,000,000 字节
+const SPEEDTEST_MAX_BYTES = 50_000_000;
+const SPEEDTEST_DEFAULT_MAX_BYTES = 50_000_000;
 
 // 默认使用 Cloudflare 公共测速端点（不消耗我们 VPS 带宽）；后台可完全覆盖地址、时长、上限与开关
 export function speedTestDefaults() {
   return {
     enabled: true,
-    downloadUrl: 'https://speed.cloudflare.com/__down?bytes=104857600',
+    downloadUrl: 'https://speed.cloudflare.com/__down?bytes=50000000',
     uploadUrl: 'https://speed.cloudflare.com/__up',
     durationSeconds: 10,
     maxBytes: SPEEDTEST_DEFAULT_MAX_BYTES,
@@ -32,6 +33,10 @@ function speedTestUrl(value, label) {
   let parsed;
   try { parsed = new URL(text); } catch { throw badRequest(`${label} 必须是有效的 http/https URL`); }
   if (!['http:', 'https:'].includes(parsed.protocol)) throw badRequest(`${label} 必须是 http/https URL`);
+  if (parsed.hostname === 'speed.cloudflare.com' && parsed.pathname === '/__down') {
+    const bytes = parsed.searchParams.get('bytes');
+    if (bytes !== null && bytes !== '' && Number(bytes) > SPEEDTEST_MAX_BYTES) throw badRequest(`${label}：Cloudflare 公共下载端点 bytes 不能超过 ${SPEEDTEST_MAX_BYTES}（实测更大值会返回 403）`);
+  }
   return text;
 }
 
@@ -266,7 +271,7 @@ export default async function clientConfigRoutes(app) {
   }
   if (speedTestValues.maxBytes !== undefined) {
     const value = Number(speedTestValues.maxBytes);
-    if (!Number.isFinite(value) || value < 1024 || value > SPEEDTEST_MAX_BYTES) throw badRequest(`speedTest.maxBytes 必须在 1024-${SPEEDTEST_MAX_BYTES} 字节之间`);
+    if (!Number.isFinite(value) || value < 1024 || value > SPEEDTEST_MAX_BYTES) throw badRequest(`speedTest.maxBytes 必须在 1024-${SPEEDTEST_MAX_BYTES} 字节之间（Cloudflare 默认端点 bytes>50000000 会返回 403）`);
     updates.push(['speedtest_max_bytes', String(Math.round(value))]);
   }
   if (speedTestValues.maxConcurrent !== undefined) {

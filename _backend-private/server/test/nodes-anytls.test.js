@@ -52,3 +52,27 @@ test('AnyTLS 节点分享链接生成：password/sni/insecure/fp/alpn 与名称�
   assert.equal(decodeURIComponent(link.split('#')[1]), 'AnyTLS 节点');
   assert.throws(() => generateShareLink({ protocol: 'anytls', server: 'a.example.com', port: 443, name: 'x', config: {} }), /password/);
 });
+
+test('迁移 043：旧默认 Cloudflare 100MB 值改为 50000000，自定义测速值保持不变', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'myvpn-speedtest-migration-'));
+  const db = new DatabaseSync(path.join(directory, 'db.sqlite'));
+  t.after(async () => { try { db.close(); } catch {} try { await fs.rm(directory, { recursive: true, force: true }); } catch {} });
+  db.exec(`CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))`);
+  const migrationsDir = fileURLToPath(new URL('../src/db/migrations/', import.meta.url));
+  const files = (await fs.readdir(migrationsDir)).filter((name) => name.endsWith('.sql') && name < '043_').sort();
+  for (const file of files) {
+    const sql = await fs.readFile(path.join(migrationsDir, file), 'utf8');
+    db.exec('BEGIN IMMEDIATE'); try { db.exec(sql); db.prepare('INSERT INTO schema_migrations (id) VALUES (?)').run(file); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+  }
+  const put = db.prepare('INSERT INTO client_config (key, value, updated_at) VALUES (?, ?, ?)');
+  put.run('speedtest_download_url', 'https://speed.cloudflare.com/__down?bytes=104857600', '2026-01-01T00:00:00.000Z');
+  put.run('speedtest_max_bytes', '104857600', '2026-01-01T00:00:00.000Z');
+  put.run('speedtest_upload_url', 'https://custom.example.com/up', '2026-01-01T00:00:00.000Z');
+  put.run('speedtest_duration_seconds', '25', '2026-01-01T00:00:00.000Z');
+  migrateDatabase(db);
+  const get = (key) => db.prepare('SELECT value FROM client_config WHERE key = ?').get(key).value;
+  assert.equal(get('speedtest_download_url'), 'https://speed.cloudflare.com/__down?bytes=50000000');
+  assert.equal(get('speedtest_max_bytes'), '50000000');
+  assert.equal(get('speedtest_upload_url'), 'https://custom.example.com/up');
+  assert.equal(get('speedtest_duration_seconds'), '25');
+});

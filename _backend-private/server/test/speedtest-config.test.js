@@ -4,10 +4,10 @@ import { bearer, createTestContext, login } from './helpers.js';
 
 const DEFAULTS = {
   enabled: true,
-  downloadUrl: 'https://speed.cloudflare.com/__down?bytes=104857600',
+  downloadUrl: 'https://speed.cloudflare.com/__down?bytes=50000000',
   uploadUrl: 'https://speed.cloudflare.com/__up',
   durationSeconds: 10,
-  maxBytes: 104857600,
+  maxBytes: 50000000,
   maxConcurrent: 3,
   latencyTestUrl: 'https://speed.cloudflare.com/__down?bytes=0',
 };
@@ -26,12 +26,12 @@ test('speedTest 配置：公开默认值（Cloudflare 公共端点）、管理�
   // 嵌套整体更新
   const nested = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { speedTest: {
     enabled: false, downloadUrl: 'https://example.com/download?bytes=123', uploadUrl: 'https://example.com/upload',
-    durationSeconds: 15, maxBytes: 52428800, maxConcurrent: 5, latencyTestUrl: 'https://www.gstatic.com/generate_204',
+    durationSeconds: 15, maxBytes: 50000000, maxConcurrent: 5, latencyTestUrl: 'https://www.gstatic.com/generate_204',
   } } });
   assert.equal(nested.statusCode, 200, nested.body);
   assert.deepEqual(nested.json().speedTest, {
     enabled: false, downloadUrl: 'https://example.com/download?bytes=123', uploadUrl: 'https://example.com/upload',
-    durationSeconds: 15, maxBytes: 52428800, maxConcurrent: 5, latencyTestUrl: 'https://www.gstatic.com/generate_204',
+    durationSeconds: 15, maxBytes: 50000000, maxConcurrent: 5, latencyTestUrl: 'https://www.gstatic.com/generate_204',
   });
   const pubAfter = await app.inject({ method: 'GET', url: '/api/client-config' }); assert.equal(pubAfter.statusCode, 200);
   assert.deepEqual(pubAfter.json().speedTest, nested.json().speedTest, '公开配置应即时返回后台修改后的值');
@@ -58,10 +58,10 @@ test('speedTest 配置校验：非法 URL/范围/类型被拒绝且不产生部�
   const before = (await app.inject({ method: 'GET', url: '/api/admin/client-config', headers: auth })).json().speedTest;
   for (const payload of [
     { speedTest: { durationSeconds: 0 } }, { speedTest: { durationSeconds: 61 } }, { speedTest: { durationSeconds: 'abc' } },
-    { speedTest: { maxBytes: 1023 } }, { speedTest: { maxBytes: 209715201 } }, { speedTest: { maxBytes: 'abc' } },
+    { speedTest: { maxBytes: 1023 } }, { speedTest: { maxBytes: 209715201 } }, { speedTest: { maxBytes: 50000001 } }, { speedTest: { maxBytes: 'abc' } },
     { speedTest: { maxConcurrent: 0 } }, { speedTest: { maxConcurrent: 17 } },
     { speedTest: { downloadUrl: 'ftp://example.com/file' } }, { speedTest: { uploadUrl: 'not a url' } },
-    { speedTest: { latencyTestUrl: 'javascript:alert(1)' } }, { speedTest: [] }, { speedTest: 'bad' }, { speedTest: {} },
+    { speedTest: { latencyTestUrl: 'javascript:alert(1)' } }, { speedTest: { downloadUrl: 'https://speed.cloudflare.com/__down?bytes=104857600' } }, { speedTest: { downloadUrl: 'https://speed.cloudflare.com/__down?bytes=100000000' } }, { speedTest: [] }, { speedTest: 'bad' }, { speedTest: {} },
   ]) {
     const res = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload }); assert.equal(res.statusCode, 400, JSON.stringify(payload));
   }
