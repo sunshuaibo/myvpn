@@ -87,7 +87,7 @@ public final class ConfigStore: ObservableObject {
         if let raw = defaults.string(forKey: AppGroup.Key.selectedNodeID), let uuid = UUID(uuidString: raw) {
             selectedNodeID = uuid
         } else {
-            selectedNodeID = nodes.first?.id
+            selectedNodeID = tagged.first?.id ?? nodes.first?.id
         }
         // 选中的节点被删掉时回退到第一个
         if let id = selectedNodeID, !nodes.contains(where: { $0.id == id }) {

@@ -11,6 +11,8 @@ struct NodesView: View {
     @State private var showEditor = false
     @State private var latencies: [UUID: LatencyTester.Outcome] = [:]
     @State private var throughput: [UUID: NodeThroughputState] = [:]
+    @State private var throughputNotes: [UUID: String] = [:]
+    @State private var showSpeedDiagnostics = false
     @State private var isTesting = false
     @State private var latencyProgress: (done: Int, total: Int)?
     @State private var speedTask: Task<Void, Never>?
@@ -160,6 +162,12 @@ struct NodesView: View {
                             }
                             .disabled(filteredNodes.isEmpty || isTesting || !SpeedTestConfig.current.enabled)
                         }
+                        Divider()
+                        Button {
+                            showSpeedDiagnostics = true
+                        } label: {
+                            Label("测速诊断", systemImage: "stethoscope")
+                        }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
@@ -179,6 +187,7 @@ struct NodesView: View {
                 cancelSpeedTest()
                 latencies.removeAll()
                 throughput.removeAll()
+                throughputNotes.removeAll()
                 sortByLatency = false
                 showUntestedLabel = false
             }
@@ -187,11 +196,15 @@ struct NodesView: View {
                 cancelSpeedTest()
                 latencies.removeAll()
                 throughput.removeAll()
+                throughputNotes.removeAll()
                 sortByLatency = false
                 showUntestedLabel = false
             }
             .sheet(isPresented: $showEditor, onDismiss: { editingNode = nil }) {
                 NodeEditorView(node: editingNode)
+            }
+            .sheet(isPresented: $showSpeedDiagnostics) {
+                SpeedTestDiagnosticsSheet()
             }
             .overlay(alignment: .bottom) {
                 if let toast {
@@ -468,7 +481,7 @@ struct NodesView: View {
                     .background(Capsule().fill(latency.color.opacity(0.09)))
 
                 if let state = throughput[node.id] {
-                    throughputView(state)
+                    throughputView(state, note: throughputNotes[node.id])
                 }
 
                 if isSelected {
@@ -671,7 +684,10 @@ struct NodesView: View {
         latencyProgress = nil
         speedTask?.cancel()
         if withLatency { latencies[node.id] = nil }
-        if withThroughput { throughput[node.id] = .running }
+        if withThroughput {
+            throughput[node.id] = .running
+            throughputNotes[node.id] = nil
+        }
         speedTask = Task { @MainActor in
             let core = LibboxSpeedTestCore.shared
             if withLatency {
@@ -713,8 +729,25 @@ struct NodesView: View {
                 guard !Task.isCancelled else { return }
                 throughput[node.id] = .done(download: download, upload: upload)
             } catch {
-                if !Task.isCancelled {
-                    throughput[node.id] = .done(download: .unsupported(appText("无法启动测速核心：") + error.localizedDescription), upload: nil)
+                guard !Task.isCancelled else { return }
+                core.recordStartFailure(error)
+                if tunnel.phase == .connected, store.selectedNodeID == node.id {
+                    // 兜底降级：临时测速核心不可用时，当前已连接节点改走系统 VPN（URLSession 直连）测真实吞吐量。
+                    let config = SpeedTestConfig.current
+                    let download = await SpeedTestService.measureDownload(config: config)
+                    guard !Task.isCancelled else { return }
+                    let upload = await SpeedTestService.measureUpload(config: config)
+                    guard !Task.isCancelled else { return }
+                    throughput[node.id] = .done(download: download, upload: upload)
+                    let note = appText("测速核心不可用，已改为测当前已连接节点：") + error.localizedDescription
+                    throughputNotes[node.id] = note
+                    AppGroup.defaults.set(note, forKey: "vpn.speedTestCore.lastTestNote")
+                } else {
+                    let reason = appText("无法启动测速核心：") + error.localizedDescription
+                    throughput[node.id] = .done(download: .unsupported(reason), upload: nil)
+                    let note = appText("该节点未处于当前已连接状态，无法回退；请查看「测速诊断」。")
+                    throughputNotes[node.id] = note
+                    AppGroup.defaults.set(reason + "\n" + note, forKey: "vpn.speedTestCore.lastTestNote")
                 }
             }
             guard !Task.isCancelled else { return }
@@ -778,19 +811,28 @@ struct NodesView: View {
         speedTask = nil
     }
 
-    @ViewBuilder private func throughputView(_ state: NodeThroughputState) -> some View {
+    @ViewBuilder private func throughputView(_ state: NodeThroughputState, note: String?) -> some View {
         switch state {
         case .running:
             Text("测速中…")
                 .font(.system(size: 9, weight: .medium))
                 .foregroundStyle(Theme.textSecondary)
         case .done(let download, let upload):
-            Text(throughputLabel(download, upload))
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(throughputColor(download))
-                .multilineTextAlignment(.trailing)
-                .lineLimit(3)
-                .frame(maxWidth: 132, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(throughputLabel(download, upload))
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(throughputColor(download))
+                if let note, !note.isEmpty {
+                    Text(note)
+                        .font(.system(size: 8, weight: .regular))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+            }
+            .multilineTextAlignment(.trailing)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 168, alignment: .trailing)
+            .onTapGesture { showSpeedDiagnostics = true }
         }
     }
 
@@ -850,5 +892,49 @@ private struct SourcePillButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.88 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// 测速诊断：完整展示临时 libbox 核心最后一次启动记录（socket 路径长度/端口/就绪状态/错误）与最近一次测速失败摘要。
+private struct SpeedTestDiagnosticsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var lastStart: String = ""
+    @State private var lastTest: String = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("临时测速核心最近启动记录")
+                        .font(.headline)
+                    Text(lastStart.isEmpty ? "暂无启动记录（尚未执行吞吐量测试，或设备未写入诊断）" : lastStart)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("最近一次测速失败/降级摘要")
+                        .font(.headline)
+                    Text(lastTest.isEmpty ? "暂无失败记录" : lastTest)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("完整错误可在行内直接阅读；点击行内吞吐结果也可打开本页。")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                .padding()
+            }
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle("测速诊断")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear {
+                lastStart = AppGroup.defaults.string(forKey: "vpn.speedTestCore.lastStart") ?? ""
+                lastTest = AppGroup.defaults.string(forKey: "vpn.speedTestCore.lastTestNote") ?? ""
+            }
+        }
     }
 }

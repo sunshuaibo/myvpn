@@ -94,7 +94,7 @@ final class LibboxSpeedTestCore {
         running = true
 
         // 等待 Clash API 就绪（服务可能在后台异步绑定端口）。
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(3)
         var ready = false
         while Date() < deadline {
             if Task.isCancelled { break }
@@ -102,9 +102,9 @@ final class LibboxSpeedTestCore {
             try? await Task.sleep(nanoseconds: 120_000_000)
         }
         guard ready else {
-            AppGroup.defaults.set(diagnostic + " ready=0", forKey: "vpn.speedTestCore.lastStart")
+            AppGroup.defaults.set(diagnostic + " ready=0 error=clash_api not ready within 3s", forKey: "vpn.speedTestCore.lastStart")
             stop()
-            throw NSError(domain: "MyVPNSpeedTestCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "测速核心启动超时"])
+            throw NSError(domain: "MyVPNSpeedTestCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "测速核心在 3 秒内未就绪（Clash API /proxies 无响应）"])
         }
         AppGroup.defaults.set(diagnostic + " ready=1", forKey: "vpn.speedTestCore.lastStart")
         NSLog("[SpeedTestCore] ready: %@", diagnostic)
@@ -123,6 +123,14 @@ final class LibboxSpeedTestCore {
             try? FileManager.default.removeItem(atPath: path)
             socketPathToClean = nil
         }
+    }
+
+    /// 启动/切换/API 失败时把完整错误摘要写入诊断记录，供行内「查看详情」与节点页「测速诊断」查看。
+    func recordStartFailure(_ error: Error) {
+        let previous = AppGroup.defaults.string(forKey: "vpn.speedTestCore.lastStart") ?? "base=unknown"
+        let line = previous + " error=" + error.localizedDescription
+        AppGroup.defaults.set(line, forKey: "vpn.speedTestCore.lastStart")
+        NSLog("[SpeedTestCore] failure: %@", line)
     }
 
     /// 切换 selector 组的当前出站。
