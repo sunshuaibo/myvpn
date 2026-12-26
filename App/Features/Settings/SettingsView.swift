@@ -14,10 +14,17 @@ struct SettingsView: View {
     @State private var importMessage: String?
     @State private var dohDraft = ""
     @State private var localDNSDraft = ""
+    @State private var dnsCommitTask: Task<Void, Never>?
+    @FocusState private var focusedDNSField: DNSField?
     @State private var showClearDataAlert = false
     @State private var isClearing = false
     @AppStorage("app.language") private var appLanguage = "system"
     @AppStorage("vpn.liveActivityEnabled") private var liveActivityEnabled = true
+
+    private enum DNSField: Hashable {
+        case doh
+        case localDNS
+    }
 
     var body: some View {
         NavigationStack {
@@ -50,6 +57,9 @@ struct SettingsView: View {
             .onAppear {
                 dohDraft = store.settings.advanced.dohURL
                 localDNSDraft = store.settings.advanced.localDNS
+            }
+            .onChange(of: focusedDNSField) { newValue in
+                if newValue == nil { scheduleDNSCommit() }
             }
             .sheet(isPresented: $showExport) {
                 textSheet(title: "导出配置", text: exportText, actionTitle: "复制") {
@@ -93,7 +103,7 @@ struct SettingsView: View {
             Button {
                 store.updateSettings { $0.routingMode = mode }
                 // 已连接时切换分流模式：自动重启隧道应用新规则（无需手动重连）。
-                Task { await tunnel.syncPreferences(restartIfConnected: true) }
+                Task { await tunnel.applyTunnelSettingsChange() }
             } label: {
                     HStack(spacing: Theme.Spacing.sm) {
                         IconTile(
@@ -146,6 +156,7 @@ struct SettingsView: View {
                     .font(Theme.Typography.caption)
                     .foregroundStyle(Theme.textPrimary)
                     .appInputStyle()
+                    .focused($focusedDNSField, equals: .doh)
                     .onSubmit { commitDNS() }
             }
             .padding(.vertical, Theme.Spacing.xxs)
@@ -161,9 +172,15 @@ struct SettingsView: View {
                     .font(Theme.Typography.caption)
                     .foregroundStyle(Theme.textPrimary)
                     .appInputStyle()
+                    .focused($focusedDNSField, equals: .localDNS)
                     .onSubmit { commitDNS() }
             }
             .padding(.vertical, Theme.Spacing.xxs)
+
+            Button("保存 DNS 设置") {
+                scheduleDNSCommit()
+            }
+            .buttonStyle(SecondaryButtonStyle())
 
             settingToggle(
                 title: "启用 IPv6",
@@ -172,7 +189,7 @@ struct SettingsView: View {
                     get: { store.settings.advanced.enableIPv6 },
                     set: { value in
                         store.updateSettings { $0.advanced.enableIPv6 = value }
-                        Task { await tunnel.syncPreferences() }
+                        Task { await tunnel.applyTunnelSettingsChange() }
                     }
                 )
             )
@@ -184,14 +201,14 @@ struct SettingsView: View {
                     get: { store.settings.advanced.bypassPrivateNetwork },
                     set: { value in
                         store.updateSettings { $0.advanced.bypassPrivateNetwork = value }
-                        Task { await tunnel.syncPreferences() }
+                        Task { await tunnel.applyTunnelSettingsChange() }
                     }
                 )
             )
         } header: {
             sectionHeader("域名解析与网络", systemImage: "network")
         } footer: {
-            Text("国外域名通过 DoH 解析，国内域名使用本地 DNS。输入完成后轻点键盘完成键保存。")
+            Text("全局/规则模式下域名默认走 DoH；开启「局域网与私有网段直连」只改变目标 IP 路由，不改变 DNS 走向。文本输入在失焦/回车/保存后约 0.9 秒应用；已连接时自动重启隧道使新设置生效。")
         }
         .listRowBackground(Theme.surface)
         .listRowSeparatorTint(Theme.divider)
@@ -469,15 +486,29 @@ struct SettingsView: View {
     // MARK: - 行为
 
     private func commitDNS() {
+        dnsCommitTask?.cancel()
+        dnsCommitTask = nil
         let doh = dohDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let local = localDNSDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        var changed = false
         store.updateSettings { settings in
-            if !doh.isEmpty { settings.advanced.dohURL = doh }
-            if !local.isEmpty { settings.advanced.localDNS = local }
+            if !doh.isEmpty, settings.advanced.dohURL != doh { settings.advanced.dohURL = doh; changed = true }
+            if !local.isEmpty, settings.advanced.localDNS != local { settings.advanced.localDNS = local; changed = true }
         }
         dohDraft = store.settings.advanced.dohURL
         localDNSDraft = store.settings.advanced.localDNS
-        Task { await tunnel.syncPreferences() }
+        guard changed else { return }
+        Task { await tunnel.applyTunnelSettingsChange() }
+    }
+
+    /// 文本输入防抖：失焦 / 保存按钮触发约 0.9 秒后提交一次；不逐字符重启。
+    private func scheduleDNSCommit() {
+        dnsCommitTask?.cancel()
+        dnsCommitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard !Task.isCancelled else { return }
+            commitDNS()
+        }
     }
 
     private func doExport() {

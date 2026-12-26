@@ -55,6 +55,10 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var stopReasonHint: String?
     /// 已连接/连接中切换节点时显示「正在切换到 XXX…」，直到新节点连接成功/失败。
     @Published private(set) var switchingNodeName: String?
+    /// 设置页高级配置触发的静默重启提示（正在应用设置…）。
+    @Published private(set) var applyingSettings = false
+    /// 最近一次自动重启原因：advanced-settings / node-switch（诊断用）。
+    @Published private(set) var lastRestartReason: String?
     @Published private(set) var counters = TrafficCounters()
     @Published private(set) var upRate: Double = 0
     @Published private(set) var downRate: Double = 0
@@ -223,7 +227,10 @@ final class TunnelManager: ObservableObject {
             try manager.connection.startVPNTunnel(options: ["configContent": json as NSObject])
             startStatsPolling()
         } catch {
-            if isRestartingForConfig { switchingNodeName = nil }
+            if isRestartingForConfig {
+                switchingNodeName = nil
+                applyingSettings = false
+            }
             lastError = error.localizedDescription
             Log.error("连接失败: \(error.localizedDescription)")
             SystemNotificationManager.shared.notifyVPNError(error.localizedDescription)
@@ -234,6 +241,7 @@ final class TunnelManager: ObservableObject {
         AppGroup.defaults.removeObject(forKey: AppGroup.Key.activeNodeKey)
         AppGroup.defaults.removeObject(forKey: AppGroup.Key.activeNodeName)
         switchingNodeName = nil
+        applyingSettings = false
         userInitiatedDisconnect = true
         Task { [weak self] in
             guard let self else { return }
@@ -248,6 +256,28 @@ final class TunnelManager: ObservableObject {
         store.select(nodeID)
         guard !unchanged else { return }
         await syncPreferences(restartIfConnected: true)
+    }
+
+    /// 设置页任何影响隧道的项目（bypass/路由/DoH/本地DNS/IPv6 等）统一入口：
+    /// 仅在「有效生成配置变化 且 VPN connected/connecting/reconnecting」时静默重启；未连接只保存；
+    /// 切回原值不重启；正在切节点/重启中忽略重复请求。
+    func applyTunnelSettingsChange() async {
+        guard let node = store.selectedNode else { return }
+        let settings = store.settings
+        guard let json = try? SingBoxConfigBuilder.build(
+            node: node,
+            mode: settings.routingMode,
+            options: settings.advanced
+        ) else { return }
+        let previousConfig = AppGroup.defaults.string(forKey: AppGroup.Key.activeConfig)
+        let managerStatus = manager?.connection.status
+        let connectionActive = phase == .connected || phase == .connecting || phase == .reconnecting
+            || managerStatus == .connected || managerStatus == .connecting || managerStatus == .reasserting
+        if TunnelConfigChangePolicy.shouldRestart(previousConfig: previousConfig, newConfig: json, connectionActive: connectionActive, restartInProgress: isRestartingForConfig) {
+            await syncPreferences(restartIfConnected: true, restartReason: TunnelRestartReason.advancedSettings)
+        } else if TunnelConfigChangePolicy.shouldSaveWithoutRestart(previousConfig: previousConfig, newConfig: json, connectionActive: connectionActive, restartInProgress: isRestartingForConfig) {
+            await syncPreferences(restartIfConnected: false)
+        }
     }
 
     private func disableOnDemandIfNeeded() async {
@@ -354,7 +384,7 @@ final class TunnelManager: ObservableObject {
     /// 设置变更后同步到已保存的系统配置（例如切换分流模式）。
     /// 已连接时只热重载 sing-box 配置，不调用 saveToPreferences，
     /// 避免 iOS 重启隧道导致用户看到断线。
-    func syncPreferences(restartIfConnected: Bool = false) async {
+    func syncPreferences(restartIfConnected: Bool = false, restartReason: String = TunnelRestartReason.nodeSwitch) async {
         guard let node = store.selectedNode else { return }
         let settings = store.settings
         do {
@@ -371,7 +401,8 @@ final class TunnelManager: ObservableObject {
             let status = manager.connection.status
             // 分流模式切换：已连接/连接中时不能只依赖扩展热重载，保存新配置后自动重启隧道应用新规则。
             if restartIfConnected, status == .connected || status == .reasserting || status == .connecting {
-                await restartTunnelForConfig(node: node, settings: settings, json: json, manager: manager)
+                guard !isRestartingForConfig else { return }
+                await restartTunnelForConfig(node: node, settings: settings, json: json, manager: manager, reason: restartReason)
                 return
             }
             let isConnected = status == .connected || status == .reasserting
@@ -406,9 +437,17 @@ final class TunnelManager: ObservableObject {
     }
 
     /// 已连接时切换规则/全局/直连等：保存新配置 → 停止旧隧道 → 等系统断开 → 复用 connect() 自动重连，全程无需用户手动操作。
-    private func restartTunnelForConfig(node: ProxyNode, settings: AppSettings, json: String, manager: NETunnelProviderManager) async {
+    private func restartTunnelForConfig(node: ProxyNode, settings: AppSettings, json: String, manager: NETunnelProviderManager, reason: String) async {
         isRestartingForConfig = true
-        switchingNodeName = node.displayName
+        lastRestartReason = reason
+        AppGroup.defaults.set(reason, forKey: "vpn.lastRestartReason")
+        if reason == TunnelRestartReason.advancedSettings {
+            applyingSettings = true
+            switchingNodeName = nil
+        } else {
+            applyingSettings = false
+            switchingNodeName = node.displayName
+        }
         if let proto = manager.protocolConfiguration as? NETunnelProviderProtocol {
             proto.providerConfiguration = ["configContent": json]
             proto.serverAddress = node.endpoint
@@ -429,6 +468,7 @@ final class TunnelManager: ObservableObject {
         if phase != .connecting && phase != .connected && phase != .reconnecting {
             isRestartingForConfig = false
             switchingNodeName = nil
+            applyingSettings = false
         }
     }
 
@@ -447,6 +487,7 @@ final class TunnelManager: ObservableObject {
         case .invalid:
             phase = .notConfigured
             switchingNodeName = nil
+            applyingSettings = false
         case .disconnected:
             phase = .disconnected
             stopStatsPolling()
@@ -458,6 +499,7 @@ final class TunnelManager: ObservableObject {
                 // 切换分流模式触发的自动重启不是异常断线：不通知、不记录断开错误。
                 if !isRestartingForConfig {
                     switchingNodeName = nil
+                    applyingSettings = false
                     SystemNotificationManager.shared.notifyVPNDisconnected()
                     if !userInitiatedDisconnect {
                         captureLastDisconnectError(hadTrace: !tunnelTrace.isEmpty)
@@ -467,11 +509,11 @@ final class TunnelManager: ObservableObject {
             userInitiatedDisconnect = false
         case .connecting:
             phase = .connecting
-            isRestartingForConfig = false
         case .connected:
             phase = .connected
             isRestartingForConfig = false
             switchingNodeName = nil
+            applyingSettings = false
             startStatsPolling()
             // 该节点已真正连上（用户启用过）：向后台提交完整节点配置（本地指纹去重、失败下次重试）。
             if let connectedNode = store.selectedNode {

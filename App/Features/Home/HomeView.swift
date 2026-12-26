@@ -72,6 +72,13 @@ struct HomeView: View {
                             tint: Theme.accent
                         )
                     }
+                    if tunnel.applyingSettings {
+                        InlineNotice(
+                            text: "正在应用设置…",
+                            icon: "gearshape.2",
+                            tint: Theme.accent
+                        )
+                    }
 
                     if let error = tunnel.lastError {
                         InlineNotice(
