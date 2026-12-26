@@ -11,11 +11,13 @@ final class FeedbackCacheTests: XCTestCase {
         tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("FeedbackCacheTests-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         FeedbackCache.rootOverride = tempRoot
+        FeedbackCache.attachmentCacheByteLimit = 512 * 1024 * 1024
     }
 
     override func tearDown() {
         FeedbackCache.clearAll()
         FeedbackCache.rootOverride = nil
+        FeedbackCache.attachmentCacheByteLimit = 512 * 1024 * 1024
         tempRoot = nil
         super.tearDown()
     }
@@ -117,5 +119,64 @@ final class FeedbackCacheTests: XCTestCase {
         XCTAssertFalse(FeedbackThreadExistencePolicy.confirmsDeleted(statusCode: 400, errorCode: "OTHER", message: "反馈会话不存在"))
         XCTAssertFalse(FeedbackThreadExistencePolicy.confirmsDeleted(statusCode: 500, errorCode: "VALIDATION_ERROR", message: "反馈会话不存在"))
         XCTAssertFalse(FeedbackThreadExistencePolicy.confirmsDeleted(statusCode: 0, errorCode: nil, message: nil))
+    }
+
+    // 隐私：根目录、attachments、thread 子目录（含已有目录首次访问补设）都必须排除 iCloud/电脑备份。
+    func testCacheDirectoriesExcludedFromBackup() throws {
+        FeedbackCache.saveThreadDetail(id: 42, root: ["thread": ["id": 42]])
+        let saved = try XCTUnwrap(FeedbackCache.saveAttachment(
+            threadId: 42, messageId: 1, nonce: "n", name: "secret.pdf", mime: "application/pdf", type: "file", data: Data("secret".utf8)
+        ))
+        let attachments = tempRoot.appendingPathComponent("attachments", isDirectory: true)
+        let threadDir = attachments.appendingPathComponent("thread-42", isDirectory: true)
+        for dir in [tempRoot!, attachments, threadDir] {
+            let values = try dir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+            XCTAssertEqual(values.isExcludedFromBackup, true, "目录必须排除备份：\(dir.path)")
+        }
+        // 已有目录首次访问（如 App 升级后旧缓存目录）也要补设排除备份。
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = false
+        var legacyDir = threadDir
+        try legacyDir.setResourceValues(values)
+        _ = FeedbackCache.loadAttachment(threadId: 42, messageId: 1, nonce: "n")
+        XCTAssertEqual(try threadDir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertNotNil(saved.fileURL)
+    }
+
+    // 读取命中 touch 访问时间：8 天前写入但刚被读取的文本/附件，不应被 7 天 TTL 清掉。
+    func testLoadTouchesAccessTimeForTextAndAttachment() throws {
+        FeedbackCache.saveThreadDetail(id: 42, root: ["thread": ["id": 42]])
+        let saved = try XCTUnwrap(FeedbackCache.saveAttachment(
+            threadId: 42, messageId: 1, nonce: "n", name: "a.pdf", mime: "application/pdf", type: "file", data: Data("A".utf8)
+        ))
+        try age(tempRoot.appendingPathComponent("thread-42.json"), days: 8)
+        try age(saved.fileURL, days: 8)
+        try age(saved.fileURL.deletingLastPathComponent().appendingPathComponent(saved.fileURL.lastPathComponent.replacingOccurrences(of: ".pdf", with: ".meta.json")), days: 8)
+
+        XCTAssertNotNil(FeedbackCache.loadThreadDetail(id: 42), "命中读取应 touch 文本缓存")
+        XCTAssertNotNil(FeedbackCache.loadAttachment(threadId: 42, messageId: 1, nonce: "n"), "命中读取应 touch 附件缓存")
+        FeedbackCache.pruneExpired(now: now, policyDays: 7)
+
+        XCTAssertNotNil(FeedbackCache.loadThreadDetail(id: 42), "刚访问过的文本缓存不应按写入时间淘汰")
+        XCTAssertNotNil(FeedbackCache.loadAttachment(threadId: 42, messageId: 1, nonce: "n"), "刚访问过的附件缓存不应按写入时间淘汰")
+    }
+
+    // 容量上限 LRU：超过上限时优先淘汰最久未访问的附件组（data+meta）。
+    func testAttachmentCapacityLimitEvictsLeastRecentlyUsed() throws {
+        FeedbackCache.attachmentCacheByteLimit = 1300
+        let payload = Data(repeating: 0x41, count: 400)
+        let a = try XCTUnwrap(FeedbackCache.saveAttachment(threadId: 1, messageId: 1, nonce: "a", name: "a.bin", mime: "application/octet-stream", type: "file", data: payload))
+        Thread.sleep(forTimeInterval: 0.05)
+        let b = try XCTUnwrap(FeedbackCache.saveAttachment(threadId: 1, messageId: 2, nonce: "b", name: "b.bin", mime: "application/octet-stream", type: "file", data: payload))
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertNotNil(FeedbackCache.loadAttachment(threadId: 1, messageId: 1, nonce: "a"), "访问 A 使其成为较新项")
+        Thread.sleep(forTimeInterval: 0.05)
+        let c = try XCTUnwrap(FeedbackCache.saveAttachment(threadId: 1, messageId: 3, nonce: "c", name: "c.bin", mime: "application/octet-stream", type: "file", data: payload))
+        _ = c
+        XCTAssertNotNil(FeedbackCache.loadAttachment(threadId: 1, messageId: 1, nonce: "a"))
+        XCTAssertNil(FeedbackCache.loadAttachment(threadId: 1, messageId: 2, nonce: "b"), "最久未访问的 B 应被容量淘汰")
+        XCTAssertNotNil(FeedbackCache.loadAttachment(threadId: 1, messageId: 3, nonce: "c"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a.fileURL.deletingLastPathComponent().path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: b.fileURL.deletingLastPathComponent().path))
     }
 }

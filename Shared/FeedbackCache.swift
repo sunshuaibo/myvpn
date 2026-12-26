@@ -13,6 +13,8 @@ public enum FeedbackCache {
 
     /// 单元测试可注入独立临时目录，避免污染模拟器真实缓存（生产保持 nil）。
     static var rootOverride: URL?
+    /// 附件持久缓存总容量上限（默认 512MB）；超限按最近访问时间（LRU）淘汰最旧附件。
+    static var attachmentCacheByteLimit: Int = 512 * 1024 * 1024
 
     private static var rootURL: URL {
         if let rootOverride { return rootOverride }
@@ -30,8 +32,36 @@ public enum FeedbackCache {
     }
 
     private static func fileURL(_ name: String) -> URL { rootURL.appendingPathComponent(name) }
-    private static func ensureDirectory() {
-        try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+
+    /// 反馈缓存位于 Application Support，默认会进 iCloud/电脑备份；根目录、attachments 及每个 thread 子目录都必须排除备份，
+    /// 避免 E2EE 解密后的明文离开本机。
+    private static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+    }
+
+    private static func ensureDirectory(_ url: URL) {
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        excludeFromBackup(url)
+    }
+
+    private static func ensureExcludedIfExists(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        excludeFromBackup(url)
+    }
+
+    /// 对已存在的根目录/附件目录首次访问时补设排除备份（不同层级都设置，确保新建子目录也受保护）。
+    private static func ensureBaseExclusions() {
+        ensureExcludedIfExists(rootURL)
+        ensureExcludedIfExists(attachmentsRoot)
+    }
+
+    /// 读取命中时 touch 最近访问时间，使 TTL 按「未访问」而不是「首次写入」淘汰。
+    private static func touch(_ url: URL, at date: Date = Date()) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
     }
 
     // MARK: - 文本/会话列表缓存
@@ -39,16 +69,21 @@ public enum FeedbackCache {
     private static func save(_ root: [String: Any], name: String) {
         // UI 测试/演示模式不落盘缓存（避免测试间互相污染）。
         guard !RuntimeEnvironment.isUITesting else { return }
-        ensureDirectory()
+        ensureDirectory(rootURL)
         let wrapper: [String: Any] = ["savedAt": Date().timeIntervalSince1970, "payload": root]
         guard let data = try? JSONSerialization.data(withJSONObject: wrapper) else { return }
-        try? data.write(to: fileURL(name), options: .atomic)
+        let target = fileURL(name)
+        try? data.write(to: target, options: .atomic)
+        excludeFromBackup(target)
     }
 
     private static func load(name: String) -> [String: Any]? {
-        guard let data = try? Data(contentsOf: fileURL(name)),
+        ensureBaseExclusions()
+        let url = fileURL(name)
+        guard let data = try? Data(contentsOf: url),
               let wrapper = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let payload = wrapper["payload"] as? [String: Any] else { return nil }
+        touch(url)
         return payload
     }
 
@@ -67,11 +102,14 @@ public enum FeedbackCache {
         let dir = attachmentsRoot
         if let remaining = try? FileManager.default.contentsOfDirectory(atPath: dir.path), remaining.isEmpty {
             try? FileManager.default.removeItem(at: dir)
+        } else {
+            ensureExcludedIfExists(dir)
         }
     }
 
     /// 当前本地磁盘存在缓存（文本详情或附件）的 threadId 集合。
     public static func cachedThreadIDs() -> Set<Int> {
+        ensureBaseExclusions()
         var ids = Set<Int>()
         let fm = FileManager.default
         if let names = try? fm.contentsOfDirectory(atPath: rootURL.path) {
@@ -129,15 +167,27 @@ public enum FeedbackCache {
         guard threadId > 0, messageId > 0, !data.isEmpty else { return nil }
         let dir = threadAttachmentsDir(threadId)
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            ensureDirectory(rootURL)
+            ensureDirectory(attachmentsRoot)
+            ensureDirectory(dir)
             let base = attachmentBaseName(threadId: threadId, messageId: messageId, nonce: nonce)
             let ext = safeExtension(type: type, mime: mime, name: name)
             let dataURL = dir.appendingPathComponent("\(base).\(ext)")
             let metaURL = dir.appendingPathComponent("\(base).meta.json")
-            try data.write(to: dataURL, options: .atomic)
+            // 解密后的明文附件写入时即使用完全文件保护（设备锁定时不可读取），且文件/目录排除 iCloud 备份。
+            // 模拟器不实现数据保护，保持原子写；真机编译分支始终 .completeFileProtection。
+#if targetEnvironment(simulator)
+            let writeOptions: Data.WritingOptions = [.atomic]
+#else
+            let writeOptions: Data.WritingOptions = [.atomic, .completeFileProtection]
+#endif
+            try data.write(to: dataURL, options: writeOptions)
             let meta: [String: Any] = ["name": name, "mime": mime, "type": type, "file": dataURL.lastPathComponent]
             let metaData = try JSONSerialization.data(withJSONObject: meta)
-            try metaData.write(to: metaURL, options: .atomic)
+            try metaData.write(to: metaURL, options: writeOptions)
+            excludeFromBackup(dataURL)
+            excludeFromBackup(metaURL)
+            enforceAttachmentCapacityLimit()
             return CachedAttachment(name: name, mime: mime, type: type, data: data, fileURL: dataURL)
         } catch {
             return nil
@@ -147,7 +197,9 @@ public enum FeedbackCache {
     /// 读取本地持久附件缓存；不存在/损坏返回 nil（调用方再走网络下载/解密）。
     public static func loadAttachment(threadId: Int, messageId: Int, nonce: String) -> CachedAttachment? {
         guard threadId > 0, messageId > 0 else { return nil }
+        ensureBaseExclusions()
         let dir = threadAttachmentsDir(threadId)
+        ensureExcludedIfExists(dir)
         let base = attachmentBaseName(threadId: threadId, messageId: messageId, nonce: nonce)
         let metaURL = dir.appendingPathComponent("\(base).meta.json")
         guard let metaData = try? Data(contentsOf: metaURL),
@@ -159,7 +211,66 @@ public enum FeedbackCache {
               let type = meta["type"] as? String else { return nil }
         let dataURL = dir.appendingPathComponent(fileName)
         guard let data = try? Data(contentsOf: dataURL), !data.isEmpty else { return nil }
+        // LRU：命中读取时刷新元数据/数据的最近访问时间，TTL 按未访问天数清理。
+        let now = Date()
+        touch(metaURL, at: now)
+        touch(dataURL, at: now)
         return CachedAttachment(name: name, mime: mime, type: type, data: data, fileURL: dataURL)
+    }
+
+    private static func cleanupEmptyAttachmentDirectories() {
+        let fm = FileManager.default
+        guard let dirs = try? fm.contentsOfDirectory(at: attachmentsRoot, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return }
+        for dir in dirs {
+            let remaining = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            if remaining.isEmpty { try? fm.removeItem(at: dir) }
+        }
+        if let remaining = try? fm.contentsOfDirectory(atPath: attachmentsRoot.path), remaining.isEmpty {
+            try? fm.removeItem(at: attachmentsRoot)
+        }
+    }
+
+    /// 512MB（可配置）容量上限：把每个附件的 data+meta 视为一组，按最近访问时间淘汰最旧组。
+    static func enforceAttachmentCapacityLimit() {
+        let fm = FileManager.default
+        let limit = max(attachmentCacheByteLimit, 0)
+        ensureExcludedIfExists(attachmentsRoot)
+        guard let enumerator = fm.enumerator(at: attachmentsRoot, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey], options: []) else { return }
+        struct AttachmentGroup {
+            var urls: [URL] = []
+            var size: Int = 0
+            var lastAccess: Date = .distantPast
+        }
+        var groups: [String: AttachmentGroup] = [:]
+        var total = 0
+        for case let url as URL in enumerator {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+                  values.isRegularFile == true else { continue }
+            let size = values.fileSize ?? 0
+            let date = values.contentModificationDate ?? .distantPast
+            let name = url.lastPathComponent
+            let base: String
+            if name.hasSuffix(".meta.json") {
+                base = String(name.dropLast(".meta.json".count))
+            } else {
+                base = (name as NSString).deletingPathExtension
+            }
+            let key = url.deletingLastPathComponent().path + "/" + base
+            var group = groups[key] ?? AttachmentGroup()
+            group.urls.append(url)
+            group.size += size
+            group.lastAccess = max(group.lastAccess, date)
+            groups[key] = group
+            total += size
+        }
+        guard total > limit else { return }
+        var remaining = total
+        for group in groups.values.sorted(by: { $0.lastAccess < $1.lastAccess }) {
+            if remaining <= limit { break }
+            for url in group.urls { try? fm.removeItem(at: url) }
+            remaining -= group.size
+        }
+        cleanupEmptyAttachmentDirectories()
     }
 
     // MARK: - 清理
@@ -167,29 +278,34 @@ public enum FeedbackCache {
     /// 按后台配置的 feedbackClientCacheDays 清理本地缓存（文本 + 附件递归）；0 表示永久保留。
     /// `policyDays` 仅供单元测试注入，生产调用不传即实时读取 client-config 缓存值。
     public static func pruneExpired(now: Date = Date(), policyDays: Int? = nil) {
+        ensureBaseExclusions()
         let days = policyDays ?? FeedbackClientConfig.clientCacheDays
-        guard days > 0 else { return }
-        let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
         let fm = FileManager.default
-        guard let enumerator = fm.enumerator(at: rootURL, includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey], options: []) else { return }
-        var staleFiles: [URL] = []
-        var directories: [URL] = []
-        for case let url as URL in enumerator {
-            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey]) else { continue }
-            if values.isDirectory == true {
-                directories.append(url)
-                continue
-            }
-            if let modified = values.contentModificationDate, modified < cutoff {
-                staleFiles.append(url)
+        if days > 0 {
+            let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
+            if let enumerator = fm.enumerator(at: rootURL, includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey], options: []) {
+                var staleFiles: [URL] = []
+                var directories: [URL] = []
+                for case let url as URL in enumerator {
+                    guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey]) else { continue }
+                    if values.isDirectory == true {
+                        directories.append(url)
+                        continue
+                    }
+                    if let modified = values.contentModificationDate, modified < cutoff {
+                        staleFiles.append(url)
+                    }
+                }
+                for url in staleFiles { try? fm.removeItem(at: url) }
+                // 自底向上删除空目录（例如某 thread 的附件全部过期后）。
+                for dir in directories.sorted(by: { $0.path.count > $1.path.count }) {
+                    let remaining = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+                    if remaining.isEmpty { try? fm.removeItem(at: dir) }
+                }
             }
         }
-        for url in staleFiles { try? fm.removeItem(at: url) }
-        // 自底向上删除空目录（例如某 thread 的附件全部过期后）。
-        for dir in directories.sorted(by: { $0.path.count > $1.path.count }) {
-            let remaining = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
-            if remaining.isEmpty { try? fm.removeItem(at: dir) }
-        }
+        // 即使 TTL=0（永久），附件缓存仍遵守容量上限（LRU）；超限淘汰最久未访问的附件。
+        enforceAttachmentCapacityLimit()
     }
 
     public static func clearAll() { try? FileManager.default.removeItem(at: rootURL) }
