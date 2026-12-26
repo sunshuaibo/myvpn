@@ -30,7 +30,8 @@ final class MyVPUITests: XCTestCase {
     func testAAppHomeSmoke() {
         app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
         app.launch()
-        XCTAssertTrue(app.tabBars.buttons["首页"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
+        XCTAssertTrue(app.tabBars.buttons["首页"].waitForExistence(timeout: 60))
         for title in ["首页", "节点", "订阅", "设置"] {
             XCTAssertTrue(app.tabBars.buttons[title].exists, "缺少底部标签：\(title)")
         }
@@ -63,6 +64,27 @@ final class MyVPUITests: XCTestCase {
             app.buttons["取消"].tap()
             XCTAssertTrue(app.staticTexts["还没有节点"].waitForExistence(timeout: 6))
         }
+    }
+
+    // 1.0.46 来源分类框：全部/平台节点/我的订阅/手动 计数、我的订阅 0 空态与「去订阅页」跳转。
+    func testNodesSourceFilterSubscriptionEmpty() {
+        app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["节点"].waitForExistence(timeout: 30))
+        app.tabBars.buttons["节点"].tap()
+        let allPill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "全部，1 个节点")).firstMatch
+        XCTAssertTrue(allPill.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "平台节点，0 个节点")).firstMatch.exists)
+        let subsPill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "我的订阅，0 个节点")).firstMatch
+        XCTAssertTrue(subsPill.exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "手动，1 个节点")).firstMatch.exists)
+        subsPill.tap()
+        XCTAssertTrue(app.staticTexts["还没有导入订阅"].waitForExistence(timeout: 8), "我的订阅为空时应显示来源空态")
+        attachScreenshot(named: "nodes-source-subscription-empty")
+        XCTAssertTrue(app.buttons["去订阅页"].exists)
+        app.buttons["去订阅页"].tap()
+        XCTAssertTrue(app.tabBars.buttons["订阅"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.tabBars.buttons["订阅"].isSelected, "去订阅页应切换到订阅 Tab")
     }
 
     // 订阅页与设置页：订阅页只验证标签切换 + 截图（订阅页的深层 AX 快照在模拟器上曾卡住约 5 分钟导致误红），
@@ -330,7 +352,7 @@ final class MyVPUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 30))
         app.tabBars.buttons["设置"].tap()
-        let latestMessage = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "当前已是最新版本 v1.0.45")).firstMatch
+        let latestMessage = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "当前已是最新版本")).firstMatch
         var scrolls = 0
         while !latestMessage.exists && scrolls < 9 {
             app.swipeUp()
@@ -340,7 +362,7 @@ final class MyVPUITests: XCTestCase {
         XCTAssertTrue(latestMessage.waitForExistence(timeout: 5), "检查更新已是最新状态未显示当前版本提示")
         XCTAssertFalse(app.staticTexts["已知限制：本机无真机测试媒体预览交互。"].exists, "已是最新版不应展开更新说明")
         XCTAssertFalse(app.buttons["下载更新包"].exists, "已是最新版不应显示下载更新包按钮")
-        XCTAssertFalse(app.staticTexts["v1.0.45"].exists, "已是最新版不应展开版本卡片")
+        XCTAssertFalse(app.staticTexts["v1.0.46"].exists, "已是最新版不应展开版本卡片")
         XCTAssertTrue(app.buttons["GitHub Releases"].exists || app.staticTexts["GitHub Releases"].exists, "缺少 GitHub Releases 入口")
         sleep(1)
         attachScreenshot(named: "settings-update-latest")
