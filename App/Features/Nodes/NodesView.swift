@@ -348,6 +348,7 @@ struct NodesView: View {
         case .hysteria2: return Theme.warning
         case .trojan: return Theme.download
         case .shadowsocks: return Theme.upload
+        case .anytls: return Color(red: 0.62, green: 0.56, blue: 1.0)
         }
     }
 
@@ -358,6 +359,7 @@ struct NodesView: View {
         case .hysteria2: return "H2"
         case .trojan: return "TR"
         case .shadowsocks: return "SS"
+        case .anytls: return "AT"
         }
     }
 

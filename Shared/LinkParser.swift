@@ -13,12 +13,18 @@ public enum LinkParser {
         var nodes: [ProxyNode] = []
         var failed: [String] = []
 
-        if ClashConfigParser.looksLikeClash(blob) {
-            let clash = ClashConfigParser.parse(blob)
-            if !clash.nodes.isEmpty { return clash }
+        // 先处理 Base64 包裹的整段订阅（可能包含 sing-box JSON / Clash YAML / 分享链接）。
+        let expanded = expandBase64IfNeeded(blob)
+        let trimmedExpanded = expanded.trimmingCharacters(in: .whitespacesAndNewlines)
+        if SingBoxConfigParser.looksLikeSingBox(trimmedExpanded) {
+            return SingBoxConfigParser.parse(trimmedExpanded)
+        }
+        if ClashConfigParser.looksLikeClash(expanded) {
+            let clash = ClashConfigParser.parse(expanded)
+            if !clash.nodes.isEmpty || !clash.failed.isEmpty { return clash }
         }
 
-        let text = expandBase64IfNeeded(blob)
+        let text = expanded
         let lines = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -100,6 +106,9 @@ public enum LinkParser {
         case "ss":
             return buildShadowsocks(userinfo: userinfo, host: host, port: port, query: query,
                                     remark: displayRemark, name: nodeName, raw: line)
+        case "anytls":
+            return buildAnyTLS(userinfo: userinfo, host: host, port: port, query: query,
+                               remark: displayRemark, name: nodeName, raw: line)
         default:
             return nil
         }
@@ -258,6 +267,28 @@ public enum LinkParser {
         return node
     }
 
+    private static func buildAnyTLS(userinfo: String, host: String, port: Int,
+                                    query: [String: String], remark: String?,
+                                    name: String, raw: String) -> ProxyNode? {
+        guard !userinfo.isEmpty else { return nil }
+        let security = (query["security"] ?? "tls").lowercased()
+        let isReality = security == "reality"
+        var node = ProxyNode(
+            name: name, proto: .anytls, server: host, port: port,
+            tlsEnabled: true, password: userinfo
+        )
+        node.sni = nonEmpty(query["sni"]) ?? nonEmpty(query["peer"]) ?? nonEmpty(query["host"])
+        node.fingerprint = nonEmpty(query["fp"]) ?? (isReality ? "chrome" : nil)
+        node.allowInsecure = (query["allowinsecure"] == "1" || query["insecure"] == "1")
+        node.alpn = nonEmpty(query["alpn"])?.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        node.realityEnabled = isReality
+        node.publicKey = nonEmpty(query["pbk"])
+        node.shortID = nonEmpty(query["sid"])
+        node.remark = remark
+        node.rawLink = raw
+        return node
+    }
+
     // MARK: - 工具
 
     private static func nonEmpty(_ value: String?) -> String? {
@@ -332,10 +363,14 @@ public enum LinkParser {
     static func expandBase64IfNeeded(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return text }
-        // 已经含链接协议头，直接返回
-        if trimmed.contains("://") { return text }
-        guard let decoded = base64Decode(trimmed), decoded.contains("://") else { return text }
-        return decoded
+        // 已经是明文分享链接 / sing-box JSON / Clash YAML，直接返回，避免误当 Base64 解码。
+        if trimmed.contains("://") || trimmed.hasPrefix("{") || ClashConfigParser.looksLikeClash(trimmed) { return text }
+        guard let decoded = base64Decode(trimmed) else { return text }
+        let decodedTrimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        if decoded.contains("://") || decodedTrimmed.hasPrefix("{") || ClashConfigParser.looksLikeClash(decoded) {
+            return decoded
+        }
+        return text
     }
 
     static func base64Decode(_ string: String) -> String? {

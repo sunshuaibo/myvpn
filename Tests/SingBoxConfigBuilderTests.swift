@@ -303,6 +303,59 @@ final class SingBoxConfigBuilderTests: XCTestCase {
         XCTAssertNil(proxy["tls"])
     }
 
+    func testAnyTLSOutboundWithTLSFields() throws {
+        let node = ProxyNode(
+            name: "a", proto: .anytls, server: "1.2.3.4", port: 443,
+            tlsEnabled: false, sni: "any.example.com", fingerprint: "chrome",
+            alpn: ["h2", "http/1.1"], allowInsecure: true, password: "pw"
+        )
+        let config = try build(node, .global)
+        let outbounds = try XCTUnwrap(config["outbounds"] as? [[String: Any]])
+        let proxy = try XCTUnwrap(outbounds.first { $0["tag"] as? String == "proxy" })
+        XCTAssertEqual(proxy["type"] as? String, "anytls")
+        XCTAssertEqual(proxy["server"] as? String, "1.2.3.4")
+        XCTAssertEqual(proxy["server_port"] as? Int, 443)
+        XCTAssertEqual(proxy["password"] as? String, "pw")
+        let tls = try XCTUnwrap(proxy["tls"] as? [String: Any])
+        XCTAssertEqual(tls["enabled"] as? Bool, true)
+        XCTAssertEqual(tls["server_name"] as? String, "any.example.com")
+        XCTAssertEqual(tls["insecure"] as? Bool, true)
+        XCTAssertEqual(tls["alpn"] as? [String], ["h2", "http/1.1"])
+        let utls = try XCTUnwrap(tls["utls"] as? [String: Any])
+        XCTAssertEqual(utls["enabled"] as? Bool, true)
+        XCTAssertEqual(utls["fingerprint"] as? String, "chrome")
+    }
+
+    func testHysteria2BandwidthAndHTTPUpgradeTransport() throws {
+        let hy = ProxyNode(
+            name: "h", proto: .hysteria2, server: "1.2.3.4", port: 443,
+            tlsEnabled: true, password: "pw", upMbps: 100, downMbps: 500
+        )
+        let hyConfig = try build(hy, .global)
+        let hyOutbounds = try XCTUnwrap(hyConfig["outbounds"] as? [[String: Any]])
+        let hyProxy = try XCTUnwrap(hyOutbounds.first { $0["tag"] as? String == "proxy" })
+        XCTAssertEqual(hyProxy["up_mbps"] as? Int, 100)
+        XCTAssertEqual(hyProxy["down_mbps"] as? Int, 500)
+
+        let vless = ProxyNode(
+            name: "u", proto: .vless, server: "1.2.3.4", port: 443,
+            uuid: "uuid", network: "httpupgrade", tlsEnabled: true,
+            path: "/upgrade", host: "cdn.example.com"
+        )
+        let vConfig = try build(vless, .global)
+        let vOutbounds = try XCTUnwrap(vConfig["outbounds"] as? [[String: Any]])
+        let vProxy = try XCTUnwrap(vOutbounds.first { $0["tag"] as? String == "proxy" })
+        let transport = try XCTUnwrap(vProxy["transport"] as? [String: Any])
+        XCTAssertEqual(transport["type"] as? String, "httpupgrade")
+        XCTAssertEqual(transport["path"] as? String, "/upgrade")
+        XCTAssertEqual(transport["host"] as? String, "cdn.example.com")
+    }
+
+    func testAnyTLSMissingPasswordThrows() {
+        let node = ProxyNode(name: "bad-any", proto: .anytls, server: "1.2.3.4", port: 443, tlsEnabled: true)
+        XCTAssertThrowsError(try SingBoxConfigBuilder.build(node: node, mode: .rule, options: options()))
+    }
+
     // MARK: - 非法输入
 
     func testInvalidNodeThrows() {

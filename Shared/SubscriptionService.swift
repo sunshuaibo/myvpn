@@ -20,6 +20,8 @@ public struct SubscriptionResult {
     public let nodes: [ProxyNode]
     public let title: String?
     public let rawText: String
+    /// 被跳过的策略组/不支持的协议名称（用于「成功导入 N 个节点，跳过 M 条不支持的」提示）。
+    public let skipped: [String]
 }
 
 /// 拉取订阅并解析为节点列表。仅做一次性 GET，不附带任何标识信息。
@@ -57,7 +59,8 @@ public enum SubscriptionService {
         return SubscriptionResult(
             nodes: parsed.nodes,
             title: extractTitle(from: text),
-            rawText: text
+            rawText: text,
+            skipped: parsed.failed
         )
     }
 

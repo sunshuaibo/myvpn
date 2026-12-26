@@ -278,7 +278,11 @@ struct SubscriptionsView: View {
                     profileTitle: result.title
                 ))
                 store.updateSettings { $0.subscriptionURL = url }
-                successMessage = "已更新 \(result.nodes.count) 个节点"
+                if result.skipped.isEmpty {
+                    successMessage = "已更新 \(result.nodes.count) 个节点"
+                } else {
+                    successMessage = "成功导入 \(result.nodes.count) 个节点，跳过 \(result.skipped.count) 条不支持的"
+                }
                 isRefreshing = false
                 await tunnel.syncPreferences()
             } catch {

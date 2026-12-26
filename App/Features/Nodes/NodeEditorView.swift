@@ -46,7 +46,7 @@ struct NodeEditorView: View {
                             .disabled(pasteLink.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 } footer: {
-                    Text("支持 vless:// / vmess:// / trojan:// / hysteria2:// / ss://")
+                    Text("支持 vless:// / vmess:// / trojan:// / hysteria2:// / ss:// / anytls://")
                 }
 
                 Section("基本信息") {
@@ -101,6 +101,24 @@ struct NodeEditorView: View {
                         TextField("uTLS 指纹（chrome / safari / firefox）", text: Binding(
                             get: { draft.fingerprint ?? "" },
                             set: { draft.fingerprint = $0.isEmpty ? nil : $0 }
+                        ))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    }
+
+                    if draft.proto == .anytls {
+                        TextField("uTLS 指纹（chrome / safari / firefox）", text: Binding(
+                            get: { draft.fingerprint ?? "" },
+                            set: { draft.fingerprint = $0.isEmpty ? nil : $0 }
+                        ))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        TextField("ALPN（逗号分隔，如 h2,http/1.1）", text: Binding(
+                            get: { (draft.alpn ?? []).joined(separator: ",") },
+                            set: { value in
+                                let items = value.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                                draft.alpn = items.isEmpty ? nil : items
+                            }
                         ))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -171,7 +189,7 @@ struct NodeEditorView: View {
                 if draft.port == 0 || draft.port == ProxyProtocol.vless.defaultPort {
                     draft.port = newValue.defaultPort
                 }
-                if newValue == .hysteria2 {
+                if newValue == .hysteria2 || newValue == .anytls {
                     draft.tlsEnabled = true
                     draft.realityEnabled = false
                 }
@@ -226,7 +244,7 @@ struct NodeEditorView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             }
-        case .trojan, .hysteria2:
+        case .trojan, .hysteria2, .anytls:
             Section(draft.proto.displayName) {
                 TextField("密码", text: Binding(
                     get: { draft.password ?? "" },
@@ -247,6 +265,16 @@ struct NodeEditorView: View {
                     ))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    TextField("上行 Mbps（可选）", value: Binding(
+                        get: { draft.upMbps ?? 0 },
+                        set: { draft.upMbps = $0 > 0 ? $0 : nil }
+                    ), format: .number)
+                    .keyboardType(.numberPad)
+                    TextField("下行 Mbps（可选）", value: Binding(
+                        get: { draft.downMbps ?? 0 },
+                        set: { draft.downMbps = $0 > 0 ? $0 : nil }
+                    ), format: .number)
+                    .keyboardType(.numberPad)
                 }
             }
         case .shadowsocks:
@@ -303,7 +331,7 @@ struct NodeEditorView: View {
         switch node.proto {
         case .vless: return "请填写 UUID"
         case .vmess: return "请填写 UUID"
-        case .trojan, .hysteria2: return "请填写密码"
+        case .trojan, .hysteria2, .anytls: return "请填写密码"
         case .shadowsocks: return "请填写加密方式和密码"
         }
     }

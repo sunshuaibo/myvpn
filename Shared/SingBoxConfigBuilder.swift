@@ -272,6 +272,8 @@ public enum SingBoxConfigBuilder {
             return try makeHysteria2(node)
         case .shadowsocks:
             return try makeShadowsocks(node)
+        case .anytls:
+            return try makeAnyTLS(node)
         }
     }
 
@@ -357,6 +359,8 @@ public enum SingBoxConfigBuilder {
         if let password = node.password, !password.isEmpty {
             outbound["password"] = password
         }
+        if let up = node.upMbps, up > 0 { outbound["up_mbps"] = up }
+        if let down = node.downMbps, down > 0 { outbound["down_mbps"] = down }
         var nodeWithTLS = node
         nodeWithTLS.tlsEnabled = true
         if let tls = makeTLS(nodeWithTLS) {
@@ -389,6 +393,26 @@ public enum SingBoxConfigBuilder {
         ]
     }
 
+    /// AnyTLS 出站（sing-box 原生支持 anytls）：必须启用 TLS，字段为 password + tls。
+    private static func makeAnyTLS(_ node: ProxyNode) throws -> [String: Any] {
+        guard let password = node.password, !password.isEmpty else {
+            throw SingBoxConfigError.invalidNode("AnyTLS 缺少密码")
+        }
+        var outbound: [String: Any] = [
+            "type": "anytls",
+            "tag": "proxy",
+            "server": node.server,
+            "server_port": node.port,
+            "password": password,
+        ]
+        var nodeWithTLS = node
+        nodeWithTLS.tlsEnabled = true
+        if let tls = makeTLS(nodeWithTLS) {
+            outbound["tls"] = tls
+        }
+        return outbound
+    }
+
     private static func makeTLS(_ node: ProxyNode) -> [String: Any]? {
         guard node.tlsEnabled || node.realityEnabled else { return nil }
         var tls: [String: Any] = ["enabled": true]
@@ -403,6 +427,9 @@ public enum SingBoxConfigBuilder {
                 "enabled": true,
                 "fingerprint": fingerprint,
             ]
+        }
+        if let alpn = node.alpn, !alpn.isEmpty {
+            tls["alpn"] = alpn
         }
         if node.realityEnabled {
             var reality: [String: Any] = ["enabled": true]
@@ -443,6 +470,11 @@ public enum SingBoxConfigBuilder {
             if let path = node.path, !path.isEmpty {
                 transport["path"] = path
             }
+            return transport
+        case "httpupgrade":
+            var transport: [String: Any] = ["type": "httpupgrade"]
+            if let host = node.host, !host.isEmpty { transport["host"] = host }
+            if let path = node.path, !path.isEmpty { transport["path"] = path }
             return transport
         default:
             return nil

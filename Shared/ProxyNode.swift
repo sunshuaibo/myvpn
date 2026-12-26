@@ -7,6 +7,7 @@ public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable, Sendable
     case hysteria2
     case trojan
     case shadowsocks
+    case anytls
 
     public var id: String { rawValue }
 
@@ -17,13 +18,14 @@ public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable, Sendable
         case .hysteria2: return "Hysteria2"
         case .trojan: return "Trojan"
         case .shadowsocks: return "Shadowsocks"
+        case .anytls: return "AnyTLS"
         }
     }
 
     /// 默认端口
     public var defaultPort: Int {
         switch self {
-        case .vless, .vmess, .trojan, .hysteria2: return 443
+        case .vless, .vmess, .trojan, .hysteria2, .anytls: return 443
         case .shadowsocks: return 8388
         }
     }
@@ -49,6 +51,8 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
     public var sni: String?
     /// uTLS 指纹：chrome / safari / firefox / randomized ...
     public var fingerprint: String?
+    /// TLS ALPN（如 ["h2", "http/1.1"]），sing-box tls.alpn / Clash alpn。
+    public var alpn: [String]?
     public var allowInsecure: Bool
 
     // Reality
@@ -65,6 +69,9 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
     /// Hysteria2 混淆
     public var obfs: String?
     public var obfsPassword: String?
+    /// Hysteria2 带宽（Mbps，可选）；对应 sing-box up_mbps/down_mbps 与 Clash up/down。
+    public var upMbps: Int?
+    public var downMbps: Int?
 
     // WS / gRPC 传输层
     public var path: String?
@@ -91,6 +98,7 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         tlsEnabled: Bool = true,
         sni: String? = nil,
         fingerprint: String? = nil,
+        alpn: [String]? = nil,
         allowInsecure: Bool = false,
         realityEnabled: Bool = false,
         publicKey: String? = nil,
@@ -101,6 +109,8 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         vmessSecurity: String? = nil,
         obfs: String? = nil,
         obfsPassword: String? = nil,
+        upMbps: Int? = nil,
+        downMbps: Int? = nil,
         path: String? = nil,
         host: String? = nil,
         serviceName: String? = nil,
@@ -121,6 +131,7 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         self.tlsEnabled = tlsEnabled
         self.sni = sni
         self.fingerprint = fingerprint
+        self.alpn = alpn
         self.allowInsecure = allowInsecure
         self.realityEnabled = realityEnabled
         self.publicKey = publicKey
@@ -131,6 +142,8 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         self.vmessSecurity = vmessSecurity
         self.obfs = obfs
         self.obfsPassword = obfsPassword
+        self.upMbps = upMbps
+        self.downMbps = downMbps
         self.path = path
         self.host = host
         self.serviceName = serviceName
@@ -155,6 +168,7 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         tlsEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .tlsEnabled)) ?? true
         sni = try? c.decodeIfPresent(String.self, forKey: .sni)
         fingerprint = try? c.decodeIfPresent(String.self, forKey: .fingerprint)
+        alpn = try? c.decodeIfPresent([String].self, forKey: .alpn)
         allowInsecure = (try? c.decodeIfPresent(Bool.self, forKey: .allowInsecure)) ?? false
         realityEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .realityEnabled)) ?? false
         publicKey = try? c.decodeIfPresent(String.self, forKey: .publicKey)
@@ -165,6 +179,8 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         vmessSecurity = try? c.decodeIfPresent(String.self, forKey: .vmessSecurity)
         obfs = try? c.decodeIfPresent(String.self, forKey: .obfs)
         obfsPassword = try? c.decodeIfPresent(String.self, forKey: .obfsPassword)
+        upMbps = try? c.decodeIfPresent(Int.self, forKey: .upMbps)
+        downMbps = try? c.decodeIfPresent(Int.self, forKey: .downMbps)
         path = try? c.decodeIfPresent(String.self, forKey: .path)
         host = try? c.decodeIfPresent(String.self, forKey: .host)
         serviceName = try? c.decodeIfPresent(String.self, forKey: .serviceName)
@@ -190,7 +206,7 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
     /// 刷新列表仍可据此匹配回同一台线路，保留当前选中并更新显示名。
     public var selectionIdentity: String {
         var parts: [String] = []
-        parts.reserveCapacity(23)
+        parts.reserveCapacity(26)
         parts.append(proto.rawValue)
         parts.append(server.lowercased())
         parts.append(String(port))
@@ -203,6 +219,7 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         parts.append(String(tlsEnabled))
         parts.append(sni ?? "")
         parts.append(fingerprint ?? "")
+        parts.append((alpn ?? []).joined(separator: ","))
         parts.append(String(allowInsecure))
         parts.append(String(realityEnabled))
         parts.append(publicKey ?? "")
@@ -211,6 +228,8 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         parts.append(vmessSecurity ?? "")
         parts.append(obfs ?? "")
         parts.append(obfsPassword ?? "")
+        parts.append(String(upMbps ?? 0))
+        parts.append(String(downMbps ?? 0))
         parts.append(path ?? "")
         parts.append(host ?? "")
         parts.append(serviceName ?? "")
@@ -236,7 +255,7 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         switch proto {
         case .vless: return !(uuid ?? "").isEmpty
         case .vmess: return !(uuid ?? "").isEmpty
-        case .trojan, .hysteria2: return !(password ?? "").isEmpty
+        case .trojan, .hysteria2, .anytls: return !(password ?? "").isEmpty
         case .shadowsocks: return !(password ?? "").isEmpty && !(method ?? "").isEmpty
         }
     }

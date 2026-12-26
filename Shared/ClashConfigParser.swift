@@ -58,8 +58,8 @@ public enum ClashConfigParser {
               let port = int(value("port")), port > 0, port <= 65535 else { return nil }
 
         let name = string(value("name")) ?? "\(server):\(port)"
-        let network = (string(value("network")) ?? "tcp").lowercased()
-        let tls = bool(value("tls")) ?? (type == "trojan" || type == "hysteria2")
+        var network = (string(value("network")) ?? "tcp").lowercased()
+        let tls = bool(value("tls")) ?? (type == "trojan" || type == "hysteria2" || type == "hy2" || type == "anytls")
         let sni = string(value("servername", "sni", "server-name"))
         let insecure = bool(value("skip-cert-verify")) ?? false
         let ws = value("ws-opts") as? [String: Any]
@@ -69,6 +69,10 @@ public enum ClashConfigParser {
         let wsHeaders = ws?["headers"] as? [String: Any]
         let wsHost = string(wsHeaders?["Host"]) ?? string(wsHeaders?["host"])
         let grpcService = string(grpc?["grpc-service-name"])
+        if network == "ws", bool(ws?["v2ray-http-upgrade"]) == true { network = "httpupgrade" }
+        let alpn = (value("alpn") as? [Any])?.compactMap { string($0) }.filter { !$0.isEmpty }
+        let fingerprint = string(value("client-fingerprint"))
+        let realityEnabled = bool(reality?["enabled"]) ?? (reality != nil)
 
         var node: ProxyNode?
         switch type {
@@ -78,9 +82,9 @@ public enum ClashConfigParser {
                 name: name, proto: .vless, server: server, port: port,
                 uuid: uuid, flow: string(value("flow")), encryption: "none",
                 network: network, tlsEnabled: tls,
-                sni: sni, fingerprint: string(value("client-fingerprint")),
+                sni: sni, fingerprint: fingerprint, alpn: alpn,
                 allowInsecure: insecure,
-                realityEnabled: reality != nil,
+                realityEnabled: realityEnabled,
                 publicKey: string(reality?["public-key"]),
                 shortID: string(reality?["short-id"]),
                 path: wsPath, host: wsHost, serviceName: grpcService,
@@ -91,7 +95,7 @@ public enum ClashConfigParser {
             node = ProxyNode(
                 name: name, proto: .vmess, server: server, port: port,
                 uuid: uuid, network: network, tlsEnabled: tls,
-                sni: sni, fingerprint: string(value("client-fingerprint")),
+                sni: sni, fingerprint: fingerprint, alpn: alpn,
                 allowInsecure: insecure,
                 alterId: int(value("alterId", "alter-id", "aid")) ?? 0,
                 vmessSecurity: string(value("cipher", "security")) ?? "auto",
@@ -103,17 +107,21 @@ public enum ClashConfigParser {
             node = ProxyNode(
                 name: name, proto: .trojan, server: server, port: port,
                 network: network, tlsEnabled: true,
-                sni: sni, fingerprint: string(value("client-fingerprint")),
-                allowInsecure: insecure, password: password,
+                sni: sni, fingerprint: fingerprint, alpn: alpn,
+                allowInsecure: insecure,
+                realityEnabled: realityEnabled,
+                publicKey: string(reality?["public-key"]),
+                shortID: string(reality?["short-id"]),
+                password: password,
                 path: wsPath, host: wsHost, serviceName: grpcService,
                 remark: name, sourceName: "Clash"
             )
-        case "ss":
+        case "ss", "shadowsocks":
             guard let password = string(value("password")), !password.isEmpty,
                   let method = string(value("cipher")), !method.isEmpty else { return nil }
             node = ProxyNode(
                 name: name, proto: .shadowsocks, server: server, port: port,
-                tlsEnabled: false, password: password, method: method,
+                tlsEnabled: false, password: password, method: method.lowercased(),
                 remark: name, sourceName: "Clash"
             )
         case "hysteria2", "hy2":
@@ -121,15 +129,43 @@ public enum ClashConfigParser {
             node = ProxyNode(
                 name: name, proto: .hysteria2, server: server, port: port,
                 tlsEnabled: true,
-                sni: sni, allowInsecure: insecure, password: password,
+                sni: sni, fingerprint: fingerprint, alpn: alpn,
+                allowInsecure: insecure, password: password,
                 obfs: string(value("obfs")),
                 obfsPassword: string(value("obfs-password")),
+                upMbps: speedMbps(value("up")),
+                downMbps: speedMbps(value("down")),
+                remark: name, sourceName: "Clash"
+            )
+        case "anytls":
+            guard let password = string(value("password")), !password.isEmpty else { return nil }
+            node = ProxyNode(
+                name: name, proto: .anytls, server: server, port: port,
+                tlsEnabled: true,
+                sni: sni, fingerprint: fingerprint, alpn: alpn,
+                allowInsecure: insecure,
+                realityEnabled: realityEnabled,
+                publicKey: string(reality?["public-key"]),
+                shortID: string(reality?["short-id"]),
+                password: password,
                 remark: name, sourceName: "Clash"
             )
         default:
             return nil
         }
         return node
+    }
+
+    /// Clash 带宽写法可为数字或 "100 Mbps" / "50" 等；提取首个整数（Mbps）。
+    private static func speedMbps(_ value: Any?) -> Int? {
+        if let number = value as? NSNumber { return number.intValue }
+        guard let text = value as? String else { return nil }
+        var digits = ""
+        for character in text {
+            if character.isNumber { digits.append(character) }
+            else if !digits.isEmpty { break }
+        }
+        return Int(digits)
     }
 
     private static func string(_ value: Any?) -> String? {
