@@ -50,6 +50,15 @@ final class LinkParserTests: XCTestCase {
         XCTAssertNil(node.flow, "非 tcp 传输不应带 flow")
     }
 
+    // 后台把免费节点分享链接 fragment 改成新的显示名（如 USA）：name/displayName 用新名，host:port 保留。
+    func testFragmentIsNodeDisplayName() throws {
+        let link = "vless://stable-uuid@186.244.214.24:443?security=tls&sni=example.com&type=tcp#USA"
+        let node = try XCTUnwrap(LinkParser.parse(link))
+        XCTAssertEqual(node.name, "USA")
+        XCTAssertEqual(node.displayName, "USA")
+        XCTAssertEqual(node.endpoint, "186.244.214.24:443")
+    }
+
     // MARK: - 其他协议
 
     func testTrojan() throws {

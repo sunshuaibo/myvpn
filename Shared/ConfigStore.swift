@@ -121,7 +121,8 @@ public final class ConfigStore: ObservableObject {
     }
 
     /// 用平台免费节点替换旧列表；保留用户已有节点（手动/订阅）与当前选择。
-    /// 免费节点每次拉取都会生成新 UUID：若之前选中的是免费节点，按 proto/server/port/name 匹配回同一台；
+    /// 免费节点每次拉取都会生成新 UUID，且后台可能更新节点显示名（如 US-Reality-… → USA）：
+    /// 若之前选中的是免费节点，按协议/服务器/端口/凭证等线路稳定身份匹配回同一台（不依赖 name），并更新为新显示名；
     /// 找不到时退回第一台新免费节点，而不是留下指向已删除旧节点的失效选择。
     public func replacePlatformNodes(with newNodes: [ProxyNode]) {
         let previousSelection = selectedNodeID
@@ -137,10 +138,8 @@ public final class ConfigStore: ObservableObject {
             // 手动 / 订阅节点被选中：保持原选择不动。
             selectedNodeID = previousSelectedNode.id
         } else if let previousSelectedNode, previousSelectedNode.isFree,
-                  let matched = tagged.first(where: {
-                      $0.proto == previousSelectedNode.proto && $0.server == previousSelectedNode.server
-                          && $0.port == previousSelectedNode.port && $0.name == previousSelectedNode.name
-                  }) {
+                  let matched = tagged.first(where: { $0.selectionIdentity == previousSelectedNode.selectionIdentity })
+                      ?? tagged.first(where: { $0.endpointIdentity == previousSelectedNode.endpointIdentity }) {
             selectedNodeID = matched.id
         } else if previousSelectedNode?.isFree == true {
             selectedNodeID = tagged.first?.id ?? nodes.first?.id
@@ -149,6 +148,7 @@ public final class ConfigStore: ObservableObject {
         } else {
             selectedNodeID = nodes.first?.id
         }
+        syncActiveNodeNameFromSelection(previousName: previousSelectedNode?.name)
         persistSelection()
         persistNodes()
     }
@@ -240,17 +240,26 @@ public final class ConfigStore: ObservableObject {
             // 选中的是手动节点或平台免费节点：保持不动。
             selectedNodeID = previousSelectedNode.id
         } else if let previousSelectedNode, previousSelectedNode.sourceName == sourceName,
-                  let matched = tagged.first(where: {
-                      $0.proto == previousSelectedNode.proto && $0.server == previousSelectedNode.server
-                          && $0.port == previousSelectedNode.port && $0.name == previousSelectedNode.name
-                  }) {
-            // 订阅节点每次刷新都会生成新 UUID：按 proto/server/port/name 匹配回同一台，避免选中的节点“丢失”。
+                  let matched = tagged.first(where: { $0.selectionIdentity == previousSelectedNode.selectionIdentity })
+                      ?? tagged.first(where: { $0.endpointIdentity == previousSelectedNode.endpointIdentity }) {
+            // 订阅节点每次刷新都会生成新 UUID：按协议/服务器/端口/凭证等稳定身份匹配回同一台，不依赖 name，
+            // 后台改名后仍保留选中并展示新名称。
             selectedNodeID = matched.id
         } else if selectedNodeID == nil || !nodes.contains(where: { $0.id == selectedNodeID }) {
             selectedNodeID = nodes.first?.id
         }
+        syncActiveNodeNameFromSelection(previousName: previousSelectedNode?.name)
         persistSelection()
         persistNodes()
+    }
+
+    /// 节点刷新后若被选中线路的名称变化（后台改名），且 App Group 里 activeNodeName 记录的正是旧名，
+    /// 同步为新名，供 Live Activity / 通知 / 扩展心跳读取同一份新名称。名称未变或 activeNodeName 指向别处则不动。
+    private func syncActiveNodeNameFromSelection(previousName: String?) {
+        guard let previousName, let selected = selectedNode, selected.name != previousName else { return }
+        if defaults.string(forKey: AppGroup.Key.activeNodeName) == previousName {
+            defaults.set(selected.name, forKey: AppGroup.Key.activeNodeName)
+        }
     }
 
     // MARK: - 设置

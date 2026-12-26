@@ -185,6 +185,49 @@ public struct ProxyNode: Codable, Identifiable, Hashable, Sendable {
         server.contains(":") ? "[\(server)]:\(port)" : "\(server):\(port)"
     }
 
+    /// 节点线路稳定身份（不含 id/name/remark/rawLink/sourceName/isFree 等展示/来源字段）：
+    /// 后台更新节点显示名（分享链接 fragment / vmess ps，如 US-Reality-… → USA）后，
+    /// 刷新列表仍可据此匹配回同一台线路，保留当前选中并更新显示名。
+    public var selectionIdentity: String {
+        [
+            proto.rawValue,
+            server.lowercased(),
+            String(port),
+            uuid ?? "",
+            password ?? "",
+            method ?? "",
+            flow ?? "",
+            encryption ?? "",
+            network ?? "",
+            String(tlsEnabled),
+            sni ?? "",
+            fingerprint ?? "",
+            String(allowInsecure),
+            String(realityEnabled),
+            publicKey ?? "",
+            shortID ?? "",
+            String(alterId ?? 0),
+            vmessSecurity ?? "",
+            obfs ?? "",
+            obfsPassword ?? "",
+            path ?? "",
+            host ?? "",
+            serviceName ?? ""
+        ].joined(separator: "\u{1F}")
+    }
+
+    /// 同线路最小身份（协议+服务器+端口+凭证）：用于仅展示字段之外配置有轻微归一化差异时的兜底匹配。
+    public var endpointIdentity: String {
+        [
+            proto.rawValue,
+            server.lowercased(),
+            String(port),
+            uuid ?? "",
+            password ?? "",
+            method ?? ""
+        ].joined(separator: "|")
+    }
+
     /// 是否是有效的可连接节点
     public var isValid: Bool {
         guard !server.isEmpty, port > 0, port <= 65535 else { return false }
