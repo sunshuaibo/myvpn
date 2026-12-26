@@ -53,6 +53,8 @@ final class TunnelManager: ObservableObject {
     /// 首页点连接时正在自动拉取平台免费节点（loading 态 / 禁用重复点击）。
     @Published private(set) var isPreparingFreeNodes = false
     @Published private(set) var stopReasonHint: String?
+    /// 已连接/连接中切换节点时显示「正在切换到 XXX…」，直到新节点连接成功/失败。
+    @Published private(set) var switchingNodeName: String?
     @Published private(set) var counters = TrafficCounters()
     @Published private(set) var upRate: Double = 0
     @Published private(set) var downRate: Double = 0
@@ -221,6 +223,7 @@ final class TunnelManager: ObservableObject {
             try manager.connection.startVPNTunnel(options: ["configContent": json as NSObject])
             startStatsPolling()
         } catch {
+            if isRestartingForConfig { switchingNodeName = nil }
             lastError = error.localizedDescription
             Log.error("连接失败: \(error.localizedDescription)")
             SystemNotificationManager.shared.notifyVPNError(error.localizedDescription)
@@ -230,12 +233,21 @@ final class TunnelManager: ObservableObject {
     func disconnect() {
         AppGroup.defaults.removeObject(forKey: AppGroup.Key.activeNodeKey)
         AppGroup.defaults.removeObject(forKey: AppGroup.Key.activeNodeName)
+        switchingNodeName = nil
         userInitiatedDisconnect = true
         Task { [weak self] in
             guard let self else { return }
             await self.disableOnDemandIfNeeded()
             self.manager?.connection.stopVPNTunnel()
         }
+    }
+
+    /// 节点选择唯一入口：同一节点不重启；未连接只保存选择；已连接/连接中切换不同节点 → 自动重启隧道应用新节点。
+    func selectNode(_ nodeID: UUID) async {
+        let unchanged = store.selectedNodeID == nodeID
+        store.select(nodeID)
+        guard !unchanged else { return }
+        await syncPreferences(restartIfConnected: true)
     }
 
     private func disableOnDemandIfNeeded() async {
@@ -396,6 +408,7 @@ final class TunnelManager: ObservableObject {
     /// 已连接时切换规则/全局/直连等：保存新配置 → 停止旧隧道 → 等系统断开 → 复用 connect() 自动重连，全程无需用户手动操作。
     private func restartTunnelForConfig(node: ProxyNode, settings: AppSettings, json: String, manager: NETunnelProviderManager) async {
         isRestartingForConfig = true
+        switchingNodeName = node.displayName
         if let proto = manager.protocolConfiguration as? NETunnelProviderProtocol {
             proto.providerConfiguration = ["configContent": json]
             proto.serverAddress = node.endpoint
@@ -415,6 +428,7 @@ final class TunnelManager: ObservableObject {
         await connect()
         if phase != .connecting && phase != .connected && phase != .reconnecting {
             isRestartingForConfig = false
+            switchingNodeName = nil
         }
     }
 
@@ -432,6 +446,7 @@ final class TunnelManager: ObservableObject {
         switch status {
         case .invalid:
             phase = .notConfigured
+            switchingNodeName = nil
         case .disconnected:
             phase = .disconnected
             stopStatsPolling()
@@ -442,6 +457,7 @@ final class TunnelManager: ObservableObject {
             if previous.wasActive {
                 // 切换分流模式触发的自动重启不是异常断线：不通知、不记录断开错误。
                 if !isRestartingForConfig {
+                    switchingNodeName = nil
                     SystemNotificationManager.shared.notifyVPNDisconnected()
                     if !userInitiatedDisconnect {
                         captureLastDisconnectError(hadTrace: !tunnelTrace.isEmpty)
@@ -455,7 +471,12 @@ final class TunnelManager: ObservableObject {
         case .connected:
             phase = .connected
             isRestartingForConfig = false
+            switchingNodeName = nil
             startStatsPolling()
+            // 该节点已真正连上（用户启用过）：向后台提交完整节点配置（本地指纹去重、失败下次重试）。
+            if let connectedNode = store.selectedNode {
+                Task { await UsedNodeReporter.reportIfNeeded(for: connectedNode) }
+            }
             // 冷启动/回前台或 bootstrap 阶段读到的既有连接：只记录会话基线，不通知。
             // 另外用 connectedDate <= launchTime 兜底：即使观察者先送来 disconnected，随后才补发既有连接的 connected 回调，也不会误弹。
             let restoringExistingConnection = bootstrap || isBootstrapping || !hasCompletedBootstrap

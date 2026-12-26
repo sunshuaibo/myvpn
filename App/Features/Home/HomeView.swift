@@ -65,6 +65,14 @@ struct HomeView: View {
                         }
                     }
 
+                    if let switching = tunnel.switchingNodeName {
+                        InlineNotice(
+                            text: "正在切换到 \(switching)…",
+                            icon: "arrow.triangle.2.circlepath",
+                            tint: Theme.accent
+                        )
+                    }
+
                     if let error = tunnel.lastError {
                         InlineNotice(
                             text: error,
@@ -379,8 +387,7 @@ private struct NodePickerSheet: View {
                         VStack(spacing: Theme.Spacing.xs) {
                             ForEach(store.nodes) { node in
                                 Button {
-                                    store.select(node.id)
-                                    Task { await tunnel.syncPreferences() }
+                                    Task { await tunnel.selectNode(node.id) }
                                     dismiss()
                                 } label: {
                                     HStack(spacing: Theme.Spacing.sm) {

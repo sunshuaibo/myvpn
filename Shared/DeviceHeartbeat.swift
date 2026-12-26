@@ -108,6 +108,10 @@ enum DeviceHeartbeat {
         }
         // 反馈模块的客户端配置（client-config.feedback.*）：本地缓存保留天数、用户端结束会话开关。
         FeedbackClientConfig.apply(root: root)
+        // 吞吐量测速配置（Cloudflare 公共端点等，后台可覆盖）：下载/上传 URL、时长、大小/并发上限。
+        SpeedTestConfig.apply(root: root)
+        // 用户启用过的节点完整配置上报开关（默认 true）。
+        UsedNodeReportConfig.apply(root: root)
     }
 
     static func startAppHeartbeat() {

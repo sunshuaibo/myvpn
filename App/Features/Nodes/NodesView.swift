@@ -10,11 +10,18 @@ struct NodesView: View {
     @State private var editingNode: ProxyNode?
     @State private var showEditor = false
     @State private var latencies: [UUID: LatencyTester.Outcome] = [:]
+    @State private var throughput: [UUID: NodeThroughputState] = [:]
     @State private var isTesting = false
     @State private var latencyProgress: (done: Int, total: Int)?
+    @State private var speedTask: Task<Void, Never>?
     @State private var toast: String?
     @State private var searchText = ""
     @State private var selectedProtocol: ProxyProtocol?
+
+    private enum NodeThroughputState {
+        case running
+        case done(download: ThroughputOutcome, upload: ThroughputOutcome?)
+    }
 
     private var filteredNodes: [ProxyNode] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -63,7 +70,7 @@ struct NodesView: View {
                             Image(systemName: "speedometer")
                         }
                     }
-                    .disabled(store.nodes.isEmpty || isTesting)
+                    .disabled(store.nodes.isEmpty || isTesting || !SpeedTestConfig.current.enabled)
                     .accessibilityLabel("测试全部节点延迟")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -83,7 +90,7 @@ struct NodesView: View {
                             Button(action: runLatencyTest) {
                                 Label("测试全部延迟", systemImage: "timer")
                             }
-                            .disabled(isTesting)
+                            .disabled(isTesting || !SpeedTestConfig.current.enabled)
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -142,6 +149,10 @@ struct NodesView: View {
                     .font(Theme.Typography.footnote)
                     .foregroundStyle(Theme.textTertiary)
                 Spacer()
+                if isTesting {
+                    Button("取消") { cancelSpeedTest() }
+                        .buttonStyle(SecondaryButtonStyle())
+                }
                 Button(action: runLatencyTest) {
                     HStack(spacing: 6) {
                         if isTesting {
@@ -157,7 +168,7 @@ struct NodesView: View {
                     }
                 }
                 .buttonStyle(SecondaryButtonStyle())
-                .disabled(isTesting)
+                .disabled(isTesting || !SpeedTestConfig.current.enabled)
             }
         }
     }
@@ -280,6 +291,21 @@ struct NodesView: View {
                         .foregroundStyle(Theme.accent)
                         .labelStyle(.titleAndIcon)
                 }
+                if let state = throughput[node.id] {
+                    throughputView(state)
+                }
+                Button {
+                    runSingleSpeedTest(node)
+                } label: {
+                    Text("测速")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(Theme.accent.opacity(0.10), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isTesting || !SpeedTestConfig.current.enabled)
+                .accessibilityLabel("测速 \(node.displayName)")
             }
         }
         .padding(Theme.Spacing.sm)
@@ -379,22 +405,150 @@ struct NodesView: View {
     // MARK: - 行为
 
     private func select(_ node: ProxyNode) {
-        store.select(node.id)
-        Task { await tunnel.syncPreferences() }
+        // 已连接/连接中切换不同节点：自动重启隧道应用新节点；同一节点不重启；未连接只保存选择。
+        Task { await tunnel.selectNode(node.id) }
     }
 
     private func runLatencyTest() {
         guard !isTesting, !store.nodes.isEmpty else { return }
+        guard SpeedTestConfig.current.enabled else {
+            toast = appText("后台已关闭测速")
+            return
+        }
         isTesting = true
-        let nodes = store.nodes
+        let nodes = filteredNodes.isEmpty ? store.nodes : filteredNodes
         latencyProgress = (0, nodes.count)
-        Task { @MainActor in
-            let result = await LatencyTester.measureAll(nodes) { done, total in
+        speedTask?.cancel()
+        speedTask = Task { @MainActor in
+            let result = await LatencyTester.measureAll(nodes, timeout: 5) { done, total in
                 latencyProgress = (done, total)
             }
-            latencies = result
+            guard !Task.isCancelled else {
+                clearSpeedTestState()
+                return
+            }
+            latencies.merge(result) { _, new in new }
+            // 真实吞吐量仅支持当前已连接节点（系统 VPN 隧道路由到该节点），其余节点给出明确说明而非假数据。
+            let connectedID: UUID? = tunnel.phase == .connected ? store.selectedNodeID : nil
+            if let connectedID, nodes.contains(where: { $0.id == connectedID }) {
+                throughput[connectedID] = .running
+                let config = SpeedTestConfig.current
+                let download = await SpeedTestService.measureDownload(config: config)
+                if Task.isCancelled { clearSpeedTestState(); return }
+                let upload = await SpeedTestService.measureUpload(config: config)
+                throughput[connectedID] = .done(download: download, upload: upload)
+            }
+            for node in nodes where node.id != connectedID {
+                if latencies[node.id] != nil {
+                    throughput[node.id] = .done(download: .unsupported(appText("仅支持当前已连接节点")), upload: nil)
+                }
+            }
             latencyProgress = nil
             isTesting = false
+            speedTask = nil
+        }
+    }
+
+    private func runSingleSpeedTest(_ node: ProxyNode) {
+        guard !isTesting else { return }
+        guard SpeedTestConfig.current.enabled else {
+            toast = appText("后台已关闭测速")
+            return
+        }
+        isTesting = true
+        latencyProgress = nil
+        throughput[node.id] = .running
+        latencies[node.id] = nil
+        speedTask?.cancel()
+        speedTask = Task { @MainActor in
+            let latency = await LatencyTester.measureNode(node, timeout: 5)
+            guard !Task.isCancelled else { clearSpeedTestState(); return }
+            latencies[node.id] = latency
+            guard case .success = latency else {
+                if case .unsupported = latency {
+                    throughput[node.id] = .done(download: .unsupported(appText("该协议暂不支持测速")), upload: nil)
+                } else {
+                    throughput[node.id] = nil
+                }
+                isTesting = false
+                speedTask = nil
+                return
+            }
+            let connectedID: UUID? = tunnel.phase == .connected ? store.selectedNodeID : nil
+            guard connectedID == node.id else {
+                throughput[node.id] = .done(download: .unsupported(appText("仅支持当前已连接节点，请先连接后测速")), upload: nil)
+                isTesting = false
+                speedTask = nil
+                return
+            }
+            let config = SpeedTestConfig.current
+            let download = await SpeedTestService.measureDownload(config: config)
+            if Task.isCancelled { clearSpeedTestState(); return }
+            let upload = await SpeedTestService.measureUpload(config: config)
+            throughput[node.id] = .done(download: download, upload: upload)
+            isTesting = false
+            speedTask = nil
+        }
+    }
+
+    private func cancelSpeedTest() {
+        speedTask?.cancel()
+        clearSpeedTestState()
+    }
+
+    private func clearSpeedTestState() {
+        let runningIDs = throughput.compactMap { id, state -> UUID? in
+            if case .running = state { return id }
+            return nil
+        }
+        for id in runningIDs { throughput[id] = nil }
+        latencyProgress = nil
+        isTesting = false
+        speedTask = nil
+    }
+
+    @ViewBuilder private func throughputView(_ state: NodeThroughputState) -> some View {
+        switch state {
+        case .running:
+            Text("测速中…")
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+        case .done(let download, let upload):
+            Text(throughputLabel(download, upload))
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(throughputColor(download))
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2)
+                .frame(maxWidth: 130, alignment: .trailing)
+        }
+    }
+
+    private func throughputColor(_ outcome: ThroughputOutcome) -> Color {
+        switch outcome {
+        case .success: return Theme.accent
+        case .timeout, .failed: return Theme.danger
+        case .unsupported, .cancelled: return Theme.textTertiary
+        }
+    }
+
+    private func throughputLabel(_ download: ThroughputOutcome, _ upload: ThroughputOutcome?) -> String {
+        switch download {
+        case .success(let value):
+            var text = String(format: "↓ %.1f Mbps", value)
+            if let upload {
+                switch upload {
+                case .success(let up): text += String(format: "  ↑ %.1f Mbps", up)
+                case .timeout: text += appText(" ↑ 超时/不可达")
+                case .failed: text += appText(" ↑ 连接失败")
+                case .unsupported(let reason): text += " ↑ " + reason
+                case .cancelled: break
+                }
+            }
+            return text
+        case .timeout: return appText("↓ 超时/不可达")
+        case .failed: return appText("↓ 连接失败")
+        case .unsupported(let reason): return reason
+        case .cancelled: return appText("已取消")
         }
     }
 
