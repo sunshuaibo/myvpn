@@ -148,6 +148,14 @@ function formatBytes(value) {
   const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
 }
+// 概览流量卡使用十进制 SI 单位（与后台/用户核算的 1.61 GB、2.32 GB 口径一致，避免二进制 GiB 显示成 1.5/2.2 GB 引起误读）
+function formatTrafficBytes(value) {
+  const bytes = Number(value || 0);
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1000)), units.length - 1);
+  return `${(bytes / 1000 ** index).toFixed(index ? 2 : 0)} ${units[index]}`;
+}
 
 function datetimeLocal(value) {
   if (!value) return '';
@@ -303,8 +311,8 @@ async function loadOverview() {
     ['设备总数', stats.devices.total, `今日新增 ${stats.devices.today} · 近 7 日新增 ${stats.devices.last7Days}`, '♙'],
     ['今日新增设备', stats.devices.today, '今日首次上报的匿名设备', '↗'],
     ['节点数量', stats.nodes.total, `已启用 ${stats.nodes.enabled} 个`, '⌘'],
-    ['今日累计流量', formatBytes(deviceTrafficToday.total), `<span class="stat-note-line" data-testid="stat-device-traffic-today"><strong>设备流量（心跳汇总）</strong> · ↑ ${formatBytes(deviceTrafficToday.upload)} · ↓ ${formatBytes(deviceTrafficToday.download)}</span><span class="stat-note-line" data-testid="stat-domain-traffic-today">域名流量（客户端域名统计）：↑ ${formatBytes(domainTrafficToday.upload)} · ↓ ${formatBytes(domainTrafficToday.download)}</span>`, '↕'],
-    ['当前在线设备流量', formatBytes(live.currentTraffic.total), `设备最近上报（心跳/实时）· ↑ ${formatBytes(live.currentTraffic.upload)} · ↓ ${formatBytes(live.currentTraffic.download)}`, '⇄'],
+    ['今日累计流量', formatTrafficBytes(deviceTrafficToday.total), `<span class="stat-note-line" data-testid="stat-device-traffic-today"><strong>设备流量（心跳汇总）</strong> · ↑ ${formatTrafficBytes(deviceTrafficToday.upload)} · ↓ ${formatTrafficBytes(deviceTrafficToday.download)}</span><span class="stat-note-line" data-testid="stat-domain-traffic-today">域名流量（客户端域名统计）：↑ ${formatTrafficBytes(domainTrafficToday.upload)} · ↓ ${formatTrafficBytes(domainTrafficToday.download)}</span>`, '↕'],
+    ['当前在线设备流量', formatTrafficBytes(live.currentTraffic.total), `设备最近上报（心跳/实时）· ↑ ${formatTrafficBytes(live.currentTraffic.upload)} · ↓ ${formatTrafficBytes(live.currentTraffic.download)}`, '⇄'],
   ];
   $('#stats-cards').innerHTML = cards.map(([label, value, note, icon]) => `<article class="stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon}</span></div><div class="stat-value" data-testid="stat-${label}">${value}</div><div class="stat-note">${note}</div></article>`).join('');
   renderChart(stats.deviceTrend);
