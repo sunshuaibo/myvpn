@@ -7,7 +7,7 @@ const API_ROOT = `${BASE_PATH}/api`;
 const state = {
   accessToken: localStorage.getItem('myvpn.accessToken'),
   refreshToken: localStorage.getItem('myvpn.refreshToken'),
-  user: null, view: 'overview', analyticsCategory: 'all', domainRules: [], domainCategories: [], users: [], nodes: [], subscriptions: [], patches: [], observedNodes: { items: [], summary: null, days: 30, includeIgnored: false },
+  user: null, view: 'overview', analyticsCategory: 'all', domainRules: [], domainCategories: [], users: [], nodes: [], subscriptions: [], patches: [], observedNodes: { items: [], summary: null, days: 30, includeIgnored: false }, importSources: [],
   tokens: {}, pages: { users: 1, nodes: 1, subscriptions: 1, patches: 1, audit: 1, analytics: 1, announcements: 1, 'client-config': 1, crashes: 1, 'device-list': 1, feedback: 1 },
 };
 let deviceRefreshTimer = null;
@@ -682,7 +682,7 @@ async function loadNodes(options = {}) {
     renderKeyedRows(body, rows, { diff: auto, emptyHtml: emptyRow(8, '没有匹配的节点') });
     pagination('#nodes-pagination', data.pagination, 'nodes');
     // 自动刷新只静默更新平台节点表（有变化才局部替换行）；不刷新「用户使用过的节点」，不重显 loading
-    if (!auto) loadObservedNodes().catch(() => {});
+    if (!auto) { loadObservedNodes().catch(() => {}); loadNodeImportSources().catch(() => {}); }
   } catch (error) {
     if (seq !== nodeReqSeq) return;
     if (auto) return;
@@ -743,6 +743,46 @@ async function loadObservedNodes(options = {}) {
   }
 }
 
+function nodeImportSourceRowHtml(source) {
+  const id = Number(source.id); const counts = source.lastCounts || {};
+  const status = source.lastStatus === 'running' ? '<span class="chip observed-status pending">刷新中…</span>'
+    : source.lastStatus === 'error' ? `<span class="chip observed-status ignored">失败</span>${source.lastError ? `<div class="cell-sub" data-testid="node-import-error" style="max-width:260px;white-space:normal">${esc(source.lastError)}</div>` : ''}`
+    : source.lastStatus === 'ok' ? '<span class="chip observed-status lib">正常</span>'
+    : '<span class="chip">尚未抓取</span>';
+  const result = source.lastStatus === 'ok' ? `新增 ${Number(counts.new || 0)} · 更新 ${Number(counts.updated || 0)} · 重启用 ${Number(counts.reEnabled || 0)} · 停用 ${Number(counts.disabled || 0)} · 未变 ${Number(counts.unchanged || 0)}${counts.invalid || counts.skipped ? ` · 跳过 ${Number(counts.invalid || 0) + Number(counts.skipped || 0)}` : ''}` : '';
+  const last = source.lastFetchedAt ? `${esc(formatDate(source.lastFetchedAt))}${result ? `<div class="cell-sub">${esc(result)}</div>` : ''}` : '<span class="muted">—</span>';
+  const next = source.enabled && source.nextRunAt ? `<div class="cell-sub">下次 ${esc(formatDate(source.nextRunAt))}${source.consecutiveFailures ? ` · 连续失败 ${Number(source.consecutiveFailures)}` : ''}</div>` : '';
+  return `<tr data-row-key="${id}" data-import-source-row="${id}" data-testid="node-import-source-row"><td><div class="cell-title">${esc(source.name)}${source.enabled ? '' : ' <span class="chip">已停用</span>'}</div><div class="cell-sub mono" style="max-width:360px;white-space:normal;word-break:break-all">${esc(source.urlMasked || '')}</div><div class="cell-sub">默认新节点：${source.defaultEnabled ? '启用' : '停用'} · is_free=1</div></td><td>${status}</td><td>每 ${Number(source.intervalHours)} 小时${next}</td><td>${last}</td><td class="align-right"><div class="actions" style="justify-content:flex-end;flex-wrap:wrap"><button class="button secondary small" type="button" data-action="node-import-test" data-id="${id}" data-testid="node-import-test-${id}">测试连接</button><button class="button primary small" type="button" data-action="node-import-refresh" data-id="${id}" data-testid="node-import-refresh-${id}">立即刷新</button><button class="button secondary small" type="button" data-action="node-import-edit" data-id="${id}" data-testid="node-import-edit-${id}">编辑</button><button class="button ghost small" type="button" data-action="node-import-delete" data-id="${id}" data-testid="node-import-delete-${id}">删除</button></div></td></tr>`;
+}
+
+async function loadNodeImportSources(options = {}) {
+  const body = $('#node-import-sources-body'); if (!body) return;
+  if (options.forceLoading) body.innerHTML = loadingRow(5);
+  try {
+    const data = await api('/admin/node-import-sources');
+    state.importSources = data.items || [];
+    const rows = state.importSources.map((source) => ({ key: String(source.id), html: nodeImportSourceRowHtml(source) }));
+    renderKeyedRows(body, rows, { diff: !options.forceLoading && body.children.length > 0 && [...body.children].every((el) => el.dataset.rowKey !== undefined), emptyHtml: emptyRow(5, '暂无导入源，点击「新增导入源」添加免费节点订阅') });
+  } catch (error) {
+    body.innerHTML = `<tr><td colspan="5" class="empty-row" data-testid="node-import-error">加载导入源失败：${esc(error.message)} <button class="fbw-retry-btn" type="button" data-action="refresh-node-import-sources">点击重试</button></td></tr>`;
+  }
+}
+
+function openNodeImportSourceForm(source = null) {
+  const editing = Boolean(source);
+  openModal({
+    title: editing ? '编辑免费节点导入源' : '新增免费节点导入源', subtitle: '支持分享链接（明文/Base64）、sing-box JSON（outbounds）、Clash YAML（proxies）',
+    testid: 'node-import-source-form', submitText: '保存',
+    body: `<div class="form-grid"><label class="field"><span>名称</span><input name="name" required maxlength="120" value="${esc(source?.name || '')}" data-testid="node-import-form-name"></label><label class="field"><span>刷新间隔（小时，1-720）</span><input name="intervalHours" type="number" required min="1" max="720" value="${Number(source?.intervalHours || 6)}" data-testid="node-import-form-interval"></label></div><label class="field"><span>订阅 URL（仅 http/https，最大 5MB，超时15秒）</span><input name="url" required maxlength="2048" value="${esc(source?.url || '')}" placeholder="https://example.com/subscription" data-testid="node-import-form-url"><small class="field-hint">订阅 URL 可能包含 token：仅在管理员 API/编辑框可见，列表打码、错误信息与审计日志脱敏。</small></label><label class="check-label"><input type="checkbox" name="enabled" data-testid="node-import-form-enabled" ${source?.enabled !== false ? 'checked' : ''}>启用该导入源（按间隔自动刷新）</label><label class="check-label"><input type="checkbox" name="defaultEnabled" data-testid="node-import-form-default-enabled" ${source?.defaultEnabled !== false ? 'checked' : ''}>新导入节点默认启用（is_free 始终为 1；源中消失的节点会停用而非删除）</label>`,
+    onSubmit: async (form) => {
+      const body = { name: form.get('name'), url: form.get('url'), intervalHours: Number(form.get('intervalHours')), enabled: form.has('enabled'), defaultEnabled: form.has('defaultEnabled') };
+      const data = await api(editing ? `/admin/node-import-sources/${source.id}` : '/admin/node-import-sources', { method: editing ? 'PATCH' : 'POST', body });
+      toast(editing ? '导入源已更新' : '导入源已创建，可点击「立即刷新」抓取'); await loadNodeImportSources();
+      return data;
+    },
+  });
+}
+
 function openNodeForm(node, observed = null) {
   const editing = Boolean(node); const collecting = !editing && Boolean(observed);
   const defaultConfig = { uuid: '', security: 'auto', type: 'ws', path: '/' };
@@ -772,11 +812,12 @@ function openNodeForm(node, observed = null) {
     title: editing ? '编辑节点' : collecting ? '收录用户节点' : '新增节点',
     subtitle: collecting ? (hasObservedConfig ? '已预填客户端上报的完整配置（协议/地址/凭证/分享链接）；请核对参数并按需勾选启用/免费后保存' : '心跳仅提供节点名称与地址，不含凭证；请手动选择协议并补全协议参数后保存') : '分享链接留空时，根据协议标准字段自动生成',
     testid: editing ? 'node-edit-form' : collecting ? 'node-collect-form' : 'node-create-form',
-    body: `<div class="form-grid"><label class="field"><span>节点名称</span><input name="name" required maxlength="120" value="${esc(prefill.name || '')}" data-testid="node-form-name"></label><label class="field"><span>协议</span><select name="protocol" data-testid="node-form-protocol">${['vless', 'vmess', 'anytls', 'hysteria2', 'trojan', 'shadowsocks'].map((protocol) => `<option value="${protocol}" ${prefill.protocol === protocol ? 'selected' : ''}>${protocol}</option>`).join('')}</select></label><label class="field"><span>服务器</span><input name="server" required value="${esc(prefill.server || '')}" placeholder="node.example.com" data-testid="node-form-server"></label><label class="field"><span>端口</span><input name="port" type="number" required min="1" max="65535" value="${prefill.port || 443}" data-testid="node-form-port"></label><label class="field"><span>排序值</span><input name="sortOrder" type="number" value="${prefill.sortOrder || 0}"></label><label class="field"><span>状态</span><select name="enabled" data-testid="node-form-enabled"><option value="true" ${prefill.enabled === true ? 'selected' : ''}>启用</option><option value="false" ${prefill.enabled !== true ? 'selected' : ''}>停用</option></select></label></div><label class="check-label"><input type="checkbox" name="isFree" data-testid="node-form-free" ${prefill.isFree ? 'checked' : ''}>作为平台免费节点下发给所有用户</label><label class="field"><span>协议配置 JSON</span><textarea name="config" spellcheck="false" data-testid="node-form-config">${esc(JSON.stringify(prefill.config || defaultConfig, null, 2))}</textarea><small class="field-hint">VLESS/VMess 需要 uuid；AnyTLS/Hysteria2/Trojan 需要 password；Shadowsocks 需要 method 与 password。心跳候选没有这些凭证，必须由管理员手动补全。</small></label><label class="field"><span>分享链接（可选）</span><textarea name="shareLink" spellcheck="false" placeholder="留空自动生成" data-testid="node-form-share">${esc(prefill.shareLink || '')}</textarea></label><label class="field"><span>备注</span><input name="remarks" maxlength="2000" value="${esc(prefill.remarks || '')}" data-testid="node-form-remarks"></label>`,
+    body: `<div class="form-grid"><label class="field"><span>节点名称</span><input name="name" required maxlength="120" value="${esc(prefill.name || '')}" data-testid="node-form-name"></label><label class="field"><span>协议</span><select name="protocol" data-testid="node-form-protocol">${['vless', 'vmess', 'anytls', 'hysteria2', 'trojan', 'shadowsocks'].map((protocol) => `<option value="${protocol}" ${prefill.protocol === protocol ? 'selected' : ''}>${protocol}</option>`).join('')}</select></label><label class="field"><span>服务器</span><input name="server" required value="${esc(prefill.server || '')}" placeholder="node.example.com" data-testid="node-form-server"></label><label class="field"><span>端口</span><input name="port" type="number" required min="1" max="65535" value="${prefill.port || 443}" data-testid="node-form-port"></label><label class="field"><span>排序值</span><input name="sortOrder" type="number" value="${prefill.sortOrder || 0}"></label><label class="field"><span>状态</span><select name="enabled" data-testid="node-form-enabled"><option value="true" ${prefill.enabled === true ? 'selected' : ''}>启用</option><option value="false" ${prefill.enabled !== true ? 'selected' : ''}>停用</option></select></label></div><label class="check-label"><input type="checkbox" name="isFree" data-testid="node-form-free" ${prefill.isFree ? 'checked' : ''}>作为平台免费节点下发给所有用户</label>${node?.importSourceId ? `<label class="check-label"><input type="checkbox" name="nameCustomized" data-testid="node-form-name-customized" ${node.nameCustomized ? 'checked' : ''}>保留自定义名称（不随订阅导入源覆盖；想重新跟随源时取消勾选并保存）</label>` : ''}<label class="field"><span>协议配置 JSON</span><textarea name="config" spellcheck="false" data-testid="node-form-config">${esc(JSON.stringify(prefill.config || defaultConfig, null, 2))}</textarea><small class="field-hint">VLESS/VMess 需要 uuid；AnyTLS/Hysteria2/Trojan 需要 password；Shadowsocks 需要 method 与 password。心跳候选没有这些凭证，必须由管理员手动补全。</small></label><label class="field"><span>分享链接（可选）</span><textarea name="shareLink" spellcheck="false" placeholder="留空自动生成" data-testid="node-form-share">${esc(prefill.shareLink || '')}</textarea></label><label class="field"><span>备注</span><input name="remarks" maxlength="2000" value="${esc(prefill.remarks || '')}" data-testid="node-form-remarks"></label>`,
     onSubmit: async (form) => {
       let config;
       try { config = JSON.parse(form.get('config')); } catch { throw new Error('协议配置不是有效 JSON'); }
       const body = { name: form.get('name'), protocol: form.get('protocol'), server: form.get('server'), port: Number(form.get('port')), sortOrder: Number(form.get('sortOrder')), enabled: form.get('enabled') === 'true', isFree: form.has('isFree'), config, shareLink: form.get('shareLink') || null, remarks: form.get('remarks') };
+      if (editing && node.importSourceId && body.name === node.name && node.nameCustomized && !form.has('nameCustomized')) body.nameCustomized = false;
       await api(editing ? `/nodes/${node.id}` : '/nodes', { method: editing ? 'PATCH' : 'POST', body });
       toast(editing ? '节点已更新' : collecting ? '已收录到平台节点库' : '节点已创建'); await loadNodes();
     },
@@ -877,7 +918,7 @@ async function loadClientConfig() {
   try {
     const data = await api('/admin/client-config');
     const form = $('#client-config-form');
-    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours']) {
+    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','freeNodesRefreshMinutes']) {
       const input = form?.querySelector(`[name="${key}"]`);
       if (input) input.value = data[key];
     }
@@ -1148,7 +1189,7 @@ $('#client-config-form').addEventListener('submit', async (event) => {
   const form = new FormData(formElement);
   try {
     const body = {};
-    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays','feedbackClientCacheDays','feedbackCleanupIntervalHours','feedbackE2eeTempViewTtlSeconds','feedbackE2eeTempBackgroundTtlSeconds','feedbackAttachmentMemCacheMB','feedbackImageMemCacheMB','speedTestDurationSeconds','speedTestMaxBytes','speedTestMaxConcurrent']) {
+    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays','feedbackClientCacheDays','feedbackCleanupIntervalHours','feedbackE2eeTempViewTtlSeconds','feedbackE2eeTempBackgroundTtlSeconds','feedbackAttachmentMemCacheMB','feedbackImageMemCacheMB','speedTestDurationSeconds','speedTestMaxBytes','speedTestMaxConcurrent','freeNodesRefreshMinutes']) {
       body[key] = Number(form.get(key));
     }
     body.notificationTitleTemplate = String(form.get('notificationTitleTemplate') || '{title}');
@@ -1327,6 +1368,24 @@ $('#content').addEventListener('click', async (event) => {
     }
     if (action === 'node-create') return openNodeForm();
     if (action === 'node-edit') return openNodeForm(state.nodes.find((item) => item.id === itemId));
+    if (action === 'node-import-create') return openNodeImportSourceForm();
+    if (action === 'node-import-edit') return openNodeImportSourceForm((state.importSources || []).find((item) => Number(item.id) === itemId));
+    if (action === 'refresh-node-import-sources') { await loadNodeImportSources({ forceLoading: true }); return; }
+    if (action === 'node-import-test') {
+      const button = event.target.closest('[data-id]'); if (button) button.disabled = true;
+      try { const data = await api(`/admin/node-import-sources/${itemId}/test`, { method: 'POST', body: {} }); if (data.ok) toast(`连接成功：${data.format || ''} 解析 ${Number(data.validCount || 0)} 个有效节点${data.invalidCount ? `（跳过 ${data.invalidCount} 个无效）` : ''}`); else toast(`测试失败：${data.error || '抓取失败'}`, 'error'); } finally { if (button) button.disabled = false; }
+      return;
+    }
+    if (action === 'node-import-refresh') {
+      const button = event.target.closest('[data-id]'); if (button) button.disabled = true;
+      try { const data = await api(`/admin/node-import-sources/${itemId}/refresh`, { method: 'POST', body: {} }); const c = data.result?.counts || {}; if (data.ok) toast(data.result?.skippedNodes ? '刷新完成：内容未变化，未写入节点' : `刷新完成：新增 ${Number(c.new || 0)} · 更新 ${Number(c.updated || 0)} · 重启用 ${Number(c.reEnabled || 0)} · 停用 ${Number(c.disabled || 0)}`); else toast(`刷新失败：${data.result?.error || '抓取失败'}`, 'error'); await loadNodes(); } finally { if (button) button.disabled = false; }
+      return;
+    }
+    if (action === 'node-import-delete') {
+      const source = (state.importSources || []).find((item) => Number(item.id) === itemId) || { id: itemId };
+      if (!await confirmAction('删除导入源', `删除「${source.name || '#' + itemId}」后，其导入的平台免费节点将全部停用（不物理删除）；手建节点与用户使用过的候选不受影响。确认删除？`, '确认删除')) return;
+      await api(`/admin/node-import-sources/${itemId}`, { method: 'DELETE' }); toast('导入源已删除，相关导入节点已停用'); await loadNodes(); return;
+    }
     if (action === 'observed-node-collect') {
       const key = button.dataset.observedKey; const item = (state.observedNodes?.items || []).find((entry) => entry.nodeKey === key);
       if (!item) return toast('候选节点已刷新，请重试', 'error');

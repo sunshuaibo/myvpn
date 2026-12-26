@@ -31,7 +31,8 @@ test('迁移 042：nodes 重建增加 AnyTLS（及 vmess）时完整保留既有
   migrateDatabase(db); // 仅待执行 042 及以后
   assert.ok(db.prepare("SELECT 1 FROM schema_migrations WHERE id = '042_nodes_anytls.sql'").get());
   const migrated = db.prepare('SELECT * FROM nodes WHERE id = ?').get(oldNode.id);
-  assert.deepEqual({ ...migrated }, { ...oldNode }, '重建前后节点所有列值（含 is_free/assigned_device_id）应一致');
+  for (const key of Object.keys(oldNode)) assert.deepEqual(migrated[key], oldNode[key], `重建前后节点列 ${key} 应一致`);
+  assert.equal(migrated.import_source_id, null);
   assert.deepEqual(db.prepare('SELECT subscription_id, node_id, position FROM subscription_nodes').all().map((r) => ({ ...r })), [{ subscription_id: subscriptionId, node_id: oldNode.id, position: 3 }], '订阅-节点关系不应被 ON DELETE CASCADE 清掉');
   const childSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='subscription_nodes'").get().sql;
   assert.match(childSql, /REFERENCES nodes\(id\) ON DELETE CASCADE/, '子表外键应仍指向 nodes，而不是被 RENAME 改写的旧表名');

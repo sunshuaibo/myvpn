@@ -8,6 +8,7 @@ export function nodeItem(row, { includeConfig = true } = {}) {
     id: Number(row.id), name: row.name, protocol: row.protocol, server: row.server,
     port: Number(row.port), shareLink: applyShareLinkName(row.share_link, row.name), enabled: Boolean(row.enabled),
     isFree: Boolean(row.is_free), sortOrder: Number(row.sort_order), remarks: row.remarks,
+    importSourceId: row.import_source_id ?? null, importState: row.import_state ?? null, autoDisabled: Boolean(row.auto_disabled), nameCustomized: Boolean(row.name_customized),
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
   if (includeConfig) item.config = config;

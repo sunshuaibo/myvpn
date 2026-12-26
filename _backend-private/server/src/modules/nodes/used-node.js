@@ -13,7 +13,7 @@ function stableStringify(value) {
   return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
 }
 
-function credentialFingerprint(protocol, config) {
+export function credentialFingerprint(protocol, config) {
   const credentials = {};
   for (const key of CREDENTIAL_FINGERPRINT_FIELDS) {
     const value = config[key];
@@ -41,11 +41,7 @@ function validateProtocolCredentials(protocol, config) {
   }
 }
 
-export function recordUsedNode(db, body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('请求格式无效');
-  const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
-  if (!DEVICE_ID_RE.test(deviceId)) throw badRequest('deviceId 无效', { field: 'deviceId' });
-  const node = body.node;
+export function normalizeUsedNode(node) {
   if (!node || typeof node !== 'object' || Array.isArray(node)) throw badRequest('node 必须是对象', { field: 'node' });
   if (typeof node.name !== 'string') throw badRequest('node.name 必填', { field: 'node.name' });
   const nodeName = node.name.trim();
@@ -73,6 +69,15 @@ export function recordUsedNode(db, body) {
     if (shareLink && shareLink.length > 8192) throw badRequest('node.shareLink 不能超过 8192 字符', { field: 'node.shareLink' });
   }
   const fingerprint = credentialFingerprint(protocol, config);
+  return { name: nodeName, protocol, server, port, nodeKey, config, configJson, shareLink, fingerprint };
+}
+
+export function recordUsedNode(db, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('请求格式无效');
+  const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+  if (!DEVICE_ID_RE.test(deviceId)) throw badRequest('deviceId 无效', { field: 'deviceId' });
+  const normalizedNode = normalizeUsedNode(body.node);
+  const { name: nodeName, protocol, server, port, nodeKey, configJson, shareLink, fingerprint } = normalizedNode;
   const now = new Date().toISOString();
   const existing = db.prepare(`SELECT * FROM observed_node_configs WHERE server = ? AND port = ? AND protocol = ? AND credential_fingerprint = ?`).get(server, port, protocol, fingerprint);
   if (existing) {

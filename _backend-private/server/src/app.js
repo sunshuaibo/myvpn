@@ -19,6 +19,8 @@ import authRoutes from './modules/auth/routes.js';
 import userRoutes from './modules/users/routes.js';
 import nodeRoutes, { observedNodeRoutes, publicFreeNodesRoutes } from './modules/nodes/routes.js';
 import { publicUsedNodeRoutes } from './modules/nodes/used-node.js';
+import nodeImportAdminRoutes from './modules/nodes/import-routes.js';
+import { startNodeImportScheduler } from './modules/nodes/import-service.js';
 import subscriptionRoutes, { publicSubscriptionRoutes } from './modules/subscriptions/routes.js';
 import statsRoutes from './modules/stats/routes.js';
 import auditRoutes from './modules/audit/routes.js';
@@ -108,7 +110,8 @@ export async function buildApp(options = {}) {
     await scope.register(authRoutes, { prefix: '/api/auth', config });
     await scope.register(userRoutes, { prefix: '/api/users' });
   await scope.register(nodeRoutes, { prefix: '/api/nodes' });
-  await scope.register(observedNodeRoutes, { prefix: '/api/admin/nodes' });
+    await scope.register(observedNodeRoutes, { prefix: '/api/admin/nodes' });
+    await scope.register(nodeImportAdminRoutes, { prefix: '/api/admin/node-import-sources' });
     await scope.register(publicFreeNodesRoutes);
     await scope.register(subscriptionRoutes, { prefix: '/api/subscriptions' });
     await scope.register(statsRoutes, { prefix: '/api/stats' });
@@ -145,6 +148,10 @@ export async function buildApp(options = {}) {
     });
     scope.get('/', async (request, reply) => reply.redirect(`${config.basePath}/admin/` || '/admin/'));
   }, { prefix: config.basePath });
+  if (options.nodeImportScheduler !== false && options.config?.nodeImportScheduler !== false) {
+    const stopImportScheduler = startNodeImportScheduler(app);
+    app.addHook('onClose', async () => stopImportScheduler());
+  }
   return app;
 }
 

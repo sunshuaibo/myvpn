@@ -5,6 +5,7 @@ import { createNode, deleteNode, getNode, listFreeNodes, listNodes, nodeItem, up
 import { validateCreateNode, validateNodeQuery, validateUpdateNode } from './validation.js';
 import { getClientConfig } from '../client-config/routes.js';
 import { vpnOnlineCutoffIso } from '../../lib/online-status.js';
+import { createHash } from 'node:crypto';
 import { ignoreObservedNode, listObservedNodes, restoreObservedNode } from './observed.js';
 
 function registerObservedNodeRoutes(app) {
@@ -53,7 +54,20 @@ export default async function nodeRoutes(app) {
     const nodeId = id(request.params.id);
     const current = getNode(app.db, nodeId);
     const body = request.body ?? {};
-    const node = updateNode(app.db, nodeId, validateUpdateNode(body, current.protocol));
+    const hasNodeFields = ['name', 'protocol', 'server', 'port', 'config', 'shareLink', 'enabled', 'isFree', 'sortOrder', 'remarks'].some((key) => body[key] !== undefined);
+    let node = hasNodeFields ? updateNode(app.db, nodeId, validateUpdateNode(body, current.protocol)) : current;
+    if (!hasNodeFields && body.nameCustomized === undefined) validateUpdateNode(body, current.protocol);
+    if (current.import_source_id !== null && current.import_source_id !== undefined) {
+      // 管理员后台改名后保留自定义名（sync 不覆盖）；显式 nameCustomized=false 可清除标志重新跟随导入源
+      if (body.name !== undefined && node.name !== current.name) app.db.prepare('UPDATE nodes SET name_customized = 1 WHERE id = ?').run(nodeId);
+      if (body.nameCustomized === true) app.db.prepare('UPDATE nodes SET name_customized = 1 WHERE id = ?').run(nodeId);
+      if (body.nameCustomized === false) {
+        app.db.prepare('UPDATE nodes SET name_customized = 0 WHERE id = ?').run(nodeId);
+        // 清除自定义名后强制下次刷新重新比对源（避免 hash 未变跳过导致名字不跟随）
+        app.db.prepare("UPDATE node_import_sources SET last_hash = '', next_run_at = NULL WHERE id = ?").run(current.import_source_id);
+      }
+      node = getNode(app.db, nodeId);
+    }
     const nodeKey = `${node.server}:${node.port}`;
     if (body.enabled === false) {
       const reason = String(body.disableReason ?? '').trim().slice(0, 1000) || '节点已停用，请切换其他节点';
@@ -95,6 +109,15 @@ function placeholderNode(requiredVersion) {
 }
 
 export async function publicFreeNodesRoutes(app) {
+  const sendFreeNodes = (request, reply, text) => {
+    const version = createHash('sha256').update(String(text), 'utf8').digest('hex').slice(0, 16);
+    const etag = `"free-nodes-${version}"`;
+    reply.header('X-Free-Nodes-Version', version); reply.header('ETag', etag); reply.header('Cache-Control', 'no-cache');
+    const inm = String(request.headers['if-none-match'] || '');
+    if (inm && inm.split(',').map((x) => x.trim()).some((tag) => tag === etag || tag === `W/${etag}`)) return reply.code(304).send();
+    reply.header('Content-Type', 'text/plain; charset=utf-8');
+    return reply.send(Buffer.from(String(text), 'utf8').toString('base64'));
+  };
   app.get('/api/free-nodes', async (request, reply) => {
     const config = getClientConfig(app);
     const gate = config.freeNodesGate;
@@ -104,8 +127,7 @@ export async function publicFreeNodesRoutes(app) {
       const minimum = platform === 'android' ? gate.minAndroidVersion : platform === 'ios' ? gate.minIosVersion : '';
       if (!version || !minimum || compareVersion(version, minimum) < 0) {
         const shown = minimum || gate.minAndroidVersion || gate.minIosVersion || '';
-        reply.header('Content-Type', 'text/plain; charset=utf-8');
-        return Buffer.from(placeholderNode(shown), 'utf8').toString('base64');
+        return sendFreeNodes(request, reply, placeholderNode(shown));
       }
     }
     const rows = listFreeNodes(app.db);
@@ -118,7 +140,6 @@ export async function publicFreeNodesRoutes(app) {
         port: Number(row.port), config,
       });
     }).filter(Boolean);
-    reply.header('Content-Type', 'text/plain; charset=utf-8');
-    return links.length ? Buffer.from(links.join('\n'), 'utf8').toString('base64') : '';
+    return sendFreeNodes(request, reply, links.join('\n'));
   });
 }

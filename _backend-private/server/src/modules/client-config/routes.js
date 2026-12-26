@@ -123,6 +123,8 @@ export function getClientConfig(app) {
     maxConcurrent: clamp(values.get('speedtest_max_concurrent') ?? speedDefaults.maxConcurrent, 1, 16, 3),
     latencyTestUrl: speedUrl('speedtest_latency_test_url', speedDefaults.latencyTestUrl),
   };
+  const freeRefreshRaw = values.get('free_nodes_refresh_minutes'); const freeRefreshNum = Math.round(Number(freeRefreshRaw ?? 60));
+  result.freeNodesRefreshMinutes = freeRefreshRaw === undefined || !Number.isFinite(freeRefreshNum) ? 60 : (freeRefreshNum === 0 ? 0 : (freeRefreshNum >= 5 && freeRefreshNum <= 1440 ? freeRefreshNum : 60));
   return result;
 }
 
@@ -286,6 +288,11 @@ export default async function clientConfigRoutes(app) {
   ]) {
     if (speedTestValues[apiKey] === undefined) continue;
     updates.push([dbKey, speedTestUrl(speedTestValues[apiKey], label)]);
+  }
+  if (body.freeNodesRefreshMinutes !== undefined) {
+    const value = Number(body.freeNodesRefreshMinutes);
+    if (!Number.isFinite(value) || (value !== 0 && (value < 5 || value > 1440))) throw badRequest('freeNodesRefreshMinutes 必须为 0（关闭）或 5-1440 的分钟数');
+    updates.push(['free_nodes_refresh_minutes', String(Math.round(value))]);
   }
   if (!updates.length) throw badRequest('没有待更新的配置');
     const now = new Date().toISOString();
