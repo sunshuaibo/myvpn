@@ -1108,6 +1108,7 @@ let fbwOpenSeq = 0;
 let fbwOpenAbortController = null;
 let fbwDecryptSeq = 0;
 const FBW_ATTACHMENT_TIMEOUT_MS = 20000;
+const FBW_LARGE_ATTACHMENT_TIMEOUT_MS = 60000;
 const FBW_CACHE_DB_NAME = 'myvpn-admin-feedback-decrypt';
 const FBW_CACHE_DB_VERSION = 1;
 const FBW_CACHE_DEFAULT_ATTACHMENT_MB = 512;
@@ -1827,6 +1828,8 @@ function fbwHashString(value) {
 }
 function fbwTextFingerprint(msg) { return fbwHashString(`${msg?.ciphertext || ''}|${msg?.nonce || ''}`); }
 function fbwAttachmentFingerprint(msg) { return fbwHashString(`${msg?.attachmentNonce || ''}|${fbwAttachmentObjectKey(msg) || ''}`); }
+// 普通附件 20s 超时；大于 5MB 的大视频给足 60s（仍是有界超时），避免慢网络下大附件反复超时无法落入持久缓存
+function fbwAttachmentTimeoutMs(msg) { return Number(msg?.attachmentSize || 0) > 5 * 1024 * 1024 ? FBW_LARGE_ATTACHMENT_TIMEOUT_MS : FBW_ATTACHMENT_TIMEOUT_MS; }
 function fbwTextCacheKey(threadId, msg) { return `${Number(threadId)}:${Number(msg?.id)}:${fbwTextFingerprint(msg)}`; }
 function fbwAttachmentCacheKey(threadId, msg) { return `${Number(threadId)}:${Number(msg?.id)}:${fbwAttachmentFingerprint(msg)}`; }
 
@@ -2397,7 +2400,7 @@ async function decryptFeedbackE2EE(id, options = {}) {
       msg._attachment = { state: 'decrypting' };
       tasks.push((async () => {
         try {
-          const att = await fbwDecryptEncryptedAttachment(msg, threadKey.key, { signal: controller.signal, timeoutMs: FBW_ATTACHMENT_TIMEOUT_MS });
+          const att = await fbwDecryptEncryptedAttachment(msg, threadKey.key, { signal: controller.signal, timeoutMs: fbwAttachmentTimeoutMs(msg) });
           if (!isCurrent()) { try { URL.revokeObjectURL(att.url); } catch {} return; }
           fbwStoreAttachment(active.thread.id, msg, att, decryptKeyId);
           msg._attachment = att;
@@ -2434,7 +2437,7 @@ async function retryFeedbackAttachment(active, msgId) {
   const isCurrent = () => state.view === 'feedback' && state.feedback.active === active && active._decrypt?.seq === seq && !signal.aborted;
   msg._attachment = { state: 'decrypting' }; fbwComputeE2eeSummary(active); renderFeedbackActive();
   try {
-    const att = await fbwDecryptEncryptedAttachment(msg, key, { signal, timeoutMs: FBW_ATTACHMENT_TIMEOUT_MS });
+    const att = await fbwDecryptEncryptedAttachment(msg, key, { signal, timeoutMs: fbwAttachmentTimeoutMs(msg) });
     if (!isCurrent()) { try { URL.revokeObjectURL(att.url); } catch {} return; }
     fbwStoreAttachment(active.thread.id, msg, att, active._decrypt?.keyId); msg._attachment = att;
   } catch (error) {
