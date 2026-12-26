@@ -308,3 +308,6 @@
 .observed-status{display:inline-block;white-space:nowrap;}
 .observed-panel td .actions{flex-wrap:wrap;justify-content:flex-end;}
 .observed-config-chip{display:inline-block;margin-top:3px;color:#7dd3fc;border-color:rgba(125,211,252,.35);background:rgba(125,211,252,.08);}
+
+/* 概览：今日累计流量卡同时展示设备心跳流量与域名流量，两行说明避免口径混淆 */
+.stat-note-line{display:block;line-height:1.55}.stat-note-line+.stat-note-line{margin-top:4px;color:#8290a3}.stat-note-line strong{color:#aab6c8;font-weight:650}

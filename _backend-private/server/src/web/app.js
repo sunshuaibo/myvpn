@@ -297,12 +297,14 @@ async function loadOverview() {
   const live = await api('/stats/live');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const ranking = await api(`/analytics/domains?from=${today}&to=${today}&limit=10`);
+  const deviceTrafficToday = stats.deviceTrafficToday || { upload: 0, download: 0, total: 0 };
+  const domainTrafficToday = stats.domainTrafficToday || { upload: 0, download: 0, total: 0 };
   const cards = [
     ['设备总数', stats.devices.total, `今日新增 ${stats.devices.today} · 近 7 日新增 ${stats.devices.last7Days}`, '♙'],
     ['今日新增设备', stats.devices.today, '今日首次上报的匿名设备', '↗'],
     ['节点数量', stats.nodes.total, `已启用 ${stats.nodes.enabled} 个`, '⌘'],
-    ['今日累计流量', formatBytes(stats.domainTrafficToday.total), `↑ ${formatBytes(stats.domainTrafficToday.upload)} · ↓ ${formatBytes(stats.domainTrafficToday.download)}`, '↕'],
-    ['当前在线连接流量', formatBytes(live.currentTraffic.total), `最近心跳 ↑ ${formatBytes(live.currentTraffic.upload)} · ↓ ${formatBytes(live.currentTraffic.download)}`, '⇄'],
+    ['今日累计流量', formatBytes(deviceTrafficToday.total), `<span class="stat-note-line" data-testid="stat-device-traffic-today"><strong>设备流量（心跳汇总）</strong> · ↑ ${formatBytes(deviceTrafficToday.upload)} · ↓ ${formatBytes(deviceTrafficToday.download)}</span><span class="stat-note-line" data-testid="stat-domain-traffic-today">域名流量（客户端域名统计）：↑ ${formatBytes(domainTrafficToday.upload)} · ↓ ${formatBytes(domainTrafficToday.download)}</span>`, '↕'],
+    ['当前在线设备流量', formatBytes(live.currentTraffic.total), `设备最近上报（心跳/实时）· ↑ ${formatBytes(live.currentTraffic.upload)} · ↓ ${formatBytes(live.currentTraffic.download)}`, '⇄'],
   ];
   $('#stats-cards').innerHTML = cards.map(([label, value, note, icon]) => `<article class="stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon}</span></div><div class="stat-value" data-testid="stat-${label}">${value}</div><div class="stat-note">${note}</div></article>`).join('');
   renderChart(stats.deviceTrend);
