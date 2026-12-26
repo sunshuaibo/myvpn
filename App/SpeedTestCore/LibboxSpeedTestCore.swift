@@ -35,7 +35,11 @@ final class LibboxSpeedTestCore {
         // iOS unix domain socket sun_path 上限 104 字节：Libbox 命令服务器固定使用 <basePath>/command.sock (13 字节)，
         // 因此 basePath 必须 <= 90 字节。App 自己的 tmp 目录 (/private/var/mobile/Containers/Data/Application/<UUID>/tmp)
         // 约 88 字节，完整 socket 约 101 字节，满足限制；绝不能用更长的 AppGroup/SpeedTestCore 子目录。
-        let tmpPath = NSTemporaryDirectory().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        // 只去尾部斜杠，必须保留前导 "/" 作为绝对路径（trimmingCharacters 会连前导斜杠一起删掉，
+        // 导致 createDirectory 相对当前工作目录失败 NSCocoaError 513）。
+        var tmpPath = NSTemporaryDirectory()
+        while tmpPath.count > 1 && tmpPath.hasSuffix("/") { tmpPath.removeLast() }
+        let rawTmpPath = tmpPath
         let absoluteSocket = tmpPath + "/command.sock"
         let socketLength = absoluteSocket.utf8.count
         var basePath = tmpPath
@@ -51,7 +55,7 @@ final class LibboxSpeedTestCore {
         try FileManager.default.createDirectory(atPath: workingPath, withIntermediateDirectories: true)
         let effectiveSocketLength = (basePath as NSString).appendingPathComponent("command.sock").utf8.count
         socketPathToClean = (basePath as NSString).appendingPathComponent("command.sock")
-        let diagnostic = "base=\(basePath) socketLen=\(effectiveSocketLength) tmpSocketLen=\(socketLength) inbound=\(inboundPort) clash=\(clashPort)"
+        let diagnostic = "base=\(basePath) tmp=\(rawTmpPath) socketLen=\(effectiveSocketLength) tmpSocketLen=\(socketLength) inbound=\(inboundPort) clash=\(clashPort)"
         AppGroup.defaults.set(diagnostic, forKey: "vpn.speedTestCore.lastStart")
         NSLog("[SpeedTestCore] %@", diagnostic)
         guard effectiveSocketLength < 104 else {
@@ -61,7 +65,7 @@ final class LibboxSpeedTestCore {
         let setupOptions = LibboxSetupOptions()
         setupOptions.basePath = basePath
         setupOptions.workingPath = workingPath
-        setupOptions.tempPath = NSTemporaryDirectory()
+        setupOptions.tempPath = rawTmpPath
         setupOptions.logMaxLines = 100
         setupOptions.debug = false
         setupOptions.crashReportSource = "SpeedTestCore"
