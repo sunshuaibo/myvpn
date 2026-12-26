@@ -3,6 +3,7 @@ import { getClientConfig } from '../client-config/routes.js';
 import { friendlyDeviceModel } from '../../lib/device-model.js';
 import { lookupIpLocation } from '../../lib/ip-location.js';
 import { devicePresence, persistOfflineTimes } from '../../lib/offline-status.js';
+import { classificationSnapshot, classifyHost } from '../analytics/routes.js';
 
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
 
@@ -100,6 +101,65 @@ export default async function deviceAdminRoutes(app) {
       deviceId, note, banned, banConnect, banNotifications, banStats, assignedNodeId, new Date().toISOString()
     );
     return { ok: true };
+  });
+
+  app.get('/:deviceId/history', { preHandler: [app.authenticate, app.adminOnly] }, async (request) => {
+    const deviceId = text(request.params.deviceId, 128);
+    if (!/^[A-Za-z0-9._-]{8,128}$/.test(deviceId)) throw badRequest('deviceId 无效');
+    const rawDays = request.query?.days === undefined || request.query?.days === '' ? 7 : Number(request.query.days);
+    if (!Number.isInteger(rawDays) || ![1, 7, 30].includes(rawDays)) throw badRequest('days 仅支持 1、7 或 30');
+    const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    const from = new Date(Date.parse(`${today}T00:00:00Z`) - (rawDays - 1) * 86400000).toISOString().slice(0, 10);
+    const deviceRow = app.db.prepare('SELECT * FROM client_devices WHERE device_id = ?').get(deviceId);
+    const domainRows = app.db.prepare(`SELECT day, host, requests, upload_bytes, download_bytes
+      FROM device_domain_usage_daily WHERE device_id = ? AND day >= ? AND day <= ?
+      ORDER BY day DESC, requests DESC, download_bytes DESC, host ASC`).all(deviceId, from, today);
+    const activityRows = app.db.prepare(`SELECT day, platform, app_version, app_active, vpn_active, session_seconds, upload_bytes, download_bytes
+      FROM client_device_daily WHERE device_id = ? AND day >= ? AND day <= ? ORDER BY day DESC`).all(deviceId, from, today);
+    const nodeRows = app.db.prepare(`SELECT day, node_key, node_name, platform, app_version, vpn_active, session_seconds, upload_bytes, download_bytes
+      FROM client_device_node_daily WHERE device_id = ? AND day >= ? AND day <= ? ORDER BY day DESC, session_seconds DESC, node_key ASC`).all(deviceId, from, today);
+    const snapshot = classificationSnapshot(app.db);
+    const groups = new Map();
+    const ensureGroup = (day) => { if (!groups.has(day)) groups.set(day, { day, domains: [], activity: null, nodes: [] }); return groups.get(day); };
+    let totalRequests = 0; let totalUpload = 0; let totalDownload = 0; const hosts = new Set();
+    for (const row of domainRows) {
+      const group = ensureGroup(row.day); const category = classifyHost(row.host, snapshot);
+      const requests = Number(row.requests || 0); const upload = Number(row.upload_bytes || 0); const download = Number(row.download_bytes || 0);
+      group.domains.push({ host: row.host, category: category.category, categoryName: category.categoryName, categoryLabel: category.categoryLabel, categoryDisplayName: category.categoryDisplayName, categoryColor: category.categoryColor, categoryRuleId: category.categoryRuleId, requests, upload, download });
+      totalRequests += requests; totalUpload += upload; totalDownload += download; hosts.add(row.host);
+    }
+    const activityList = activityRows.map((row) => ({
+      day: row.day, platform: row.platform, appVersion: row.app_version,
+      appActive: Number(row.app_active) === 1, vpnActive: Number(row.vpn_active) === 1,
+      sessionSeconds: Number(row.session_seconds || 0), upload: Number(row.upload_bytes || 0), download: Number(row.download_bytes || 0),
+    }));
+    const nodeDaily = nodeRows.map((row) => ({
+      day: row.day, nodeKey: row.node_key, nodeName: row.node_name || '', platform: row.platform, appVersion: row.app_version,
+      vpnActive: Number(row.vpn_active) === 1, sessionSeconds: Number(row.session_seconds || 0), upload: Number(row.upload_bytes || 0), download: Number(row.download_bytes || 0),
+    }));
+    for (const activity of activityList) ensureGroup(activity.day).activity = activity;
+    for (const node of nodeDaily) ensureGroup(node.day).nodes.push(node);
+    const daily = [...groups.values()].sort((a, b) => b.day.localeCompare(a.day)).map((group) => {
+      const requests = group.domains.reduce((sum, item) => sum + item.requests, 0);
+      const upload = group.domains.reduce((sum, item) => sum + item.upload, 0);
+      const download = group.domains.reduce((sum, item) => sum + item.download, 0);
+      return { ...group, summary: { domainCount: group.domains.length, requests, upload, download } };
+    });
+    return {
+      deviceId, days: rawDays, from, to: today,
+      device: deviceRow ? {
+        deviceId: deviceRow.device_id, platform: deviceRow.platform, appVersion: deviceRow.app_version,
+        deviceModel: friendlyDeviceModel(deviceRow.platform, deviceRow.device_model), deviceName: deviceRow.device_name || '',
+        lastIp: deviceRow.last_ip || '', lastSeenAt: deviceRow.last_seen_at,
+      } : null,
+      daily, activity: activityList, nodeDaily,
+      totals: {
+        requests: totalRequests, upload: totalUpload, download: totalDownload, domainCount: hosts.size,
+        appActiveDays: activityList.filter((item) => item.appActive).length,
+        vpnActiveDays: activityList.filter((item) => item.vpnActive).length,
+        sessionSeconds: activityList.reduce((sum, item) => sum + item.sessionSeconds, 0),
+      },
+    };
   });
 
   app.delete('/:deviceId', { preHandler: [app.authenticate, app.adminOnly] }, async (request, reply) => {

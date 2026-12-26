@@ -299,7 +299,7 @@ async function loadDeviceList() {
       const softwareStatus = deviceStatusCell(row.softwareOnline, '软件在线', row.lastAppOfflineAt, row.lastAppOfflineSource, row.lastAppOfflineEstimated);
       const vpnStatus = deviceStatusCell(row.vpnOnline, 'VPN 在线', row.lastVpnOfflineAt, row.lastVpnOfflineSource, row.lastVpnOfflineEstimated);
       const policy = row.banned ? '<div class="cell-sub">已封禁</div>' : (row.note ? `<div class="cell-sub">${esc(row.note)}</div>` : '');
-      return `<tr data-device-row="${esc(row.deviceId)}" class="${(state.feedback.deviceHighlight === row.deviceId) ? 'device-row-highlight' : ''}"><td class="mono">${esc(row.deviceId)}</td><td>${esc(row.deviceModel || '未知型号')}<div class="cell-sub">${esc(row.deviceName || '')}</div>${policy}</td><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td class="mono">${esc(row.lastIp || '—')}${row.ipLocation ? `<div class="cell-sub">IP属地：${esc(row.ipLocation)}</div>` : ''}</td><td>${softwareStatus}</td><td>${vpnStatus}</td><td>${row.vpnOnline ? esc(row.nodeName || row.nodeKey || '未连接') : '未连接'}</td><td class="mono" title="${esc(row.fingerprint)}">${esc(row.fingerprint ? row.fingerprint.slice(0, 12) + '…' : '—')}</td><td>${formatDate(row.firstSeenAt)}</td><td>${formatDate(row.lastSeenAt)}</td><td class="align-right"><div class="actions"><button class="button secondary small" data-action="device-policy" data-id="${esc(row.deviceId)}">设置</button><button class="button secondary small" data-action="device-notify" data-id="${esc(row.deviceId)}">发通知</button><button class="button ghost small" data-action="device-delete" data-id="${esc(row.deviceId)}">删除</button></div></td></tr>`;
+      return `<tr data-device-row="${esc(row.deviceId)}" class="${(state.feedback.deviceHighlight === row.deviceId) ? 'device-row-highlight' : ''}"><td class="mono">${esc(row.deviceId)}</td><td>${esc(row.deviceModel || '未知型号')}<div class="cell-sub">${esc(row.deviceName || '')}</div>${policy}</td><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td class="mono">${esc(row.lastIp || '—')}${row.ipLocation ? `<div class="cell-sub">IP属地：${esc(row.ipLocation)}</div>` : ''}</td><td>${softwareStatus}</td><td>${vpnStatus}</td><td>${row.vpnOnline ? esc(row.nodeName || row.nodeKey || '未连接') : '未连接'}</td><td class="mono" title="${esc(row.fingerprint)}">${esc(row.fingerprint ? row.fingerprint.slice(0, 12) + '…' : '—')}</td><td>${formatDate(row.firstSeenAt)}</td><td>${formatDate(row.lastSeenAt)}</td><td class="align-right"><div class="actions"><button class="button secondary small" data-action="device-history" data-id="${esc(row.deviceId)}" data-testid="device-history-button">访问历史</button><button class="button secondary small" data-action="device-policy" data-id="${esc(row.deviceId)}">设置</button><button class="button secondary small" data-action="device-notify" data-id="${esc(row.deviceId)}">发通知</button><button class="button ghost small" data-action="device-delete" data-id="${esc(row.deviceId)}">删除</button></div></td></tr>`;
     }).join('') : emptyRow(11, '暂无设备');
     pagination('#device-list-pagination', data.pagination, 'device-list');
   } catch (error) { $('#device-list-body').innerHTML = emptyRow(9, error.message); throw error; }
@@ -471,6 +471,68 @@ function openDevicePolicy(deviceId) {
       toast('设备设置已保存'); await loadDeviceList();
     },
   });
+}
+
+let deviceHistoryState = null;
+
+function fbwHistoryDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (total < 60) return `${total} 秒`;
+  const hours = Math.floor(total / 3600); const minutes = Math.floor((total % 3600) / 60);
+  return hours > 0 ? `${hours} 小时 ${minutes} 分` : `${minutes} 分 ${total % 60} 秒`;
+}
+
+async function openDeviceHistory(deviceId) {
+  const summary = (state.deviceList || []).find((item) => item.deviceId === deviceId) || { deviceId };
+  const modal = $('#modal'); if (modal.open) modal.close();
+  modal.classList.add('history-modal');
+  const view = { deviceId, days: 7, data: null, loading: false, error: '' };
+  deviceHistoryState = view;
+  let render; let loadHistory;
+  const closeHistory = () => { if (modal.open) modal.close(); };
+  render = () => {
+    const data = view.data; const device = data?.device || summary;
+    const titleName = device.deviceName || device.deviceModel || device.deviceId || deviceId;
+    const platform = device.platform || summary.platform || ''; const version = device.appVersion || summary.appVersion || '';
+    const subtitle = [device.deviceModel || summary.deviceModel || '', platform, version ? `v${version}` : ''].filter(Boolean).join(' · ');
+    const rangeButtons = [1, 7, 30].map((n) => `<button type="button" class="domain-chip history-days-btn${view.days === n ? ' active' : ''}" data-history-days="${n}" data-testid="history-days-${n}"><span>近 ${n} 天</span></button>`).join('');
+    let content = '';
+    if (view.loading) content = '<div class="fbw-empty" data-testid="device-history-loading">正在加载访问历史…</div>';
+    else if (view.error) content = `<div class="fbw-empty" data-testid="device-history-error">加载失败：${esc(view.error)} <button type="button" class="fbw-retry-btn" data-history-retry data-testid="history-retry">点击重试</button></div>`;
+    else if (data) {
+      if (!data.daily || !data.daily.length) content = '<div class="fbw-empty" data-testid="device-history-empty">暂无访问记录（需客户端升级后上报）</div>';
+      else content = data.daily.map((group) => {
+        const activity = group.activity;
+        const activityHtml = activity ? `<div class="history-activity" data-testid="history-activity"><span class="chip">软件活跃 ${activity.appActive ? '是' : '否'}</span><span class="chip">VPN 活跃 ${activity.vpnActive ? '是' : '否'}</span><span class="chip">会话 ${esc(fbwHistoryDuration(activity.sessionSeconds))}</span><span class="cell-sub">当日心跳流量 ↑ ${formatBytes(activity.upload)} · ↓ ${formatBytes(activity.download)}</span></div>` : '';
+        const nodes = group.nodes || [];
+        const nodesHtml = nodes.length ? `<div class="history-nodes"><span>连接节点</span>${nodes.map((node) => `<span class="chip">${esc(node.nodeName || node.nodeKey || '未知节点')} · ${esc(fbwHistoryDuration(node.sessionSeconds))} · ↑ ${formatBytes(node.upload)} ↓ ${formatBytes(node.download)}</span>`).join('')}</div>` : '';
+        const rows = group.domains.length
+          ? `<div class="table-wrap"><table class="history-table"><thead><tr><th>网站 / 域名</th><th>分类</th><th>次数</th><th>上行</th><th>下行</th></tr></thead><tbody>${group.domains.map((item) => `<tr data-history-host="${esc(item.host)}"><td><span class="cell-title">${esc(domainDisplayHost(item.host))}</span></td><td>${domainCategoryBadge(item)}</td><td>${Number(item.requests || 0).toLocaleString('zh-CN')}</td><td>${formatBytes(item.upload || 0)}</td><td>${formatBytes(item.download || 0)}</td></tr>`).join('')}</tbody></table></div>`
+          : '<div class="fbw-empty history-empty-domains" data-testid="device-history-empty">暂无访问记录（需客户端升级后上报）</div>';
+        return `<section class="history-day" data-history-day="${esc(group.day)}"><div class="history-day-head"><div><strong>${esc(group.day)}</strong><span class="cell-sub">域名 ${Number(group.summary.domainCount || 0)} 个 · ${Number(group.summary.requests || 0).toLocaleString('zh-CN')} 次 · ↑ ${formatBytes(group.summary.upload)} · ↓ ${formatBytes(group.summary.download)}</span></div></div>${activityHtml}${nodesHtml}${rows}</section>`;
+      }).join('');
+    }
+    const totalsHtml = data ? `<div class="history-totals" data-testid="history-totals">近 ${view.days} 天：${Number(data.totals.requests || 0).toLocaleString('zh-CN')} 次 · ↑ ${formatBytes(data.totals.upload)} · ↓ ${formatBytes(data.totals.download)} · 软件活跃 ${data.totals.appActiveDays} 天 / VPN 活跃 ${data.totals.vpnActiveDays} 天</div>` : '';
+    $('#modal-content').innerHTML = `<div class="device-history-shell" data-testid="device-history-modal"><div class="modal-head"><div><h2>访问历史</h2><p>${esc(titleName)}${subtitle ? ` · ${esc(subtitle)}` : ''}<br><span class="muted compact">${esc(deviceId)}</span></p></div><button type="button" class="modal-close" data-history-close aria-label="关闭">×</button></div><div class="history-toolbar"><div class="history-range">${rangeButtons}</div>${totalsHtml}</div><div class="history-content" data-testid="device-history-content">${content}</div><p class="muted compact history-caveat">按客户端上报的域名统计，分类来自后台「域名分类」规则；旧版客户端未携带 deviceId 时仅计入全局排行，设备访问历史为空属正常。设备已清理/无记录时显示为空。</p></div>`;
+    const shell = $('#modal-content');
+    shell.querySelector('[data-history-close]')?.addEventListener('click', closeHistory);
+    shell.querySelectorAll('[data-history-days]').forEach((btn) => btn.addEventListener('click', () => { const next = Number(btn.dataset.historyDays); if (view.days === next && !view.error) return; view.days = next; loadHistory(); }));
+    shell.querySelector('[data-history-retry]')?.addEventListener('click', loadHistory);
+  };
+  loadHistory = async () => {
+    view.loading = true; view.error = ''; render();
+    try {
+      const data = await api(`/admin/devices/${encodeURIComponent(deviceId)}/history?days=${view.days}`, { timeoutMs: 15000 });
+      if (deviceHistoryState !== view) return;
+      view.data = data; view.loading = false; render();
+    } catch (error) {
+      if (deviceHistoryState !== view) return;
+      view.loading = false; view.error = error?.message || '加载失败'; render();
+    }
+  };
+  modal.addEventListener('close', () => { modal.classList.remove('history-modal'); if (deviceHistoryState === view) deviceHistoryState = null; }, { once: true });
+  modal.showModal();
+  await loadHistory();
 }
 
 function formElementChecked(form, name) { return form.get(name) === 'on'; }
@@ -974,6 +1036,7 @@ $('#content').addEventListener('click', async (event) => {
     if (action === 'announcement-delete') { if (await confirmAction('删除公告', '确认删除这条公告？', '删除')) { await api(`/announcements/${itemId}`, { method: 'DELETE' }); toast('公告已删除'); await loadAnnouncements(); } return; }
     if (action === 'copy-download') { await copyText(button.dataset.url); return toast('下载直链已复制'); }
     if (action === 'refresh-device-list') { await loadDeviceList(); return; }
+    if (action === 'device-history') { await openDeviceHistory(String(button.dataset.id)); return; }
     if (action === 'device-policy') { openDevicePolicy(button.dataset.id); return; }
     if (action === 'feedback-open') {
       const targetId = Number(button.dataset.id);

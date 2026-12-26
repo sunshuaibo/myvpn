@@ -275,3 +275,21 @@
 .fbw-retry-btn:hover{background:rgba(255,255,255,.2)}
 .fbw-locked-text{flex-wrap:wrap;white-space:normal}
 .fbw-e2ee-alert-actions{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap;align-self:center}
+
+/* ===== 设备访问历史（设备列表每行入口 → 模态框） ===== */
+#modal.history-modal{width:min(980px,calc(100% - 30px));}
+.device-history-shell{padding:24px;}
+.history-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;}
+.history-range{display:flex;gap:8px;flex-wrap:wrap;}
+.history-days-btn{cursor:pointer;}
+.history-totals{font-size:11px;color:#9aa8bd;}
+.history-content{display:flex;flex-direction:column;gap:12px;max-height:58vh;overflow:auto;padding-right:2px;}
+.history-day{border:1px solid #263143;border-radius:12px;background:#0f1621;padding:12px;}
+.history-day-head strong{font-size:12px;color:#e6edf8;}
+.history-day-head .cell-sub{margin-left:8px;display:inline-block;}
+.history-activity{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0;}
+.history-nodes{font-size:10.5px;color:#9aa8bd;margin:6px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.history-table{margin-top:8px;}
+.history-table th,.history-table td{padding:7px 8px;font-size:11px;}
+.history-empty-domains{padding:12px !important;}
+.history-caveat{margin-top:12px !important;line-height:1.6;}

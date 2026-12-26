@@ -62,6 +62,12 @@ export async function publicTelemetryRoutes(app) {
     const day = cleanDay(body.day);
     const items = body.items;
     if (!Array.isArray(items) || !items.length || items.length > 500) throw badRequest('items 数量须为 1-500');
+    // 可选 deviceId：新客户端携带后同时写入设备维度明细；旧客户端不传则只写全局表（兼容）。
+    let deviceId = null;
+    if (body.deviceId !== undefined && body.deviceId !== null && String(body.deviceId).trim() !== '') {
+      deviceId = String(body.deviceId).trim();
+      if (!/^[A-Za-z0-9._-]{8,128}$/.test(deviceId)) throw badRequest('deviceId 无效');
+    }
     const batchId = typeof body.batchId === 'string' ? body.batchId.trim().slice(0, 120) : '';
     if (batchId) {
       const exists = app.db.prepare('SELECT 1 FROM telemetry_batches WHERE batch_id = ?').get(batchId);
@@ -88,11 +94,24 @@ export async function publicTelemetryRoutes(app) {
         requests = requests + excluded.requests,
         updated_at = excluded.updated_at
     `);
+    const upsertDevice = app.db.prepare(`
+      INSERT INTO device_domain_usage_daily (day, device_id, host, upload_bytes, download_bytes, requests, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(day, device_id, host) DO UPDATE SET
+        upload_bytes = upload_bytes + excluded.upload_bytes,
+        download_bytes = download_bytes + excluded.download_bytes,
+        requests = requests + excluded.requests,
+        updated_at = excluded.updated_at
+    `);
     app.db.exec('BEGIN IMMEDIATE');
     try {
       if (batchId) insert.run(batchId);
       const now = new Date().toISOString();
-      for (const row of rows) upsert.run(day, row.host, row.upload, row.download, row.requests, now);
+      for (const row of rows) {
+        // 全局表始终写入一次（保持现有排行不变）；设备表仅额外记录，不要再次累加进全局，避免重复计数
+        upsert.run(day, row.host, row.upload, row.download, row.requests, now);
+        if (deviceId) upsertDevice.run(day, deviceId, row.host, row.upload, row.download, row.requests, now);
+      }
       app.db.exec('COMMIT');
     } catch (error) {
       app.db.exec('ROLLBACK');
@@ -204,7 +223,7 @@ function domainRuleItem(row) {
 }
 
 // 运行时全部读取数据库：分类/规则均为后台可维护数据，不在代码中写死域名归属。
-function classificationSnapshot(db) {
+export function classificationSnapshot(db) {
   const categories = listDomainCategories(db).map(({ code, name, color, sortOrder, builtin }) => ({ code, name, color, sortOrder, builtin }));
   const categoryMap = new Map(categories.map((category) => [category.code, category]));
   const rules = db.prepare('SELECT id, pattern, match_type AS matchType, category, label, enabled FROM domain_classification_rules WHERE enabled = 1').all();
@@ -214,7 +233,7 @@ function classificationSnapshot(db) {
   return { categories, categoryMap, rules, ruleById: new Map(rules.map((rule) => [rule.id, rule])) };
 }
 
-function classifyHost(host, snapshot) {
+export function classifyHost(host, snapshot) {
   const normalized = String(host || '').toLowerCase();
   let matched = null;
   for (const rule of snapshot.rules) {
