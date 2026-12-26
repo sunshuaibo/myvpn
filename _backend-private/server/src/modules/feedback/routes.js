@@ -64,9 +64,12 @@ function getFeedbackCleanupState(db) {
 }
 
 function normalizeMime(value) { return String(value ?? '').trim().toLowerCase().split(';')[0].trim(); }
+// 标准 Office Open XML 文档（docx/xlsx/pptx 等）MIME 含 "openxmlformats"，不能被子串 xml 规则误判为 XML；它们是下载型文件，不是可执行网页/脚本
+const SAFE_OPENXML_OFFICE_MIME_RX = /^application\/vnd\.openxmlformats-officedocument\.[a-z0-9.+-]+$/;
 function isDangerousFileMime(mime) {
   const value = normalizeMime(mime);
   if (!value) return true;
+  if (SAFE_OPENXML_OFFICE_MIME_RX.test(value)) return false;
   return /(html|javascript|ecmascript|svg|xml|shockwave|wasm|x-msdownload|x-dosexec|x-executable|x-sharedlib|java-archive|x-httpd-php|android\.package-archive|apple-diskimage|debian\.binary-package|redhat\.package-manager|x-shellscript|x-sh$|^text\/css$)/.test(value);
 }
 // 非媒体文件扩展名清洗：仅小写字母数字、最多 10 位；无扩展名回退 bin（最终白名单还会整体校验）
@@ -76,6 +79,14 @@ function sanitizeFileExtension(filename) {
   let ext = dot > 0 ? base.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) : '';
   if (!ext) ext = 'bin';
   return ext;
+}
+// 附件展示文件名：仅保留安全 basename 文本（去路径/控制字符、限长）；原始名称用于 attachmentName / 下载名。
+// objectKey 仍只用随机 UUID + 白名单扩展名，不使用用户文件名；E2EE 附件不把 filename 写入数据库。
+function sanitizeAttachmentFilename(value) {
+  let name = String(value ?? '').split(/[\\/]/).pop() || '';
+  name = name.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!name || name === '.' || name === '..') return '';
+  return name.slice(0, 200);
 }
 function extensionFromObjectKey(key) { const index = key.lastIndexOf('.'); return index >= 0 ? key.slice(index + 1).toLowerCase() : ''; }
 function basenameFromObjectKey(key) { return key.slice(key.lastIndexOf('/') + 1); }
@@ -383,7 +394,8 @@ async function validateUploadedAttachmentRow(oss, upload) {
     if (OSS_RESERVED_MEDIA_EXTENSIONS.has(ext)) throw badRequest('文件附件类型校验失败');
     if (isDangerousFileMime(headMime) || DANGEROUS_FILE_EXTENSIONS.has(ext)) throw badRequest('不允许上传网页、脚本等可执行文件');
   }
-  return { objectKey, name: basenameFromObjectKey(objectKey), size, type: upload.kind };
+  const displayName = sanitizeAttachmentFilename(upload.filename) || basenameFromObjectKey(objectKey);
+  return { objectKey, name: displayName, size, type: upload.kind };
 }
 
 // E2EE 加密附件：OSS 只存密文。服务端只校验 objectKey、HEAD 大小/不透明类型是否与申请一致；
@@ -565,10 +577,12 @@ export async function publicFeedbackRoutes(app) {
     const limit = ossAttachmentLimit(kind, thread);
     assertAttachmentSize(kind, size, limit);
     const objectKey = oss.buildObjectKey(ext, new Date());
-    if (!isOssKey(objectKey)) throw new Error('生成的附件 objectKey 未通过白名单校验');
-    const signed = oss.signPut(objectKey, mime, OSS_PUT_TTL_SECONDS);
-    db.prepare('INSERT INTO feedback_uploads (object_key, device_id, purpose, kind, mime, size, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(objectKey, deviceId, purpose, kind, mime, size, signed.expiresAt);
+  if (!isOssKey(objectKey)) throw new Error('生成的附件 objectKey 未通过白名单校验');
+  const signed = oss.signPut(objectKey, mime, OSS_PUT_TTL_SECONDS);
+  // 明文附件记录原始展示文件名（用于 attachmentName）；E2EE 附件保持空字符串，不把真实文件名落明文库
+  const storedFilename = encryptedThread ? '' : sanitizeAttachmentFilename(filename);
+  db.prepare('INSERT INTO feedback_uploads (object_key, device_id, purpose, kind, mime, size, expires_at, filename) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(objectKey, deviceId, purpose, kind, mime, size, signed.expiresAt, storedFilename);
     reply.code(200).send({ objectKey, uploadUrl: signed.uploadUrl, method: 'PUT', headers: signed.headers, expiresAt: signed.expiresAt });
   });
 

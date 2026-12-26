@@ -306,6 +306,23 @@ test('presign：device/purpose/kind/mime/size 校验、线程归属、权限位�
   }
   expectError(await presign(app, { deviceId: deviceB, purpose: 'message', threadId: threadB, kind: 'file', filename: 'page.html', mime: 'text/plain', size: 10 }), 400, /不允许上传网页、脚本等可执行文件/);
   expectError(await presign(app, { deviceId: deviceB, purpose: 'message', threadId: threadB, kind: 'file', filename: 'run.js', mime: 'application/octet-stream', size: 10 }), 400, /不允许上传网页、脚本等可执行文件/);
+  // Office OpenXML 标准 MIME 含 "openxmlformats"（子串 xml）不得被危险类型正则误拒；真正的 XML/HTML/SVG/JS 仍拒绝
+  const deviceOffice = dev('office');
+  const officeNow = new Date().toISOString();
+  const threadOffice = Number(app.db.prepare(`INSERT INTO feedback_threads (device_id, platform, app_version, device_model, category_id, category_name, description, file_permission_image, file_permission_file, file_permission_video, file_max_mb, video_max_mb, status, created_at, updated_at)
+    VALUES (?, 'android', '1.0.45', 'Office Test Phone', 1, '连接失败', '', 1, 1, 1, 5, 30, 'open', ?, ?)`).run(deviceOffice, officeNow, officeNow).lastInsertRowid);
+  for (const [filename, mime, ext] of [
+    ['report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx'],
+    ['sheet.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'xlsx'],
+    ['slides.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'pptx'],
+  ]) {
+    const office = await presignOk(app, { deviceId: deviceOffice, purpose: 'message', threadId: threadOffice, kind: 'file', filename, mime, size: 2048 });
+    assert.match(office.objectKey, new RegExp(`\\.${ext}$`));
+    assert.deepEqual(office.headers, { 'Content-Type': mime });
+  }
+  for (const mime of ['application/xml', 'text/html', 'application/xhtml+xml', 'image/svg+xml', 'application/javascript']) {
+    expectError(await presign(app, { deviceId: deviceOffice, purpose: 'message', threadId: threadOffice, kind: 'file', filename: 'x.bin', mime, size: 10 }), 400, /不允许上传网页、脚本等可执行文件/);
+  }
   // 视频/图片大小上限（每个 device 独立，避免限流）
   expectError(await presign(app, { deviceId: dev('lim1'), purpose: 'thread', kind: 'image', mime: 'image/jpeg', size: IMAGE_MAX + 1 }), 400, /图片不能超过 3MB/);
   const deviceC = dev('plainC'); const threadC = await createPlainThread(app, deviceC, { fileMaxMB: 5, videoMaxMB: 30 });
@@ -418,7 +435,8 @@ test('明文新会话 attachmentKey：presign→PUT(模拟)→提交 → HEAD �
   assert.equal(message.attachmentSize, PNG_SAMPLE.length);
   assert.equal(message.attachmentEncrypted, false);
   assert.equal(message.attachmentNonce, '');
-  assert.equal(message.attachmentName, path.basename(key));
+  assert.equal(message.attachmentName, 'shot.jpg', '明文新会话 OSS 附件应保留用户原始文件名');
+  assert.equal(app.db.prepare('SELECT filename FROM feedback_uploads WHERE object_key = ?').get(key).filename, 'shot.jpg');
   assert.equal(message.attachmentUrl.startsWith('https://myvpn-test.oss-cn-hongkong.aliyuncs.com/feedback/'), true, '明文 OSS 附件返回签名 GET 绝对 URL');
   assert.ok(message.attachmentUrl.includes(key));
   assert.equal(message.body, '带 OSS 图片的反馈');
@@ -510,7 +528,7 @@ test('明文会话发消息 attachmentKey：权限/大小/类型/HEAD 校验、�
   const fileOk = await send({ attachmentKey: fileKey });
   assert.equal(fileOk.statusCode, 201, fileOk.body);
   const fileMsg = fileOk.json().message;
-  assert.equal(fileMsg.attachmentType, 'file'); assert.equal(fileMsg.attachmentName, path.basename(fileKey));
+  assert.equal(fileMsg.attachmentType, 'file'); assert.equal(fileMsg.attachmentName, 'report.pdf', '明文消息 OSS 附件应保留用户原始文件名');
   assert.equal(new URL(fileMsg.attachmentUrl).searchParams.get('response-content-disposition'), 'attachment');
   // 文件超限（fileMaxMB=2）
   const bigFileKey = await stageFromPresign({ deviceId: device, purpose: 'message', threadId: tid, kind: 'file', filename: 'big.zip', mime: 'application/zip', size: 1024 });
@@ -545,6 +563,47 @@ test('明文会话发消息 attachmentKey：权限/大小/类型/HEAD 校验、�
   assert.ok(!JSON.stringify(userDetail.json()).includes('test-secret'));
   assert.equal(app.db.prepare('SELECT used_at FROM feedback_uploads WHERE object_key = ?').get(lateKey).used_at, null, '未成功提交的凭证不得核销');
   assert.equal(JSON.stringify(userDetail.json()).includes('QkFTRTY0'), false);
+});
+
+test('明文 OSS 附件保留原始文件名（含 Office OpenXML docx/xlsx/pptx）：presign filename 持久化 → attachmentName 原文件名；路径/控制字符清洗；E2EE 不落明文 filename', async (t) => {
+  const { app, fake } = await createOssApp(t);
+  const device = dev('orig-name');
+  const tid = await createPlainThread(app, device, { allowImage: true, allowFile: true, allowVideo: true, fileMaxMB: 10, videoMaxMB: 30 });
+  const cases = [
+    { filename: '..\\folder\\年度 报告 (final).docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', ext: 'docx', expected: '年度 报告 (final).docx' },
+    { filename: 'C:\\Users\\demo\\预算表.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ext: 'xlsx', expected: '预算表.xlsx' },
+    { filename: '..\\..\\演示 文稿.pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', ext: 'pptx', expected: '演示 文稿.pptx' },
+    { filename: '..\\..\\evil\r\nname\u0000.pdf', mime: 'application/pdf', ext: 'pdf', expected: 'evilname.pdf' },
+  ];
+  for (const item of cases) {
+    const out = await presignOk(app, { deviceId: device, purpose: 'message', threadId: tid, kind: 'file', filename: item.filename, mime: item.mime, size: 2048 });
+    assert.match(out.objectKey, new RegExp(`\\.${item.ext}$`), 'objectKey 仍只用随机 UUID + 白名单扩展名');
+    assert.equal(app.db.prepare('SELECT filename FROM feedback_uploads WHERE object_key = ?').get(out.objectKey).filename, item.expected, 'presign 记录清洗后的安全原文件名');
+    fake.stage(out.objectKey, { size: 2048, mime: item.mime });
+    const res = await app.inject({ method: 'POST', url: `/api/feedback/threads/${tid}/messages`, payload: { deviceId: device, attachmentKey: out.objectKey } });
+    assert.equal(res.statusCode, 201, res.body);
+    const msg = res.json().message;
+    assert.equal(msg.attachmentType, 'file');
+    assert.equal(msg.attachmentName, item.expected, '明文消息 attachmentName 应为用户原始文件名（非随机 objectKey basename）');
+    assert.equal(new URL(msg.attachmentUrl).searchParams.get('response-content-disposition'), 'attachment');
+    assert.equal(app.db.prepare('SELECT attachment_name FROM feedback_messages WHERE id = ?').get(msg.id).attachment_name, item.expected);
+  }
+  // 兼容历史记录：filename 为空时回退 objectKey basename（旧行为）
+  const legacyKey = `feedback/202612/${randomUUID()}.pdf`;
+  fake.stage(legacyKey, { size: 100, mime: 'application/pdf', buffer: Buffer.alloc(100) });
+  app.db.prepare('INSERT INTO feedback_uploads (object_key, device_id, purpose, kind, mime, size, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(legacyKey, device, 'message', 'file', 'application/pdf', 100, new Date(Date.now() + 600000).toISOString());
+  const legacyRes = await app.inject({ method: 'POST', url: `/api/feedback/threads/${tid}/messages`, payload: { deviceId: device, attachmentKey: legacyKey } });
+  assert.equal(legacyRes.statusCode, 201, legacyRes.body);
+  assert.equal(legacyRes.json().message.attachmentName, path.basename(legacyKey));
+
+  // E2EE presign 不持久化明文 filename（真实文件名只应在 MVFB 加密头里）
+  const e2eeDevice = dev('orig-name-e2ee');
+  const e2eeTid = insertE2eeThread(app, e2eeDevice);
+  await setPermissions(app, e2eeTid, { fileMaxMB: 10, videoMaxMB: 30 });
+  const e2eePresign = await presignOk(app, { deviceId: e2eeDevice, purpose: 'message', threadId: e2eeTid, kind: 'file', filename: '机密合同.docx', mime: 'application/octet-stream', size: 100 });
+  assert.match(e2eePresign.objectKey, /\.bin$/);
+  assert.equal(app.db.prepare('SELECT filename FROM feedback_uploads WHERE object_key = ?').get(e2eePresign.objectKey).filename, '', 'E2EE 附件的明文 filename 不得落库');
 });
 
 // =====================================================================
