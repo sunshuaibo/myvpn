@@ -512,6 +512,7 @@ private object FeedbackApi {
         val root = JSONObject(get("/api/client-config"))
         ClientConfig.applySpeedTest(root)
         ClientConfig.applyUsedNodeReport(root)
+        ClientConfig.applyFreeNodesRefresh(root)
         val fb = root.optJSONObject("data")?.optJSONObject("feedback") ?: root.optJSONObject("feedback") ?: JSONObject()
         return parseFeedbackConfig(fb)
     }
@@ -1654,7 +1655,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     val context = LocalContext.current
     val deviceId = remember { DeviceHeartbeat.deviceId(context) }
     val appVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.58"
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.59"
     }
     var types by remember { mutableStateOf<List<FbType>>(emptyList()) }
     var threads by remember { mutableStateOf<List<FbThread>>(emptyList()) }

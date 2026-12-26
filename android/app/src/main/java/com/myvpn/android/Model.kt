@@ -129,6 +129,7 @@ object Store {
     fun replaceFree(list: List<Node>) {
         // 旧数据可能同时有 free=true 或 sourceName=平台免费；按同线路身份建索引；若同身份有多条，优先取当前选中那条的 id。
         val oldFree = nodes.filter { it.free || it.sourceName == "平台免费" }
+        val selectedWasFree = oldFree.any { it.id == selectedId }
         val oldFreeByKey = mutableMapOf<String, Node>()
         oldFree.forEach { old ->
             val key = stableNodeKey(old)
@@ -146,7 +147,12 @@ object Store {
             freshFree.add(if (previous != null) normalized.copy(id = previous.id) else normalized)
         }
         nodes.addAll(0, freshFree)
-        if (selectedId == null || nodes.none { it.id == selectedId }) selectedId = nodes.firstOrNull()?.id
+        if (selectedId == null || nodes.none { it.id == selectedId }) {
+            // 正在使用/启动中的平台免费节点被下架：保留 selectedId（列表不显示该行，首页/通知用运行快照继续显示当前隧道），
+            // 不得改选其它节点或触发自动切换/断开；未运行时才回退到首个节点。
+            val keepRunningRemovedSelection = selectedWasFree && (VpnState.running.value || VpnState.starting.value)
+            if (!keepRunningRemovedSelection) selectedId = nodes.firstOrNull()?.id
+        }
         save()
     }
 

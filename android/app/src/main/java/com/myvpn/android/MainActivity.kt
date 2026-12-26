@@ -43,6 +43,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import java.util.Locale
@@ -167,6 +170,7 @@ private fun MyVpnApp() {
     val updateRequest = (context as? MainActivity)?.openUpdateRequest ?: 0
     LaunchedEffect(updateRequest) { if (updateRequest > 0) tab = 3 }
     var revision by remember { mutableIntStateOf(0) }
+    val freeSyncTick = FreeNodesSync.changeTick.value
     var showAdd by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var forceUpdate by remember { mutableStateOf<Net.AndroidUpdate?>(null) }
@@ -190,19 +194,23 @@ private fun MyVpnApp() {
      * 成功后 Store.replaceFree 保持既有节点/已选不变（只替换 free 节点，且仅在没有有效选中时才选第一台）。
      * 若用户在无节点时点过连接（pendingConnect）：成功则递增 freeFetchDoneTick 触发自动继续连接；失败/空列表给明确提示并清 pending。
      */
-    fun fetchFreeNodes() {
+    fun fetchFreeNodes(silent: Boolean = false) {
         if (freeLoading) return
         freeLoading = true
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { Net.fetchFreeNodes(context) } }
+            val result = withContext(Dispatchers.IO) { runCatching { FreeNodesSync.fetch(context) } }
             freeLoading = false
-            result.onSuccess { nodes ->
-                android.util.Log.d("MyVPN", "free nodes: ${nodes.size}")
-                Store.replaceFree(nodes)
-                MyVpnService.refreshNodeNameIfRunning()
-                refresh()
+            result.onSuccess { outcome ->
+                if (outcome is FreeNodesFetch.Changed) {
+                    // 仅内容变化才在主线程 replaceFree（按身份保持旧 id/选中）；changeTick 触发 UI refresh 一次
+                    val applied = FreeNodesSync.applyIfChanged(context, outcome) { MyVpnService.refreshNodeNameIfRunning() }
+                    if (applied) android.util.Log.d("MyVPN", "free nodes updated: ${outcome.nodes.size}")
+                } else {
+                    // 304 / ETag 未变 / 内容 hash 未变：不碰 Store.nodes、不 refresh UI、不改选中、不触碰 VPN
+                    android.util.Log.d("MyVPN", "free nodes unchanged; store/UI untouched")
+                }
                 if (pendingConnect) {
-                    if (nodes.isNotEmpty() && Store.selected() != null) {
+                    if (Store.nodes.isNotEmpty() && Store.selected() != null) {
                         // 自动继续连接：由 LaunchedEffect(freeFetchDoneTick) 在主线程走 VPN 授权/启动流程（无需用户再点一次）
                         freeFetchDoneTick++
                     } else {
@@ -215,7 +223,7 @@ private fun MyVpnApp() {
                 if (pendingConnect) {
                     pendingConnect = false
                     message = L.t("免费节点获取失败，无法自动连接，请检查网络后重试", "Couldn't load free nodes, so we couldn't connect. Check your network and try again.")
-                } else {
+                } else if (!silent) {
                     message = L.t("免费节点获取失败，请检查网络", "Failed to load free nodes")
                 }
             }
@@ -257,8 +265,9 @@ private fun MyVpnApp() {
      * 同一节点、未连接或订阅/免费刷新导致的保持选中都不触发重启。
      */
     fun selectNode(node: Node) {
-        val previous = Store.selected()
-        if (previous?.id == node.id) return
+        val previousId = Store.selectedId ?: Store.selected()?.id
+        if (previousId == node.id) return
+        val previous = Store.nodes.firstOrNull { it.id == previousId } ?: Store.selected()
         Store.selectedId = node.id
         Store.save()
         refresh()
@@ -347,6 +356,26 @@ private fun MyVpnApp() {
         }
     }
     LaunchedEffect(tab) { if (tab == 1) fetchFreeNodes() }
+    // 平台免费节点内容变更（前台/后台服务/VPN 服务应用）后仅刷新一次 UI；304/未变化不会递增该 tick
+    LaunchedEffect(freeSyncTick) { if (freeSyncTick > 0) refresh() }
+    // 回前台：立即带 ETag 拉一次平台免费节点（304/内容未变不碰 Store/UI）；首次启动由 LaunchedEffect(Unit) 拉取
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) fetchFreeNodes(silent = true)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // 前台或 VPN 运行期间的动态定时刷新（freeNodesRefreshMinutes 默认 60；0 关闭；5..1440）；每 15s 检查一次到期/配置变化
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000L)
+            if (ClientConfig.freeNodesRefreshMinutes > 0 && (DeviceHeartbeat.isAppForeground() || VpnState.running.value) && FreeNodesSync.isDue()) {
+                fetchFreeNodes(silent = true)
+            }
+        }
+    }
     // 开箱即连：pendingConnect 的免费节点拉取成功后自动走授权/启动（主线程），不要求用户第二次点击
     LaunchedEffect(freeFetchDoneTick) { if (freeFetchDoneTick > 0) continuePendingConnect() }
     // 分流模式自动重启：stopVpn 把 running/starting 置 false 后，以最新 Store.settings.mode 重新构建配置并启动同一节点

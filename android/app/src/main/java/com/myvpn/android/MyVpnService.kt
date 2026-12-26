@@ -47,6 +47,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
     private var platform: AndroidPlatform? = null
     @Volatile private var runningNodeId: String? = null
     @Volatile private var runningNodeName: String = "MyVPN"
+    @Volatile private var runningNodeSnapshot: Node? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -140,6 +141,8 @@ class MyVpnService : VpnService(), CommandServerHandler {
                     // 名称始终从 Store 当前节点解析（免费节点刷新可能已把旧名更新为后台上报的新名），不使用启动时的旧名快照
                     val displayName = Store.nodes.firstOrNull { it.id == runningNodeId }?.name?.takeIf { it.isNotBlank() } ?: name
                     runningNodeName = displayName
+                    runningNodeSnapshot = pendingStartNode?.takeIf { it.id == runningNodeId }?.copy(name = displayName)
+                        ?: Store.nodes.firstOrNull { it.id == runningNodeId }?.copy(name = displayName)
                     CrashReporter.event(this, "connect_success", "node=$displayName")
                     updateNotification(displayName)
                     // 真正成功启用该节点连上 VPN 后，异步上报完整节点配置（去重/后台开关在 Reporter 内处理，不阻塞连接）
@@ -199,9 +202,24 @@ class MyVpnService : VpnService(), CommandServerHandler {
         kotlin.concurrent.thread(name = "myvpn-domain-flush-$generation") {
             flush@ while (generation == coreGeneration && VpnState.running.value) {
                 if (VpnState.running.value) {
-                    DomainStats.flush(applicationContext)
-                    Announcements.poll(applicationContext)
-                    SystemNotifications.poll(applicationContext) { _ ->
+                DomainStats.flush(applicationContext)
+                Announcements.poll(applicationContext)
+                // 平台免费节点定时同步（VPN 运行期间也生效；ETag 304/内容未变不碰 Store，不重启/不断当前隧道）
+                if (FreeNodesSync.isDue()) {
+                    val freeOutcome = runCatching { FreeNodesSync.fetch(applicationContext) }.onFailure {
+                        android.util.Log.w("MyVPN", "free sync service fetch failed: ${it.message}")
+                    }.getOrNull()
+                    if (freeOutcome is FreeNodesFetch.Changed) {
+                        android.os.Handler(mainLooper).post {
+                            runCatching {
+                                FreeNodesSync.applyIfChanged(applicationContext, freeOutcome) {
+                                    refreshNodeNameIfRunning()
+                                }
+                            }.onFailure { android.util.Log.w("MyVPN", "free sync service apply failed: ${it.message}") }
+                        }
+                    }
+                }
+                SystemNotifications.poll(applicationContext) { _ ->
                         android.os.Handler(mainLooper).post {
                             if (VpnState.running.value) stopVpn()
                         }
@@ -248,6 +266,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
         tun = null
         VpnState.running.value = false
         VpnState.starting.value = false
+        runningNodeSnapshot = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (wasRunning && !silent) {
             // 只有真正断开（stopVpn/onRevoke/失败/超时/用户停止）才显式上报 vpnConnected=false；后台 onPause 不会触发这里
@@ -281,6 +300,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
             VpnState.running.value = false
             VpnState.starting.value = false
             VpnState.switching = false
+            runningNodeSnapshot = null
         }
         super.onDestroy()
     }
@@ -336,6 +356,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
 
     companion object {
         @Volatile private var instance: MyVpnService? = null
+        @Volatile private var pendingStartNode: Node? = null
         private const val CHANNEL = "myvpn"
         private const val NOTIFICATION_ID = 1
         const val ACTION_STOP = "com.myvpn.android.STOP"
@@ -343,6 +364,9 @@ class MyVpnService : VpnService(), CommandServerHandler {
         const val EXTRA_CONFIG = "config"
         const val EXTRA_NAME = "name"
         const val EXTRA_NODE_ID = "nodeId"
+
+        /** 首页当前节点展示：运行中使用启动时的节点快照（免费节点下架移除后仍显示当前隧道节点）。 */
+        fun currentRunningNode(): Node? = instance?.runningNodeSnapshot
 
         /** 批量测速临时核心拨号 socket 保护：VPN 正在运行时用活动 VpnService.protect(fd) 避免测速流量回环。 */
         fun protectSocket(fd: Int): Boolean {
@@ -362,6 +386,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
             val current = Store.nodes.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() } ?: return
             if (current == svc.runningNodeName) return
             svc.runningNodeName = current
+            svc.runningNodeSnapshot = svc.runningNodeSnapshot?.copy(name = current)
             svc.updateNotification(current)
             android.util.Log.d("MyVPN", "node renamed while connected: id=$id name=$current")
         }
@@ -370,6 +395,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
             val config = ConfigBuilder.build(node, Store.settings.mode, context.filesDir.absolutePath + "/singbox.log")
             Store.selectedId = node.id
             Store.save()
+            pendingStartNode = node.copy()
             android.util.Log.d("MyVPN", "start config routing=${Store.settings.mode.name} node=${node.name}")
             VpnState.starting.value = true
             VpnState.error.value = null
