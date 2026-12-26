@@ -334,11 +334,7 @@ public final class PacketTunnelProvider: NEPacketTunnelProvider {
                 guard let self else { return }
                 let counters = TrafficStats.current()
                 TrafficStats.save(counters)
-                let rates = counters.rate(comparedTo: self.lastCounters)
-                self.lastCounters = counters
-                let nodeName = AppGroup.defaults.string(forKey: AppGroup.Key.activeNodeName) ?? "MyVPN"
-                let startedAt = (AppGroup.defaults.object(forKey: "vpn.liveActivityStartedAt") as? Date) ?? Date()
-                VPNLiveActivityUpdater.update(nodeName: nodeName, startedAt: startedAt, uploadRate: rates.up, downloadRate: rates.down)
+                // 实时活动只展示连接状态；不再从扩展推送速率（App 后台被挂起时无法可靠刷新，会显示冻结数字）。
             }
             self.trafficTimer = timer
             timer.resume()

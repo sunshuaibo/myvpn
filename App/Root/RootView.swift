@@ -68,8 +68,8 @@ struct RootView: View {
             syncLiveActivity()
         }
         .onChange(of: tunnel.phase) { _ in syncLiveActivity() }
-        .onChange(of: tunnel.upRate) { _ in syncLiveActivity() }
-        .onChange(of: tunnel.downRate) { _ in syncLiveActivity() }
+        // 平台/订阅节点刷新后选中线路显示名可能由后台更新（如 US-Reality-… → USA）：同步刷新灵动岛/锁屏中的节点名。
+        .onChange(of: store.selectedNode?.name) { _ in syncLiveActivity() }
         .onChange(of: liveActivityEnabled) { enabled in
             if enabled { syncLiveActivity() } else { VPNLiveActivityManager.stop() }
         }
@@ -126,7 +126,8 @@ struct RootView: View {
 
     private func syncLiveActivity() {
         if liveActivityEnabled {
-            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name, uploadRate: tunnel.upRate, downloadRate: tunnel.downRate)
+            // 灵动岛/锁屏只同步连接状态与节点名；首页实时速率仍由 tunnel.upRate/downRate 正常驱动，不受影响。
+            VPNLiveActivityManager.sync(phase: tunnel.phase, nodeName: store.selectedNode?.name)
         } else {
             VPNLiveActivityManager.stop()
         }
