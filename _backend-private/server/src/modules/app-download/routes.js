@@ -64,11 +64,17 @@ async function latestGitHubReleaseFor(platform) {
 }
 
 function githubVersion(release, platform, asset = githubAsset(release, platform)) {
-  if (platform === 'android' && asset) {
-    const match = String(asset.name).match(/MyVPN-(\d+(?:\.\d+)+)-android/i);
-    if (match) return match[1];
+  if (asset) {
+    // 优先从资产名解析纯版本号：Android 示例 MyVPN-1.0.51-android-arm64.apk；iOS 示例 MyVPN-1.0.44-unsigned.ipa
+    const assetMatch = platform === 'android'
+      ? String(asset.name || '').match(/MyVPN-(\d+(?:\.\d+)+)-android/i)
+      : String(asset.name || '').match(/MyVPN-(\d+(?:\.\d+)+)(?:[-_.]|$)/i);
+    if (assetMatch) return assetMatch[1];
   }
-  return String(release.tag_name || '').replace(/^v/, '');
+  // 回退 tag：去 v 前缀，并剥离 -ios / -android 等后缀，只取纯数字版本
+  const tag = String(release.tag_name || '').replace(/^v/i, '');
+  const tagMatch = tag.match(/^(\d+(?:\.\d+)+)/);
+  return tagMatch ? tagMatch[1] : tag;
 }
 
 export async function publicAppDownloadRoutes(app) {

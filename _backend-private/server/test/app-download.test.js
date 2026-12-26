@@ -132,3 +132,46 @@ test('localEntry 优先：本地 manifest 存在时 latest/download 都走本地
   res = await app.inject({ method: 'GET', url: '/api/app/latest/windows' });
   assert.equal(res.statusCode, 404);
 });
+
+test('版本解析健壮性：iOS tag 带 -ios 后缀仍返回纯版本号；Android 仍从 MyVPN-x.y.z-android 资产名取版本', async (t) => {
+  const { app } = await createTestContext(t);
+  await withDownloadDir(t);
+  const calls = mockGitHubFetch(t, [
+    { tag_name: 'v1.0.44-ios', draft: false, prerelease: false, assets: [
+      { name: 'MyVPN-1.0.44-unsigned.ipa', size: 27875104, digest: 'sha256:ios1044sha', browser_download_url: 'https://github.com/sunshuaibo/myvpn/releases/download/v1.0.44-ios/MyVPN-1.0.44-unsigned.ipa' },
+    ] },
+    { tag_name: 'v1.0.51-android', draft: false, prerelease: false, assets: [
+      { name: 'MyVPN-1.0.51-android-arm64.apk', size: 41000000, digest: 'sha256:apk1051sha', browser_download_url: 'https://github.com/sunshuaibo/myvpn/releases/download/v1.0.51-android/MyVPN-1.0.51-android-arm64.apk' },
+    ] },
+  ]);
+  let res = await app.inject({ method: 'GET', url: '/api/app/latest/ios' });
+  assert.equal(res.statusCode, 200, res.body);
+  let body = res.json();
+  assert.equal(body.version, '1.0.44', '不能把 -ios 后缀混入版本号');
+  assert.equal(body.assetName, 'MyVPN-1.0.44-unsigned.ipa'); assert.equal(body.size, 27875104); assert.equal(body.sha256, 'ios1044sha');
+  res = await app.inject({ method: 'GET', url: '/api/app/latest/android' });
+  assert.equal(res.statusCode, 200, res.body);
+  body = res.json();
+  assert.equal(body.version, '1.0.51');
+  assert.equal(body.assetName, 'MyVPN-1.0.51-android-arm64.apk');
+  assert.equal(calls.length, 1);
+});
+
+test('版本解析回退：iOS 资产名不含版本时从 tag 去 v 并剥离 -ios/-android 后缀，只保留纯版本号', async (t) => {
+  const { app } = await createTestContext(t);
+  await withDownloadDir(t);
+  mockGitHubFetch(t, [
+    { tag_name: 'v1.0.44-ios', draft: false, prerelease: false, assets: [
+      { name: 'MyVPN-iOS.ipa', size: 100, browser_download_url: 'https://example.invalid/ios.ipa' },
+    ] },
+    { tag_name: 'v1.0.51-android', draft: false, prerelease: false, assets: [
+      { name: 'MyVPN-android.apk', size: 200, browser_download_url: 'https://example.invalid/android.apk' },
+    ] },
+  ]);
+  let res = await app.inject({ method: 'GET', url: '/api/app/latest/ios' });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(res.json().version, '1.0.44');
+  res = await app.inject({ method: 'GET', url: '/api/app/latest/android' });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(res.json().version, '1.0.51');
+});

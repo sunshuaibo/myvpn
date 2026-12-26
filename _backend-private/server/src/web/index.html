@@ -139,7 +139,7 @@
           <article class="panel">
             <div class="panel-head"><div><h2>分类管理</h2><p>可新增自定义分类（如 AI 服务）；内置分类可改名/改色但不可删除。规则下拉选项来自这里，不写死。</p></div></div>
             <form id="domain-category-form" class="filters domain-rule-form" data-testid="domain-category-form">
-              <input name="code" id="domain-category-code" type="text" pattern="[a-z][a-z0-9_-]{1,31}" placeholder="分类代码（小写字母开头，如 ai）" required aria-label="分类代码">
+              <input name="code" id="domain-category-code" type="text" pattern="[a-z][a-z0-9_\-]{1,31}" placeholder="分类代码（小写字母开头，如 ai）" required aria-label="分类代码">
               <input name="name" id="domain-category-name" type="text" maxlength="40" placeholder="显示名称（如 AI 服务）" required aria-label="分类名称">
               <input name="color" id="domain-category-color" type="text" value="#a78bfa" pattern="^#[0-9a-fA-F]{6}$" maxlength="7" placeholder="#RRGGBB" aria-label="分类颜色">
               <button class="button secondary" type="submit">新增分类</button>
