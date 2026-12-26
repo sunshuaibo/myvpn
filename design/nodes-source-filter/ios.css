@@ -1,0 +1,131 @@
+/* 节点来源分类框 · iOS 高保真稿（402×874 pt @3x，匹配现有 NodesView：深色 #090C10 + 青绿 #4CD1A0 + 玻璃胶囊）
+   参考：_verify/ios-r2/run-51930742629/named/nodes-with-node.png、App/DesignSystem/Theme.swift、Features/Nodes/NodesView.swift */
+* { box-sizing: border-box; margin: 0; padding: 0; -webkit-font-smoothing: antialiased; }
+html, body { width: 402px; height: 874px; background: #090C10; overflow: hidden; }
+body { font-family: "SF Pro Display", "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif; color: rgba(255,255,255,.96); }
+svg.ic { display: block; flex: none; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+.ipage {
+  position: relative; width: 402px; height: 874px; overflow: hidden; display: none;
+  background:
+    radial-gradient(85% 32% at 82% -4%, rgba(76,209,160,.075) 0%, rgba(76,209,160,.02) 42%, transparent 70%),
+    linear-gradient(180deg, #0A0E12 0%, #090C10 34%, #090C10 100%);
+  color: rgba(255,255,255,.96); font-size: 15px; line-height: 1.4;
+}
+.ipage:target { display: block; }
+
+/* ── iOS 状态栏 ── */
+.istatus { height: 54px; padding: 14px 34px 0 52px; display: flex; align-items: center; justify-content: space-between; color: #fff; position: relative; z-index: 5; }
+.istatus .tm { font-size: 17px; font-weight: 600; letter-spacing: .2px; font-variant-numeric: tabular-nums; }
+.istatus .si { display: flex; align-items: center; gap: 7px; }
+.istatus .si svg { display: block; }
+
+/* ── 大标题导航（inline） ── */
+.inav { height: 58px; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; position: relative; }
+.inav h1 { position: absolute; left: 0; right: 0; text-align: center; font-size: 18px; font-weight: 600; letter-spacing: .3px; color: rgba(255,255,255,.96); pointer-events: none; }
+.inbtn { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: #4CD1A0; background: rgba(255,255,255,.055); border: 1px solid rgba(255,255,255,.08); box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 6px 14px rgba(0,0,0,.25); }
+.inbtn svg { width: 19px; height: 19px; }
+.inbtn.off { opacity: .32; box-shadow: none; }
+
+.ibody { padding: 2px 16px 0 16px; position: relative; z-index: 5; }
+
+/* ── 来源分类框（新组件，iOS 版） ── */
+.srcbox {
+  height: 58px; padding: 6px; border-radius: 20px; display: flex; align-items: center;
+  background: linear-gradient(180deg, rgba(34,40,46,.74) 0%, rgba(18,22,28,.86) 100%);
+  border: 1px solid rgba(255,255,255,.085);
+  box-shadow: 0 12px 26px rgba(0,0,0,.30), inset 0 1px 0 rgba(255,255,255,.09), inset 0 -1px 0 rgba(0,0,0,.22);
+  -webkit-backdrop-filter: blur(24px) saturate(150%); backdrop-filter: blur(24px) saturate(150%);
+}
+.srcrow { display: flex; align-items: center; gap: 4px; width: 100%; overflow: hidden; }
+.spill {
+  flex: none; height: 44px; padding: 0 10px; border-radius: 15px; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 13px; font-weight: 600; letter-spacing: .1px; white-space: nowrap; color: rgba(255,255,255,.64); border: 1px solid transparent;
+}
+.spill .n {
+  height: 19px; min-width: 19px; padding: 0 5px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; letter-spacing: 0; color: rgba(255,255,255,.60); background: rgba(255,255,255,.075); font-variant-numeric: tabular-nums;
+}
+.spill.on {
+  color: #042017; font-weight: 700;
+  background: linear-gradient(135deg, #67EABE 0%, #4CD1A0 48%, #33C996 100%);
+  border-color: rgba(255,255,255,.24);
+  box-shadow: 0 5px 14px rgba(76,209,160,.28), 0 0 16px rgba(76,209,160,.10), inset 0 1px 0 rgba(255,255,255,.44);
+}
+.spill.on .n { color: #042017; background: rgba(4,32,23,.16); font-weight: 800; }
+
+/* ── 搜索 ── */
+.isearch { margin-top: 12px; height: 44px; border-radius: 16px; display: flex; align-items: center; gap: 9px; padding: 0 14px; background: #0E1217; border: 1px solid rgba(255,255,255,.085); box-shadow: inset 0 1px 0 rgba(255,255,255,.03), 0 2px 6px rgba(0,0,0,.18); color: rgba(255,255,255,.45); font-size: 15px; font-weight: 400; letter-spacing: .1px; }
+.isearch svg { width: 17px; height: 17px; color: rgba(255,255,255,.42); }
+.isearch .q { flex: 1; color: rgba(255,255,255,.94); font-weight: 400; }
+.isearch .x { margin-left: auto; display: grid; place-items: center; color: rgba(255,255,255,.42); }
+.isearch .x svg { width: 16px; height: 16px; color: currentColor; }
+
+/* ── 协议 Chips（沿用现有 FilterChip；次级筛选，弱于来源框） ── */
+.ichips { display: flex; gap: 8px; margin-top: 12px; overflow: hidden; white-space: nowrap; padding: 1px 0; }
+.ichip { flex: none; height: 34px; padding: 0 14px; border-radius: 999px; display: inline-flex; align-items: center; font-size: 13px; font-weight: 500; letter-spacing: .1px; color: rgba(255,255,255,.72); background: #14181E; border: 1px solid rgba(255,255,255,.085); }
+.ichip.on { color: #4CD1A0; font-weight: 600; background: rgba(76,209,160,.13); border-color: rgba(76,209,160,.36); box-shadow: inset 0 1px 0 rgba(255,255,255,.05); }
+
+/* ── 计数行 + 批量测速 ── */
+.imeta { display: flex; align-items: center; justify-content: space-between; margin-top: 13px; margin-bottom: 10px; }
+.imeta .cnt { font-size: 12px; font-weight: 400; color: rgba(255,255,255,.50); letter-spacing: .1px; }
+.ibatch { height: 34px; padding: 0 12px; border-radius: 10px; display: inline-flex; align-items: center; gap: 6px; color: rgba(255,255,255,.88); font-size: 13px; font-weight: 600; letter-spacing: .1px; background: linear-gradient(180deg, #20252C, #171B21); border: 1px solid rgba(255,255,255,.10); box-shadow: 0 4px 10px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.07); }
+.ibatch svg { width: 15px; height: 15px; }
+.ibatch.off { opacity: .38; box-shadow: none; }
+
+/* ── 节点卡（沿用 Theme.Radius.medium 14 / cardStyle / TagBadge / latency pill） ── */
+.ilist { display: flex; flex-direction: column; gap: 10px; }
+.icard { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 14px; background: linear-gradient(155deg, rgba(29,34,39,.88) 0%, rgba(21,25,30,.92) 55%, rgba(17,21,26,.94) 100%); border: 1px solid rgba(255,255,255,.085); box-shadow: 0 8px 18px rgba(0,0,0,.20), inset 0 1px 0 rgba(255,255,255,.045); }
+.icard.on { background: linear-gradient(155deg, rgba(32,54,47,.86) 0%, rgba(20,31,28,.93) 55%, rgba(15,21,22,.95) 100%); border-color: rgba(76,209,160,.42); box-shadow: 0 0 0 .5px rgba(76,209,160,.25), 0 8px 20px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.06); }
+.iava { width: 40px; height: 40px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 11px; font-weight: 800; letter-spacing: .2px; }
+.iava.vl { color: #4CD1A0; background: rgba(76,209,160,.11); }
+.iava.tr { color: #7FB2FF; background: rgba(127,178,255,.11); }
+.iava.hy { color: #F2A65E; background: rgba(242,166,94,.11); }
+.imain { flex: 1; min-width: 0; }
+.inm { font-size: 15px; font-weight: 600; line-height: 20px; color: rgba(255,255,255,.96); letter-spacing: .1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.iend { margin-top: 1px; font-size: 12px; font-weight: 400; color: rgba(255,255,255,.68); font-variant-numeric: tabular-nums; letter-spacing: .1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.itags { display: flex; align-items: center; gap: 6px; margin-top: 6px; overflow: hidden; white-space: nowrap; }
+.itag { flex: none; height: 20px; padding: 0 8px; border-radius: 999px; display: inline-flex; align-items: center; font-size: 11px; font-weight: 600; letter-spacing: .15px; }
+.itag.p-vl { color: #4CD1A0; background: rgba(76,209,160,.10); }
+.itag.p-tr { color: #7FB2FF; background: rgba(127,178,255,.10); }
+.itag.p-hy { color: #F2A65E; background: rgba(242,166,94,.10); }
+.itag.src-platform { color: #4CD1A0; background: rgba(76,209,160,.09); box-shadow: inset 0 0 0 1px rgba(76,209,160,.16); }
+.itag.src-sub { color: #8FC6FF; background: rgba(127,178,255,.11); box-shadow: inset 0 0 0 1px rgba(127,178,255,.17); }
+.itag.src-manual { color: rgba(255,255,255,.62); background: rgba(255,255,255,.065); box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); }
+.iright { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+.ilat { min-width: 58px; height: 24px; padding: 0 8px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; letter-spacing: .1px; }
+.ilat.good { color: #4CD1A0; background: rgba(76,209,160,.10); }
+.ilat.mid { color: #F2B25C; background: rgba(242,178,92,.10); }
+.ilat.idle { color: rgba(255,255,255,.50); background: rgba(255,255,255,.075); }
+.isel { display: inline-flex; align-items: center; gap: 4px; color: #4CD1A0; font-size: 11px; font-weight: 600; letter-spacing: .1px; }
+.isel svg { width: 13px; height: 13px; }
+.itest { height: 21px; padding: 0 9px; border-radius: 999px; display: inline-flex; align-items: center; color: #4CD1A0; font-size: 10px; font-weight: 600; background: rgba(76,209,160,.10); letter-spacing: .2px; }
+
+/* ── 空态（我的订阅 0 / 平台 0） ── */
+.src-empty { margin-top: 92px; padding: 0 20px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.src-empty .etile { width: 76px; height: 76px; border-radius: 24px; display: grid; place-items: center; color: #4CD1A0; background: linear-gradient(160deg, rgba(76,209,160,.17) 0%, rgba(76,209,160,.055) 100%); border: 1px solid rgba(76,209,160,.22); box-shadow: 0 16px 34px rgba(0,0,0,.32), 0 0 34px rgba(76,209,160,.10), inset 0 1px 0 rgba(255,255,255,.14); }
+.src-empty .etile svg { width: 32px; height: 32px; filter: drop-shadow(0 0 9px rgba(76,209,160,.40)); }
+.src-empty h2 { margin-top: 20px; font-size: 18px; font-weight: 700; line-height: 25px; color: rgba(255,255,255,.96); letter-spacing: .2px; }
+.src-empty p { margin-top: 8px; max-width: 286px; font-size: 13px; line-height: 20px; color: rgba(255,255,255,.60); letter-spacing: .15px; }
+.src-empty .eprimary { margin-top: 22px; width: 196px; height: 46px; border-radius: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; color: #042017; font-size: 15px; font-weight: 700; letter-spacing: .2px; background: linear-gradient(135deg, #67EABE 0%, #4CD1A0 50%, #2FCB97 100%); border: 1px solid rgba(255,255,255,.20); box-shadow: 0 10px 24px rgba(76,209,160,.24), inset 0 1px 0 rgba(255,255,255,.38); }
+.src-empty .eprimary svg { width: 16px; height: 16px; }
+.src-empty .enote { margin-top: 14px; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: rgba(255,255,255,.40); letter-spacing: .2px; }
+.src-empty .enote svg { width: 11px; height: 11px; color: rgba(76,209,160,.64); }
+
+.ifoot-note { margin-top: 16px; display: flex; align-items: flex-start; justify-content: center; gap: 6px; padding: 0 6px; font-size: 11px; line-height: 16px; color: rgba(255,255,255,.40); letter-spacing: .15px; }
+.ifoot-note svg { width: 12px; height: 12px; margin-top: 1.5px; color: rgba(76,209,160,.62); flex: none; }
+
+/* ── iOS 悬浮玻璃 Tab Bar（对齐真实截图的胶囊 Dock，选中=亮玻璃药丸+青绿图标/文字） ── */
+.idock { position: absolute; left: 20px; right: 20px; bottom: 20px; height: 64px; padding: 6px; border-radius: 32px; display: flex; align-items: center; z-index: 40;
+  background: linear-gradient(180deg, rgba(40,44,52,.72) 0%, rgba(24,27,34,.84) 100%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%); backdrop-filter: blur(28px) saturate(170%);
+  border: 1px solid rgba(255,255,255,.09);
+  box-shadow: 0 20px 44px rgba(0,0,0,.50), 0 3px 8px rgba(0,0,0,.30), inset 0 1px 0 rgba(255,255,255,.13);
+}
+.itab { flex: 1; height: 52px; margin: 0 2px; border-radius: 26px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: rgba(255,255,255,.92); font-size: 10px; font-weight: 500; letter-spacing: .1px; border: 1px solid transparent; }
+.itab svg { width: 22px; height: 22px; }
+.itab.on { color: #4CD1A0; font-weight: 600; background: linear-gradient(180deg, rgba(255,255,255,.135) 0%, rgba(255,255,255,.075) 100%); border-color: rgba(255,255,255,.085); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 4px 12px rgba(0,0,0,.24); }
+.ihome { position: absolute; left: 50%; bottom: 8px; width: 134px; height: 5px; margin-left: -67px; border-radius: 99px; background: rgba(255,255,255,.82); z-index: 41; }
+/* 底部渐隐：列表继续滚动时不至于在 Dock 下方露出半截内容 */
+.ipage::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 128px; z-index: 35; pointer-events: none; background: linear-gradient(180deg, rgba(9,12,16,0) 0%, rgba(9,12,16,.86) 44%, #090C10 72%); }

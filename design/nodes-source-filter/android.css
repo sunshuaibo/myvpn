@@ -1,0 +1,91 @@
+/* 节点来源分类框 · Android 高保真稿（基于 ../polish-android/mock.css 的玻璃绿语言，390×844 @2x） */
+.phone.nodes-src::before {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 108px; z-index: 35; pointer-events: none;
+  background: linear-gradient(180deg, rgba(5,8,7,0) 0%, rgba(5,8,7,.88) 42%, #050807 72%);
+}
+
+/* ── 顶部：标题 + 批量测速（Ghost）+ 添加（Accent Soft），与现有实现同形 ── */
+.nodes-src .page-head { height: 44px; margin-top: 4px; }
+.nodes-src .btn-batch {
+  display: inline-flex; align-items: center; gap: 5px; height: 40px; padding: 0 13px; margin-right: 6px;
+  border-radius: 999px; color: #DCEBE4; font-size: 12.5px; font-weight: 650; letter-spacing: .1px; white-space: nowrap;
+  background: linear-gradient(180deg, rgba(255,255,255,.075), rgba(255,255,255,.04));
+  border: 1px solid rgba(176,224,208,.13);
+  box-shadow: 0 8px 18px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.10);
+}
+.nodes-src .btn-batch svg { width: 14px; height: 14px; color: #B7C9C0; }
+.nodes-src .btn-batch.off { opacity: .38; box-shadow: none; }
+
+/* ── 来源分类框（新组件） ── */
+.srcbox {
+  margin-top: 10px; height: 58px; padding: 6px; border-radius: 22px; display: flex; align-items: center;
+  background: linear-gradient(150deg, rgba(30,48,41,.72) 0%, rgba(15,26,22,.80) 46%, rgba(8,14,12,.90) 100%);
+  border: 1px solid rgba(176,224,208,.115);
+  box-shadow: 0 14px 30px rgba(0,0,0,.32), 0 2px 6px rgba(0,0,0,.20), inset 0 1px 0 rgba(255,255,255,.085);
+  -webkit-backdrop-filter: blur(18px) saturate(140%); backdrop-filter: blur(18px) saturate(140%);
+}
+.srcrow { display: flex; align-items: center; gap: 4px; width: 100%; overflow: hidden; }
+.spill {
+  flex: none; height: 44px; padding: 0 9px; border-radius: 16px; display: inline-flex; align-items: center; gap: 5px;
+  color: #A9BCB3; font-size: 12.5px; font-weight: 600; letter-spacing: .1px; white-space: nowrap;
+  border: 1px solid transparent;
+}
+.spill .n {
+  height: 19px; min-width: 19px; padding: 0 5px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10.5px; font-weight: 750; color: #9CB0A7; background: rgba(255,255,255,.07); font-variant-numeric: tabular-nums; letter-spacing: 0;
+}
+.spill.on {
+  color: #042017; font-weight: 750;
+  background: linear-gradient(135deg, #65EFBC 0%, #32D99C 62%, #24C38D 100%);
+  border-color: rgba(255,255,255,.24);
+  box-shadow: 0 6px 16px rgba(46,216,158,.26), 0 0 18px rgba(59,227,164,.12), inset 0 1px 0 rgba(255,255,255,.44);
+}
+.spill.on .n { color: #042017; background: rgba(4,32,23,.16); font-weight: 800; }
+
+/* 版面节奏：来源框插入后压缩次要间距，保证首屏仍能看到 4 张完整卡片 */
+.nodes-src .search { margin-top: 10px; }
+.nodes-src .chips { margin-top: 10px; }
+.nodes-src .list-meta { margin: 11px 2px 8px 2px; }
+.nodes-src .search .q { flex: 1; color: #EEF7F3; font-weight: 550; letter-spacing: .3px; }
+.nodes-src .search .clearx { margin-left: auto; width: 18px; height: 18px; display: grid; place-items: center; color: #7E948A; }
+.nodes-src .search .clearx svg { width: 14px; height: 14px; }
+
+/* ── 节点卡：沿用现有实现的圆角方形头像 / 标签 / 单测 / 选中 ✓ / 删除 ── */
+.nodes-src .node-list { gap: 10px; }
+.nodes-src .node-item { align-items: center; gap: 12px; padding: 14px 14px 14px 14px; border-radius: 20px; }
+.nodes-src .node-item .proto { width: 44px; height: 44px; border-radius: 14px; font-size: 11.5px; font-weight: 800; letter-spacing: .1px; }
+.nodes-src .node-item.on .proto { background: linear-gradient(160deg, rgba(59,227,164,.24), rgba(59,227,164,.09)); border-color: rgba(59,227,164,.34); }
+.nodes-src .node-item .nm { font-size: 15.5px; font-weight: 700; line-height: 21px; }
+.nodes-src .node-item .ad { font-size: 12px; font-weight: 500; margin-top: 2px; letter-spacing: .15px; }
+.nodes-src .node-item .tags { margin-top: 8px; gap: 6px; align-items: center; }
+.nodes-src .mini { height: 22px; padding: 0 8px; font-size: 10.5px; font-weight: 650; }
+.nodes-src .mini.soft { color: #9AD9C3; }
+.nodes-src .mini.test {
+  color: #C9F8E6; background: rgba(59,227,164,.10); border: 1px solid rgba(59,227,164,.24);
+  padding: 0 9px; font-weight: 650; letter-spacing: .15px;
+}
+/* 来源标签：三级语义色（平台=青绿 / 订阅=柔蓝 / 手动=中性） */
+.mini.src-tag { gap: 3px; }
+.mini.src-platform { color: #7EF2C4; background: rgba(59,227,164,.10); border-color: rgba(59,227,164,.17); }
+.mini.src-sub { color: #9AD8FF; background: rgba(111,211,255,.09); border-color: rgba(111,211,255,.19); }
+.mini.src-manual { color: #A9BCB3; background: rgba(255,255,255,.055); border-color: rgba(176,224,208,.11); }
+.nodes-src .node-item .del { flex: none; width: 26px; height: 36px; margin-left: 1px; display: grid; place-items: center; color: #7E948A; opacity: .86; }
+.nodes-src .node-item .del svg { width: 16px; height: 16px; }
+.nodes-src .node-item .end { min-width: 32px; gap: 4px; padding-right: 2px; }
+.nodes-src .sel-check { width: 24px; height: 24px; }
+.nodes-src .node-item.on { padding-right: 10px; }
+.nodes-src .node-item.on .main { padding-right: 2px; }
+
+/* ── 来源空态 ── */
+.nodes-src .src-empty { margin-top: 86px; padding: 0 18px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.nodes-src .src-empty .empty-tile { width: 76px; height: 76px; border-radius: 24px; }
+.nodes-src .src-empty h2 { margin-top: 18px; font-size: 19px; font-weight: 750; color: #F2FAF6; letter-spacing: .2px; line-height: 26px; }
+.nodes-src .src-empty p { margin-top: 8px; max-width: 264px; font-size: 12.5px; line-height: 20px; color: #8FA39B; letter-spacing: .15px; }
+.nodes-src .src-empty .btn-primary { margin-top: 22px; width: 196px; height: 46px; flex: none; }
+.nodes-src .src-empty .sub-note { margin-top: 14px; display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: #61786D; letter-spacing: .2px; }
+.nodes-src .src-empty .sub-note svg { width: 12px; height: 12px; color: #6AA991; }
+.nodes-src .list-footnote {
+  margin-top: 16px; padding: 0 6px; display: flex; align-items: flex-start; justify-content: center; gap: 6px;
+  color: #6F857B; font-size: 10.5px; line-height: 16px; letter-spacing: .15px; text-align: left;
+}
+.nodes-src .list-footnote svg { width: 12px; height: 12px; margin-top: 1.5px; color: #6AA991; flex: none; }

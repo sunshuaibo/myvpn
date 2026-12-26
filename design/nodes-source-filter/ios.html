@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=402, initial-scale=1">
+<title>MyVPN iOS · 节点页「来源分类框」高保真稿（402×874 pt @3x）</title>
+<link rel="stylesheet" href="ios.css">
+</head>
+<body>
+<svg class="sprite" aria-hidden="true"><defs>
+  <symbol id="is-sig" viewBox="0 0 20 15"><g fill="currentColor" opacity=".42"><rect x="1" y="10" width="3" height="4" rx="1.3"/><rect x="6" y="7.5" width="3" height="6.5" rx="1.3"/><rect x="11" y="5" width="3" height="9" rx="1.3"/><rect x="16" y="2.5" width="3" height="11.5" rx="1.3"/></g></symbol>
+  <symbol id="is-wifi" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2.8 8.8a14.2 14.2 0 0 1 18.4 0"/><path d="M6.2 12.3a9.2 9.2 0 0 1 11.6 0"/><path d="M9.5 15.7a4.4 4.4 0 0 1 5 0"/><circle cx="12" cy="19" r="1.2" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="is-batt" viewBox="0 0 28 16"><rect x="1" y="1.6" width="22.5" height="12.8" rx="4.2" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".55"/><rect x="3.2" y="3.8" width="18" height="8.4" rx="2" fill="currentColor"/><rect x="24.8" y="5" width="2.2" height="6" rx="1.1" fill="currentColor" opacity=".55"/></symbol>
+  <symbol id="is-gauge" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="m12 13.2 3.9-3.6"/><circle cx="12" cy="13.4" r="1.35" fill="currentColor" stroke="none"/><path d="M7 8.8l.01.01M12 6.4v.01M17 8.8l.01.01M6.4 13h.01"/></g></symbol>
+  <symbol id="is-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" stroke-width="1.7"/><g fill="currentColor"><circle cx="8.2" cy="12" r="1.25"/><circle cx="12" cy="12" r="1.25"/><circle cx="15.8" cy="12" r="1.25"/></g></symbol>
+  <symbol id="is-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.6"/><path d="m20 20-3.4-3.4"/></g></symbol>
+  <symbol id="is-xcircle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="currentColor"/><path d="m8.8 8.8 6.4 6.4M15.2 8.8l-6.4 6.4" fill="none" stroke="#0E1217" stroke-width="2.1" stroke-linecap="round"/></symbol>
+  <symbol id="is-checkcircle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="m7.4 12.3 3.1 3.1 6-6.5" fill="none" stroke="#0A1F18" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="is-link" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L11 4.9"/><path d="M14 11a5 5 0 0 0-7.07 0L4.8 13.1a5 5 0 0 0 7.07 7.07L13 19"/></g></symbol>
+  <symbol id="is-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="10" rx="2.6"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></g></symbol>
+  <symbol id="is-shield" viewBox="0 0 24 24"><path d="M12 2.3 4.4 5.25v6.2c0 4.55 3.1 8.5 7.6 10.25 4.5-1.75 7.6-5.7 7.6-10.25v-6.2L12 2.3Z" fill="currentColor"/></symbol>
+  <symbol id="is-server" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7.5 7.5h.01M7.5 16.5h.01M12 7.5h5M12 16.5h5"/></g></symbol>
+  <symbol id="is-sync" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3.8V8h4.2"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20.2V16h-4.2"/></g></symbol>
+  <symbol id="is-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2.5h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73v.18a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4.5a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g></symbol>
+  <symbol id="is-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="is-info" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.2"/><circle cx="12" cy="7.8" r=".9" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="is-star" viewBox="0 0 24 24"><path d="m12 3.6 2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.8-5.1 2.8 1-5.7-4.1-4 5.7-.8L12 3.6z" fill="currentColor"/></symbol>
+</defs></svg>
+
+<!-- ══════════════ ios-01-all.png · 全部 ══════════════ -->
+<section class="ipage" id="all">
+  <div class="istatus"><span class="tm">10:16</span><div class="si"><svg width="18" height="14"><use href="#is-sig"/></svg><svg width="17" height="17" viewBox="0 0 24 24"><use href="#is-wifi"/></svg><svg width="25" height="15"><use href="#is-batt"/></svg></div></div>
+  <div class="inav"><div class="inbtn"><svg class="ic"><use href="#is-gauge"/></svg></div><h1>节点</h1><div class="inbtn"><svg class="ic"><use href="#is-more"/></svg></div></div>
+  <div class="ibody">
+    <div class="srcbox"><div class="srcrow">
+      <div class="spill on">全部<span class="n">6</span></div><div class="spill">平台节点<span class="n">2</span></div><div class="spill">我的订阅<span class="n">3</span></div><div class="spill">手动<span class="n">1</span></div>
+    </div></div>
+    <div class="isearch"><svg class="ic"><use href="#is-search"/></svg><span>搜索节点名称或地址</span></div>
+    <div class="ichips"><span class="ichip on">全部</span><span class="ichip">VLESS</span><span class="ichip">VMess</span><span class="ichip">Hysteria2</span><span class="ichip">Trojan</span></div>
+    <div class="imeta"><span class="cnt">显示 6 / 6 个节点</span><div class="ibatch"><svg class="ic"><use href="#is-gauge"/></svg>批量测速</div></div>
+    <div class="ilist">
+      <div class="icard on"><div class="iava vl">VL</div><div class="imain"><div class="inm">JP-Tokyo-Reality</div><div class="iend">203.0.113.10:443</div><div class="itags"><span class="itag p-vl">VLESS</span><span class="itag src-platform">平台免费</span></div></div><div class="iright"><span class="ilat good">62 ms</span><span class="isel"><svg class="ic"><use href="#is-checkcircle"/></svg>已选</span><span class="itest">测速</span></div></div>
+      <div class="icard"><div class="iava tr">Tr</div><div class="imain"><div class="inm">US-LosAngeles</div><div class="iend">203.0.113.12:443</div><div class="itags"><span class="itag p-tr">Trojan</span><span class="itag src-platform">平台免费</span></div></div><div class="iright"><span class="ilat mid">176 ms</span><span class="itest">测速</span></div></div>
+      <div class="icard"><div class="iava vl">VL</div><div class="imain"><div class="inm">香港 01 · IPLC</div><div class="iend">hk01.example-sub.net:443</div><div class="itags"><span class="itag p-vl">VLESS</span><span class="itag src-sub">订阅</span></div></div><div class="iright"><span class="ilat good">48 ms</span><span class="itest">测速</span></div></div>
+      <div class="icard"><div class="iava tr">Tr</div><div class="imain"><div class="inm">新加坡 02 · Trojan</div><div class="iend">sg02.example-sub.net:443</div><div class="itags"><span class="itag p-tr">Trojan</span><span class="itag src-sub">订阅</span></div></div><div class="iright"><span class="ilat good">74 ms</span><span class="itest">测速</span></div></div>
+      <div class="icard"><div class="iava hy">Hy</div><div class="imain"><div class="inm">日本 03 · Hysteria2</div><div class="iend">jp03.example-sub.net:8443</div><div class="itags"><span class="itag p-hy">Hysteria2</span><span class="itag src-sub">订阅</span></div></div><div class="iright"><span class="ilat idle">待测</span><span class="itest">测速</span></div></div>
+      <div class="icard"><div class="iava vl">VL</div><div class="imain"><div class="inm">自建-东京-Reality</div><div class="iend">198.51.100.24:443</div><div class="itags"><span class="itag p-vl">VLESS</span><span class="itag src-manual">手动添加</span></div></div><div class="iright"><span class="ilat idle">待测</span><span class="itest">测速</span></div></div>
+    </div>
+  </div>
+  <nav class="idock"><div class="itab"><svg class="ic"><use href="#is-shield"/></svg><span>首页</span></div><div class="itab on"><svg class="ic"><use href="#is-server"/></svg><span>节点</span></div><div class="itab"><svg class="ic"><use href="#is-sync"/></svg><span>订阅</span></div><div class="itab"><svg class="ic"><use href="#is-gear"/></svg><span>设置</span></div></nav><div class="ihome"></div>
+</section>
+
+<!-- ══════════════ ios-02-platform.png · 平台节点 ══════════════ -->
+<section class="ipage" id="platform">
+  <div class="istatus"><span class="tm">10:16</span><div class="si"><svg width="18" height="14"><use href="#is-sig"/></svg><svg width="17" height="17" viewBox="0 0 24 24"><use href="#is-wifi"/></svg><svg width="25" height="15"><use href="#is-batt"/></svg></div></div>
+  <div class="inav"><div class="inbtn"><svg class="ic"><use href="#is-gauge"/></svg></div><h1>节点</h1><div class="inbtn"><svg class="ic"><use href="#is-more"/></svg></div></div>
+  <div class="ibody">
+    <div class="srcbox"><div class="srcrow">
+      <div class="spill">全部<span class="n">6</span></div><div class="spill on">平台节点<span class="n">2</span></div><div class="spill">我的订阅<span class="n">3</span></div><div class="spill">手动<span class="n">1</span></div>
+    </div></div>
+    <div class="isearch"><svg class="ic"><use href="#is-search"/></svg><span>搜索节点名称或地址</span></div>
+    <div class="ichips"><span class="ichip on">全部</span><span class="ichip">VLESS</span><span class="ichip">VMess</span><span class="ichip">Hysteria2</span><span class="ichip">Trojan</span></div>
+    <div class="imeta"><span class="cnt">显示 2 / 2 个节点</span><div class="ibatch"><svg class="ic"><use href="#is-gauge"/></svg>批量测速</div></div>
+    <div class="ilist">
+      <div class="icard on"><div class="iava vl">VL</div><div class="imain"><div class="inm">JP-Tokyo-Reality</div><div class="iend">203.0.113.10:443</div><div class="itags"><span class="itag p-vl">VLESS</span><span class="itag src-platform">平台免费</span></div></div><div class="iright"><span class="ilat good">62 ms</span><span class="isel"><svg class="ic"><use href="#is-checkcircle"/></svg>已选</span><span class="itest">测速</span></div></div>
+      <div class="icard"><div class="iava tr">Tr</div><div class="imain"><div class="inm">US-LosAngeles</div><div class="iend">203.0.113.12:443</div><div class="itags"><span class="itag p-tr">Trojan</span><span class="itag src-platform">平台免费</span></div></div><div class="iright"><span class="ilat mid">176 ms</span><span class="itest">测速</span></div></div>
+    </div>
+    <div class="ifoot-note"><svg class="ic"><use href="#is-star"/></svg><span>平台节点由 MyVPN 平台提供，自动更新，无需手动维护</span></div>
+  </div>
+  <nav class="idock"><div class="itab"><svg class="ic"><use href="#is-shield"/></svg><span>首页</span></div><div class="itab on"><svg class="ic"><use href="#is-server"/></svg><span>节点</span></div><div class="itab"><svg class="ic"><use href="#is-sync"/></svg><span>订阅</span></div><div class="itab"><svg class="ic"><use href="#is-gear"/></svg><span>设置</span></div></nav><div class="ihome"></div>
+</section>
+
+<!-- ══════════════ ios-03-subscription.png · 我的订阅（有数据） ══════════════ -->
+<section class="ipage" id="subs">
+  <div class="istatus"><span class="tm">10:16</span><div class="si"><svg width="18" height="14"><use href="#is-sig"/></svg><svg width="17" height="17" viewBox="0 0 24 24"><use href="#is-wifi"/></svg><svg width="25" height="15"><use href="#is-batt"/></svg></div></div>
+  <div class="inav"><div class="inbtn"><svg class="ic"><use href="#is-gauge"/></svg></div><h1>节点</h1><div class="inbtn"><svg class="ic"><use href="#is-more"/></svg></div></div>
+  <div class="ibody">
+    <div class="srcbox"><div class="srcrow">
+      <div class="spill">全部<span class="n">6</span></div><div class="spill">平台节点<span class="n">2</span></div><div class="spill on">我的订阅<span class="n">3</span></div><div class="spill">手动<span class="n">1</span></div>
+    </div></div>
+    <div class="isearch"><svg class="ic"><use href="#is-search"/></svg><span>搜索节点名称或地址</span></div>
+    <div class="ichips"><span class="ichip on">全部</span><span class="ichip">VLESS</span><span class="ichip">VMess</span><span class="ichip">Hysteria2</span><span class="ichip">Trojan</span></div>
+    <div class="imeta"><span class="cnt">显示 3 / 3 个节点</span><div class="ibatch"><svg class="ic"><use href="#is-gauge"/></svg>批量测速</div></div>
+    <div class="ilist">
+      <div class="icard"><div class="iava vl">VL</div><div class="imain"><div class="inm">香港 01 · IPLC</div><div class="iend">hk01.example-sub.net:443</div><div class="itags"><span class="itag p-vl">VLESS</span><span class="itag src-sub">订阅</span></div></div><div class="iright"><span class="ilat good">48 ms</span><span class="itest">测速</span></div></div>
+      <div class="icard"><div class="iava tr">Tr</div><div class="imain"><div class="inm">新加坡 02 · Trojan</div><div class="iend">sg02.example-sub.net:443</div><div class="itags"><span class="itag p-tr">Trojan</span><span class="itag src-sub">订阅</span></div></div><div class="iright"><span class="ilat good">74 ms</span><span class="itest">测速</span></div></div>
+      <div class="icard"><div class="iava hy">Hy</div><div class="imain"><div class="inm">日本 03 · Hysteria2</div><div class="iend">jp03.example-sub.net:8443</div><div class="itags"><span class="itag p-hy">Hysteria2</span><span class="itag src-sub">订阅</span></div></div><div class="iright"><span class="ilat idle">待测</span><span class="itest">测速</span></div></div>
+    </div>
+    <div class="ifoot-note"><svg class="ic"><use href="#is-sync"/></svg><span>订阅节点随订阅链接更新自动替换，左滑可编辑或删除</span></div>
+  </div>
+  <nav class="idock"><div class="itab"><svg class="ic"><use href="#is-shield"/></svg><span>首页</span></div><div class="itab on"><svg class="ic"><use href="#is-server"/></svg><span>节点</span></div><div class="itab"><svg class="ic"><use href="#is-sync"/></svg><span>订阅</span></div><div class="itab"><svg class="ic"><use href="#is-gear"/></svg><span>设置</span></div></nav><div class="ihome"></div>
+</section>
+
+<!-- ══════════════ ios-04-subscription-empty.png · 我的订阅空态 ══════════════ -->
+<section class="ipage" id="empty">
+  <div class="istatus"><span class="tm">10:16</span><div class="si"><svg width="18" height="14"><use href="#is-sig"/></svg><svg width="17" height="17" viewBox="0 0 24 24"><use href="#is-wifi"/></svg><svg width="25" height="15"><use href="#is-batt"/></svg></div></div>
+  <div class="inav"><div class="inbtn off"><svg class="ic"><use href="#is-gauge"/></svg></div><h1>节点</h1><div class="inbtn"><svg class="ic"><use href="#is-more"/></svg></div></div>
+  <div class="ibody">
+    <div class="srcbox"><div class="srcrow">
+      <div class="spill">全部<span class="n">3</span></div><div class="spill">平台节点<span class="n">2</span></div><div class="spill on">我的订阅<span class="n">0</span></div><div class="spill">手动<span class="n">1</span></div>
+    </div></div>
+    <div class="src-empty">
+      <div class="etile"><svg class="ic"><use href="#is-link"/></svg></div>
+      <h2>还没有导入订阅</h2>
+      <p>在「订阅」页粘贴订阅链接，导入成功后节点会自动出现在这里。</p>
+      <div class="eprimary"><span>去订阅页</span><svg class="ic"><use href="#is-arrow"/></svg></div>
+      <div class="enote"><svg class="ic"><use href="#is-lock"/></svg><span>订阅地址仅保存在此设备</span></div>
+    </div>
+  </div>
+  <nav class="idock"><div class="itab"><svg class="ic"><use href="#is-shield"/></svg><span>首页</span></div><div class="itab on"><svg class="ic"><use href="#is-server"/></svg><span>节点</span></div><div class="itab"><svg class="ic"><use href="#is-sync"/></svg><span>订阅</span></div><div class="itab"><svg class="ic"><use href="#is-gear"/></svg><span>设置</span></div></nav><div class="ihome"></div>
+</section>
+
+<!-- ══════════════ ios-05-overlay.png · 我的订阅 + 协议 VLESS + 搜索「香港」 ══════════════ -->
+<section class="ipage" id="overlay">
+  <div class="istatus"><span class="tm">10:16</span><div class="si"><svg width="18" height="14"><use href="#is-sig"/></svg><svg width="17" height="17" viewBox="0 0 24 24"><use href="#is-wifi"/></svg><svg width="25" height="15"><use href="#is-batt"/></svg></div></div>
+  <div class="inav"><div class="inbtn"><svg class="ic"><use href="#is-gauge"/></svg></div><h1>节点</h1><div class="inbtn"><svg class="ic"><use href="#is-more"/></svg></div></div>
+  <div class="ibody">
+    <div class="srcbox"><div class="srcrow">
+      <div class="spill">全部<span class="n">6</span></div><div class="spill">平台节点<span class="n">2</span></div><div class="spill on">我的订阅<span class="n">3</span></div><div class="spill">手动<span class="n">1</span></div>
+    </div></div>
+    <div class="isearch"><svg class="ic"><use href="#is-search"/></svg><span class="q">香港</span><span class="x"><svg class="ic"><use href="#is-xcircle"/></svg></span></div>
+    <div class="ichips"><span class="ichip">全部</span><span class="ichip on">VLESS</span><span class="ichip">VMess</span><span class="ichip">Hysteria2</span><span class="ichip">Trojan</span></div>
+    <div class="imeta"><span class="cnt">显示 1 / 3 个节点</span><div class="ibatch"><svg class="ic"><use href="#is-gauge"/></svg>批量测速</div></div>
+    <div class="ilist">
+      <div class="icard"><div class="iava vl">VL</div><div class="imain"><div class="inm">香港 01 · IPLC</div><div class="iend">hk01.example-sub.net:443</div><div class="itags"><span class="itag p-vl">VLESS</span><span class="itag src-sub">订阅</span></div></div><div class="iright"><span class="ilat good">48 ms</span><span class="itest">测速</span></div></div>
+    </div>
+    <div class="ifoot-note"><svg class="ic"><use href="#is-info"/></svg><span>来源「我的订阅」内再按协议 VLESS + 关键词「香港」筛选，仅显示 1 个匹配节点</span></div>
+  </div>
+  <nav class="idock"><div class="itab"><svg class="ic"><use href="#is-shield"/></svg><span>首页</span></div><div class="itab on"><svg class="ic"><use href="#is-server"/></svg><span>节点</span></div><div class="itab"><svg class="ic"><use href="#is-sync"/></svg><span>订阅</span></div><div class="itab"><svg class="ic"><use href="#is-gear"/></svg><span>设置</span></div></nav><div class="ihome"></div>
+</section>
+</body>
+</html>

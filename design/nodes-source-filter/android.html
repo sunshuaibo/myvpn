@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=390, initial-scale=1">
+<title>MyVPN Android · 节点页「来源分类框」高保真稿（390×844 @2x）</title>
+<link rel="stylesheet" href="../polish-android/mock.css">
+<link rel="stylesheet" href="android.css">
+</head>
+<body>
+<svg class="sprite" aria-hidden="true"><defs>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2.3 4.4 5.25v6.2c0 4.55 3.1 8.5 7.6 10.25 4.5-1.75 7.6-5.7 7.6-10.25v-6.2L12 2.3Z" fill="currentColor"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7.5 7.5h.01M7.5 16.5h.01M12 7.5h5M12 16.5h5"/></g></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3.8V8h4.2"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20.2V16h-4.2"/></g></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2.5h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73v.18a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4.5a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g></symbol>
+  <symbol id="i-sig" viewBox="0 0 22 22"><g fill="currentColor"><rect x="2" y="13" width="3.2" height="7" rx="1"/><rect x="7" y="10" width="3.2" height="10" rx="1"/><rect x="12" y="6.5" width="3.2" height="13.5" rx="1"/><rect x="17" y="3" width="3.2" height="17" rx="1"/></g></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M2.8 8.8a14.2 14.2 0 0 1 18.4 0"/><path d="M6.2 12.3a9.2 9.2 0 0 1 11.6 0"/><path d="M9.5 15.7a4.4 4.4 0 0 1 5 0"/><circle cx="12" cy="19" r="1.15" fill="currentColor" stroke="none"/></g></symbol>
+  <symbol id="i-batt" viewBox="0 0 28 16"><rect x="1" y="1.6" width="22.5" height="12.8" rx="4" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".85"/><rect x="3.2" y="3.8" width="18" height="8.4" rx="2" fill="currentColor"/><rect x="24.8" y="5" width="2.2" height="6" rx="1.1" fill="currentColor" opacity=".8"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="6.6"/><path d="m20 20-3.4-3.4"/></g></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.8 12.6 4.8 4.8 9.6-10.6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v6M14 11v6"/></g></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L11 4.9"/><path d="M14 11a5 5 0 0 0-7.07 0L4.8 13.1a5 5 0 0 0 7.07 7.07L13 19"/></g></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="10" rx="2.6"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></g></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 17.5a9.2 9.2 0 1 1 15.6 0"/><path d="m12 13.2 4.2-3.6"/><circle cx="12" cy="13.6" r="1.4" fill="currentColor" stroke="none"/><path d="M6.6 9.2l.01.01M12 6.6v.01M17.4 9.2l-.01.01"/></g></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.6 2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.8-5.1 2.8 1-5.7-4.1-4 5.7-.8L12 3.6z" fill="currentColor"/></symbol>
+</defs></svg>
+
+<!-- ══════════════ android-01-all.png · 全部 ══════════════ -->
+<section class="phone nodes-src" id="all">
+  <div class="statusbar"><span class="time">9:41</span><div class="sys"><svg width="18" height="18"><use href="#i-sig"/></svg><svg width="18" height="18"><use href="#i-wifi"/></svg><svg width="25" height="15"><use href="#i-batt"/></svg></div></div>
+  <div class="scroll">
+    <div class="page-head"><div class="page-title">节点</div><div class="btn-batch"><svg class="ic"><use href="#i-gauge"/></svg>批量测速</div><div class="btn-add"><svg class="ic"><use href="#i-plus"/></svg>添加</div></div>
+    <div class="srcbox"><div class="srcrow">
+      <div class="spill on">全部<span class="n">6</span></div><div class="spill">平台节点<span class="n">2</span></div><div class="spill">我的订阅<span class="n">3</span></div><div class="spill">手动<span class="n">1</span></div>
+    </div></div>
+    <div class="search"><svg class="ic"><use href="#i-search"/></svg><span>搜索节点名称或地址</span></div>
+    <div class="chips"><span class="chip on">全部</span><span class="chip">VLESS</span><span class="chip">Trojan</span><span class="chip">Hysteria2</span><span class="chip">VMess</span></div>
+    <div class="list-meta"><span>显示 <b>6</b> / 6 个节点</span><span>已选 1 个</span></div>
+    <div class="node-list">
+      <div class="node-item glass on"><div class="proto">VL</div><div class="main"><div class="nm">JP-Tokyo-Reality</div><div class="ad">203.0.113.10:443</div><div class="tags"><span class="mini">VLESS</span><span class="mini src-tag src-platform">平台免费</span><span class="mini test">单测</span></div></div><div class="end"><span class="sel-check"><svg class="ic"><use href="#i-check"/></svg></span><span class="sel-label">已选</span></div></div>
+      <div class="node-item glass"><div class="proto">Tr</div><div class="main"><div class="nm">US-LosAngeles</div><div class="ad">203.0.113.12:443</div><div class="tags"><span class="mini">Trojan</span><span class="mini src-tag src-platform">平台免费</span><span class="mini test">单测</span></div></div></div>
+      <div class="node-item glass"><div class="proto">VL</div><div class="main"><div class="nm">香港 01 · IPLC</div><div class="ad">hk01.example-sub.net:443</div><div class="tags"><span class="mini">VLESS</span><span class="mini src-tag src-sub">订阅</span><span class="mini test">单测</span></div></div><div class="del"><svg class="ic"><use href="#i-trash"/></svg></div></div>
+      <div class="node-item glass"><div class="proto">Tr</div><div class="main"><div class="nm">新加坡 02 · Trojan</div><div class="ad">sg02.example-sub.net:443</div><div class="tags"><span class="mini">Trojan</span><span class="mini src-tag src-sub">订阅</span><span class="mini test">单测</span></div></div><div class="del"><svg class="ic"><use href="#i-trash"/></svg></div></div>
+      <div class="node-item glass"><div class="proto">Hy</div><div class="main"><div class="nm">日本 03 · Hysteria2</div><div class="ad">jp03.example-sub.net:8443</div><div class="tags"><span class="mini">Hysteria2</span><span class="mini src-tag src-sub">订阅</span><span class="mini test">单测</span></div></div><div class="del"><svg class="ic"><use href="#i-trash"/></svg></div></div>
+      <div class="node-item glass"><div class="proto">VL</div><div class="main"><div class="nm">自建-东京-Reality</div><div class="ad">198.51.100.24:443</div><div class="tags"><span class="mini">VLESS</span><span class="mini src-tag src-manual">手动添加</span><span class="mini test">单测</span></div></div><div class="del"><svg class="ic"><use href="#i-trash"/></svg></div></div>
+    </div>
+  </div>
+  <nav class="dock"><div class="tab"><svg class="ic"><use href="#i-shield"/></svg><span>首页</span></div><div class="tab on"><svg class="ic"><use href="#i-server"/></svg><span>节点</span></div><div class="tab"><svg class="ic"><use href="#i-sync"/></svg><span>订阅</span></div><div class="tab"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></div></nav><div class="gesture"></div>
+</section>
+
+<!-- ══════════════ android-02-platform.png · 平台节点 ══════════════ -->
+<section class="phone nodes-src" id="platform">
+  <div class="statusbar"><span class="time">9:41</span><div class="sys"><svg width="18" height="18"><use href="#i-sig"/></svg><svg width="18" height="18"><use href="#i-wifi"/></svg><svg width="25" height="15"><use href="#i-batt"/></svg></div></div>
+  <div class="scroll">
+    <div class="page-head"><div class="page-title">节点</div><div class="btn-batch"><svg class="ic"><use href="#i-gauge"/></svg>批量测速</div><div class="btn-add"><svg class="ic"><use href="#i-plus"/></svg>添加</div></div>
+    <div class="srcbox"><div class="srcrow">
+      <div class="spill">全部<span class="n">6</span></div><div class="spill on">平台节点<span class="n">2</span></div><div class="spill">我的订阅<span class="n">3</span></div><div class="spill">手动<span class="n">1</span></div>
+    </div></div>
+    <div class="search"><svg class="ic"><use href="#i-search"/></svg><span>搜索节点名称或地址</span></div>
+    <div class="chips"><span class="chip on">全部</span><span class="chip">VLESS</span><span class="chip">Trojan</span><span class="chip">Hysteria2</span><span class="chip">VMess</span></div>
+    <div class="list-meta"><span>显示 <b>2</b> / 2 个节点</span><span>已选 1 个</span></div>
+    <div class="node-list">
+      <div class="node-item glass on"><div class="proto">VL</div><div class="main"><div class="nm">JP-Tokyo-Reality</div><div class="ad">203.0.113.10:443</div><div class="tags"><span class="mini">VLESS</span><span class="mini src-tag src-platform">平台免费</span><span class="mini test">单测</span></div></div><div class="end"><span class="sel-check"><svg class="ic"><use href="#i-check"/></svg></span><span class="sel-label">已选</span></div></div>
+      <div class="node-item glass"><div class="proto">Tr</div><div class="main"><div class="nm">US-LosAngeles</div><div class="ad">203.0.113.12:443</div><div class="tags"><span class="mini">Trojan</span><span class="mini src-tag src-platform">平台免费</span><span class="mini test">单测</span></div></div></div>
+    </div>
+    <div class="list-footnote"><svg class="ic"><use href="#i-star"/></svg>平台节点由 MyVPN 平台提供，自动更新，无需手动维护</div>
+  </div>
+  <nav class="dock"><div class="tab"><svg class="ic"><use href="#i-shield"/></svg><span>首页</span></div><div class="tab on"><svg class="ic"><use href="#i-server"/></svg><span>节点</span></div><div class="tab"><svg class="ic"><use href="#i-sync"/></svg><span>订阅</span></div><div class="tab"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></div></nav><div class="gesture"></div>
+</section>
+
+<!-- ══════════════ android-03-subscription.png · 我的订阅（有数据） ══════════════ -->
+<section class="phone nodes-src" id="subs">
+  <div class="statusbar"><span class="time">9:41</span><div class="sys"><svg width="18" height="18"><use href="#i-sig"/></svg><svg width="18" height="18"><use href="#i-wifi"/></svg><svg width="25" height="15"><use href="#i-batt"/></svg></div></div>
+  <div class="scroll">
+    <div class="page-head"><div class="page-title">节点</div><div class="btn-batch"><svg class="ic"><use href="#i-gauge"/></svg>批量测速</div><div class="btn-add"><svg class="ic"><use href="#i-plus"/></svg>添加</div></div>
+    <div class="srcbox"><div class="srcrow">
+      <div class="spill">全部<span class="n">6</span></div><div class="spill">平台节点<span class="n">2</span></div><div class="spill on">我的订阅<span class="n">3</span></div><div class="spill">手动<span class="n">1</span></div>
+    </div></div>
+    <div class="search"><svg class="ic"><use href="#i-search"/></svg><span>搜索节点名称或地址</span></div>
+    <div class="chips"><span class="chip on">全部</span><span class="chip">VLESS</span><span class="chip">Trojan</span><span class="chip">Hysteria2</span><span class="chip">VMess</span></div>
+    <div class="list-meta"><span>显示 <b>3</b> / 3 个节点</span><span>已选 0 个</span></div>
+    <div class="node-list">
+      <div class="node-item glass"><div class="proto">VL</div><div class="main"><div class="nm">香港 01 · IPLC</div><div class="ad">hk01.example-sub.net:443</div><div class="tags"><span class="mini">VLESS</span><span class="mini src-tag src-sub">订阅</span><span class="mini test">单测</span></div></div><div class="del"><svg class="ic"><use href="#i-trash"/></svg></div></div>
+      <div class="node-item glass"><div class="proto">Tr</div><div class="main"><div class="nm">新加坡 02 · Trojan</div><div class="ad">sg02.example-sub.net:443</div><div class="tags"><span class="mini">Trojan</span><span class="mini src-tag src-sub">订阅</span><span class="mini test">单测</span></div></div><div class="del"><svg class="ic"><use href="#i-trash"/></svg></div></div>
+      <div class="node-item glass"><div class="proto">Hy</div><div class="main"><div class="nm">日本 03 · Hysteria2</div><div class="ad">jp03.example-sub.net:8443</div><div class="tags"><span class="mini">Hysteria2</span><span class="mini src-tag src-sub">订阅</span><span class="mini test">单测</span></div></div><div class="del"><svg class="ic"><use href="#i-trash"/></svg></div></div>
+    </div>
+    <div class="list-footnote"><svg class="ic"><use href="#i-sync"/></svg>订阅节点随订阅链接更新自动替换，删除不影响订阅源</div>
+  </div>
+  <nav class="dock"><div class="tab"><svg class="ic"><use href="#i-shield"/></svg><span>首页</span></div><div class="tab on"><svg class="ic"><use href="#i-server"/></svg><span>节点</span></div><div class="tab"><svg class="ic"><use href="#i-sync"/></svg><span>订阅</span></div><div class="tab"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></div></nav><div class="gesture"></div>
+</section>
+
+<!-- ══════════════ android-04-subscription-empty.png · 我的订阅空态 ══════════════ -->
+<section class="phone nodes-src" id="empty">
+  <div class="statusbar"><span class="time">9:41</span><div class="sys"><svg width="18" height="18"><use href="#i-sig"/></svg><svg width="18" height="18"><use href="#i-wifi"/></svg><svg width="25" height="15"><use href="#i-batt"/></svg></div></div>
+  <div class="scroll">
+    <div class="page-head"><div class="page-title">节点</div><div class="btn-batch off"><svg class="ic"><use href="#i-gauge"/></svg>批量测速</div><div class="btn-add"><svg class="ic"><use href="#i-plus"/></svg>添加</div></div>
+    <div class="srcbox"><div class="srcrow">
+      <div class="spill">全部<span class="n">3</span></div><div class="spill">平台节点<span class="n">2</span></div><div class="spill on">我的订阅<span class="n">0</span></div><div class="spill">手动<span class="n">1</span></div>
+    </div></div>
+    <div class="src-empty">
+      <div class="empty-tile"><svg class="ic"><use href="#i-link"/></svg></div>
+      <h2>还没有导入订阅</h2>
+      <p>在「订阅」页粘贴订阅链接，导入成功后节点会自动出现在这里。</p>
+      <div class="btn btn-primary"><svg class="ic"><use href="#i-link"/></svg>去订阅页</div>
+      <div class="sub-note"><svg class="ic"><use href="#i-lock"/></svg>订阅地址仅保存在此设备</div>
+    </div>
+  </div>
+  <nav class="dock"><div class="tab"><svg class="ic"><use href="#i-shield"/></svg><span>首页</span></div><div class="tab on"><svg class="ic"><use href="#i-server"/></svg><span>节点</span></div><div class="tab"><svg class="ic"><use href="#i-sync"/></svg><span>订阅</span></div><div class="tab"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></div></nav><div class="gesture"></div>
+</section>
+
+<!-- ══════════════ android-05-overlay.png · 来源 + 协议 + 搜索叠加 ══════════════ -->
+<section class="phone nodes-src" id="overlay">
+  <div class="statusbar"><span class="time">9:41</span><div class="sys"><svg width="18" height="18"><use href="#i-sig"/></svg><svg width="18" height="18"><use href="#i-wifi"/></svg><svg width="25" height="15"><use href="#i-batt"/></svg></div></div>
+  <div class="scroll">
+    <div class="page-head"><div class="page-title">节点</div><div class="btn-batch"><svg class="ic"><use href="#i-gauge"/></svg>批量测速</div><div class="btn-add"><svg class="ic"><use href="#i-plus"/></svg>添加</div></div>
+    <div class="srcbox"><div class="srcrow">
+      <div class="spill">全部<span class="n">6</span></div><div class="spill">平台节点<span class="n">2</span></div><div class="spill on">我的订阅<span class="n">3</span></div><div class="spill">手动<span class="n">1</span></div>
+    </div></div>
+    <div class="search"><svg class="ic"><use href="#i-search"/></svg><span class="q">香港</span><span class="clearx"><svg class="ic"><use href="#i-close"/></svg></span></div>
+    <div class="chips"><span class="chip">全部</span><span class="chip on">VLESS</span><span class="chip">Trojan</span><span class="chip">Hysteria2</span><span class="chip">VMess</span></div>
+    <div class="list-meta"><span>显示 <b>1</b> / 3 个节点</span><span>已选 0 个</span></div>
+    <div class="node-list">
+      <div class="node-item glass"><div class="proto">VL</div><div class="main"><div class="nm">香港 01 · IPLC</div><div class="ad">hk01.example-sub.net:443</div><div class="tags"><span class="mini">VLESS</span><span class="mini src-tag src-sub">订阅</span><span class="mini test">单测</span></div></div><div class="del"><svg class="ic"><use href="#i-trash"/></svg></div></div>
+    </div>
+    <div class="list-footnote"><svg class="ic"><use href="#i-search"/></svg>来源「我的订阅」内再按协议 VLESS + 关键词「香港」筛选，仅显示 1 个匹配节点</div>
+  </div>
+  <nav class="dock"><div class="tab"><svg class="ic"><use href="#i-shield"/></svg><span>首页</span></div><div class="tab on"><svg class="ic"><use href="#i-server"/></svg><span>节点</span></div><div class="tab"><svg class="ic"><use href="#i-sync"/></svg><span>订阅</span></div><div class="tab"><svg class="ic"><use href="#i-gear"/></svg><span>设置</span></div></nav><div class="gesture"></div>
+</section>
+</body>
+</html>
