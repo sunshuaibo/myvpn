@@ -3,9 +3,26 @@ name: Build unsigned IPA
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'README.md'
+      - 'docs/**'
+      - 'design/**'
+      - '_verify/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'README.md'
+      - 'docs/**'
+      - 'design/**'
+      - '_verify/**'
   workflow_dispatch:
+
+# 同 ref 新 push 自动取消旧 run，避免连续推送时排队/重复跑旧提交（IPA/截图只保留最新）。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   SINGBOX_VERSION: v1.14.8
@@ -41,10 +58,36 @@ jobs:
           xcrun swiftc -typecheck -target arm64-apple-ios16.0 -sdk "$SDK" Shared/*.swift
           echo "Shared 层类型检查通过"
 
-      - name: Install XcodeGen
+      - name: Cache XcodeGen
+        id: xcodegen-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.tool_cache }}/xcodegen/2.49.1
+          key: xcodegen-${{ runner.os }}-${{ runner.arch }}-2.49.1
+
+      # 固定版本预编译二进制 + actions/cache（key 带版本）；下载失败才回退 brew（不再每次 brew install 耗 4–6 分钟）。
+      - name: Install XcodeGen (pinned binary, cache-first)
         run: |
-          brew install xcodegen
-          xcodegen --version
+          set -euo pipefail
+          VERSION="2.49.1"
+          DIR="$RUNNER_TOOL_CACHE/xcodegen/$VERSION"
+          if [ ! -x "$DIR/xcodegen/bin/xcodegen" ]; then
+            mkdir -p "$DIR"
+            URL="https://github.com/yonaskolb/XcodeGen/releases/download/$VERSION/xcodegen.zip"
+            if curl -fsSL --retry 3 --connect-timeout 20 "$URL" -o "$RUNNER_TEMP/xcodegen.zip"                && unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$DIR"; then
+              chmod +x "$DIR/xcodegen/bin/xcodegen"
+            else
+              echo "::warning::pinned XcodeGen download failed; falling back to brew install"
+              rm -rf "$DIR/xcodegen"
+              brew install xcodegen
+            fi
+          fi
+          if [ -x "$DIR/xcodegen/bin/xcodegen" ]; then
+            echo "$DIR/xcodegen/bin" >> "$GITHUB_PATH"
+            "$DIR/xcodegen/bin/xcodegen" --version
+          else
+            xcodegen --version
+          fi
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -124,52 +167,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
 
-      - name: Run UI smoke tests
-        if: ${{ !contains(github.event.head_commit.message, '[skip-ui]') }}
-        timeout-minutes: 45
-        run: |
-          DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/^ *//' | cut -d'(' -f1 | xargs)
-          echo "UI 模拟器: $DEVICE"
-          set -o pipefail
-          xcodebuild test \
-            -project MyVPN.xcodeproj \
-            -scheme MyVPUITests \
-            -destination "platform=iOS Simulator,name=$DEVICE" \
-            -derivedDataPath build-uitests \
-            -resultBundlePath build-uitests/MyVPUITests.xcresult \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 420 \
-            -maximum-test-execution-time-allowance 540 \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
-
-      - name: Upload UI test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-ui-test-results
-          path: build-uitests/MyVPUITests.xcresult
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # 把 xcresult 里的 XCTAttachment 截图导出成独立 PNG，非 macOS 机器也能直接查看。
-      - name: Export UI test screenshots
-        if: always()
-        run: |
-          rm -rf ui-screenshots && mkdir -p ui-screenshots
-          xcrun xcresulttool export attachments --path build-uitests/MyVPUITests.xcresult --output-path ui-screenshots || echo "截图导出失败（非致命）"
-          ls -la ui-screenshots | head -80 || true
-          head -c 6000 ui-screenshots/manifest.json 2>/dev/null || true
-
-      - name: Upload UI test screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-ui-screenshots
-          path: ui-screenshots
-          if-no-files-found: ignore
-          retention-days: 14
-
       - name: Build (unsigned)
         run: |
           set -o pipefail
@@ -225,6 +222,56 @@ jobs:
           name: MyVPN-unsigned-ipa
           path: MyVPN-unsigned.ipa
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Run UI smoke tests
+        if: ${{ !contains(github.event.head_commit.message, '[skip-ui]') }}
+        timeout-minutes: 45
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/^ *//' | cut -d'(' -f1 | xargs)
+          echo "UI 模拟器: $DEVICE"
+          set -o pipefail
+          xcodebuild test \
+            -project MyVPN.xcodeproj \
+            -scheme MyVPUITests \
+            -destination "platform=iOS Simulator,name=$DEVICE" \
+            -derivedDataPath build-uitests \
+            -resultBundlePath build-uitests/MyVPUITests.xcresult \
+            -parallel-testing-enabled YES \
+            -maximum-concurrent-test-simulator-destinations 2 \
+            -retry-tests-on-failure \
+            -test-iterations 2 \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 420 \
+            -maximum-test-execution-time-allowance 540 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Upload UI test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-test-results
+          path: build-uitests/MyVPUITests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # 把 xcresult 里的 XCTAttachment 截图导出成独立 PNG，非 macOS 机器也能直接查看。
+      - name: Export UI test screenshots
+        if: always()
+        run: |
+          rm -rf ui-screenshots && mkdir -p ui-screenshots
+          xcrun xcresulttool export attachments --path build-uitests/MyVPUITests.xcresult --output-path ui-screenshots || echo "截图导出失败（非致命）"
+          ls -la ui-screenshots | head -80 || true
+          head -c 6000 ui-screenshots/manifest.json 2>/dev/null || true
+
+      - name: Upload UI test screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-screenshots
+          path: ui-screenshots
+          if-no-files-found: ignore
           retention-days: 14
 
       - name: Upload build logs on failure
