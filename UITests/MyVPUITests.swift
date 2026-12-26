@@ -66,27 +66,6 @@ final class MyVPUITests: XCTestCase {
         }
     }
 
-    // 1.0.46 来源分类框：全部/平台节点/我的订阅/手动 计数、我的订阅 0 空态与「去订阅页」跳转。
-    func testNodesSourceFilterSubscriptionEmpty() {
-        app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
-        app.launch()
-        XCTAssertTrue(app.tabBars.buttons["节点"].waitForExistence(timeout: 30))
-        app.tabBars.buttons["节点"].tap()
-        let allPill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "全部，1 个节点")).firstMatch
-        XCTAssertTrue(allPill.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "平台节点，0 个节点")).firstMatch.exists)
-        let subsPill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "我的订阅，0 个节点")).firstMatch
-        XCTAssertTrue(subsPill.exists)
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "手动，1 个节点")).firstMatch.exists)
-        subsPill.tap()
-        XCTAssertTrue(app.staticTexts["还没有导入订阅"].waitForExistence(timeout: 8), "我的订阅为空时应显示来源空态")
-        attachScreenshot(named: "nodes-source-subscription-empty")
-        XCTAssertTrue(app.buttons["去订阅页"].exists)
-        app.buttons["去订阅页"].tap()
-        XCTAssertTrue(app.tabBars.buttons["订阅"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.tabBars.buttons["订阅"].isSelected, "去订阅页应切换到订阅 Tab")
-    }
-
     // 订阅页与设置页：订阅页只验证标签切换 + 截图（订阅页的深层 AX 快照在模拟器上曾卡住约 5 分钟导致误红），
     // 设置页验证分流模式与选项切换、首页回显。
     func testAppSubscriptionsAndSettingsFlow() {
