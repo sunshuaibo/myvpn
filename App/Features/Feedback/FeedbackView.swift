@@ -71,7 +71,8 @@ struct FBThread {
     let lastMessageAt: String
     let lastMessageType: String
     let unreadUser: Int
-    let status: String
+    /// 服务端会话状态：closed = 已结束（只读，禁止发送/附件）；其它值（open/pending 等）视为进行中。
+    var status: String
 }
 
 
@@ -655,7 +656,10 @@ struct FeedbackView: View {
 
     /// 会话页顶栏：返回 + 标题（E2EE 会话常驻绿色锁徽章）+ 实时连接副标题 + 类型胶囊 + 会话列表 / 新建反馈。
     private var chatHeader: some View {
-        let status = socketSubtitle
+        // closed：会话已结束（只读）。页眉副标题只表达「已结束」，不再显示在线/重连文案。
+        let status = activeThread?.status == "closed"
+            ? (text: "已结束 · 仅可查看历史消息", tint: Color(red: 0.486, green: 0.573, blue: 0.533))
+            : socketSubtitle
         let encrypted = activeThread?.encryptionMode == "e2ee"
         return HStack(spacing: 7) {
             backButton
@@ -1091,6 +1095,7 @@ struct FeedbackView: View {
                             .frame(maxWidth: .infinity)
                         }
                         if thread.encryptionMode != "e2ee" { serverEncryptionPill(thread) }
+                        if thread.status == "closed" { closedConversationNotice }
                         Color.clear.frame(height: 1).id("fb-bottom")
                     }
                     .padding(.horizontal, 16)
@@ -1146,6 +1151,35 @@ struct FeedbackView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 1))
         .frame(maxWidth: .infinity)
+    }
+
+    /// C-17：会话已结束（closed）时在消息流末尾显示的居中只读提示；「新建反馈」入口保持可用。
+    private var closedConversationNotice: some View {
+        VStack(spacing: 9) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle").font(.system(size: 12, weight: .semibold))
+                Text("会话已结束，如有新问题请新建反馈").font(.system(size: 10.5, weight: .medium)).multilineTextAlignment(.center)
+            }
+            .foregroundStyle(Color(red: 0.561, green: 0.639, blue: 0.608))
+            Button { startNewFeedback() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.pencil").font(.system(size: 10, weight: .semibold))
+                    Text("新建反馈").font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(accent)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(accent.opacity(0.08))
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(accent.opacity(0.18), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("新建反馈，开始新会话")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .frame(maxWidth: .infinity)
+        .background(Color.white.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 1))
     }
 
     private func dayPill(for iso: String) -> some View {
@@ -1524,8 +1558,10 @@ struct FeedbackView: View {
     }
 
     private func composer(_ thread: FBThread) -> some View {
-        VStack(spacing: 0) {
-            if !attachments.isEmpty {
+        // closed：输入框/工具/发送全部禁用，仅保留只读展示；不发送 typing、不发起 presign/发送（WS 保持连接以便接收重开事件）。
+        let closed = thread.status == "closed"
+        return VStack(spacing: 0) {
+            if !attachments.isEmpty && !closed {
                 HStack(spacing: 6) {
                     Image(systemName: "paperclip").font(.system(size: 11, weight: .semibold))
                     if sending && uploadingAttachment {
@@ -1550,7 +1586,7 @@ struct FeedbackView: View {
                 .padding(.horizontal, 14).padding(.bottom, 7)
             }
             HStack(alignment: .bottom, spacing: 6) {
-                TextField("", text: $reply, prompt: Text("输入消息…").foregroundColor(Color(red: 0.38, green: 0.47, blue: 0.427)), axis: .vertical)
+                TextField("", text: $reply, prompt: Text(closed ? "会话已结束" : "输入消息…").foregroundColor(Color(red: 0.38, green: 0.47, blue: 0.427)), axis: .vertical)
                     .lineLimit(1...4)
                     .font(.system(size: 13))
                     .foregroundStyle(textPrimary)
@@ -1559,13 +1595,14 @@ struct FeedbackView: View {
                     .submitLabel(.send)
                     .onSubmit { replyFocused = false; sendMessage(thread) }
                     .onChange(of: reply) { value in
-                        sendSocket(["type": "typing", "threadId": thread.id, "isTyping": !value.isEmpty])
+                        if !closed { sendSocket(["type": "typing", "threadId": thread.id, "isTyping": !value.isEmpty]) }
                     }
-                    .disabled(sending)
+                    .disabled(sending || closed)
+                    .opacity(closed ? 0.55 : 1)
                     .padding(.leading, 6).padding(.vertical, 7)
-                imageTool(thread).disabled(sending)
-                videoTool(thread).disabled(sending)
-                fileTool(thread).disabled(sending)
+                imageTool(thread).disabled(sending || closed)
+                videoTool(thread).disabled(sending || closed)
+                fileTool(thread).disabled(sending || closed)
                 sendButton(thread)
             }
             .padding(.leading, 10).padding(.trailing, 7).padding(.vertical, 6)
@@ -1575,7 +1612,7 @@ struct FeedbackView: View {
             .shadow(color: Color.black.opacity(0.2), radius: 12, x: 0, y: 6)
             .padding(.horizontal, 14)
             HStack(spacing: 4) {
-                Text(socketStatusText).foregroundStyle(socketStatusColor)
+                Text(closed ? "会话已结束" : socketStatusText).foregroundStyle(closed ? muted : socketStatusColor)
                 Spacer()
                 Text(composerRightNote(thread)).foregroundStyle(Color(red: 0.302, green: 0.388, blue: 0.345))
             }
@@ -1591,7 +1628,9 @@ struct FeedbackView: View {
 
     @ViewBuilder private func imageTool(_ thread: FBThread) -> some View {
         // 附件入口只看服务端权限位：E2EE 会话同样开放，发送时自动改为「加密后直传 OSS」（v2）。
-        if thread.filePermissionImage {
+        if thread.status == "closed" {
+            toolIcon("photo", enabled: false).accessibilityLabel("发送图片（会话已结束）")
+        } else if thread.filePermissionImage {
             PhotosPicker(selection: $photoItem, matching: .images) { toolIcon("photo", enabled: true) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("发送图片")
@@ -1604,7 +1643,9 @@ struct FeedbackView: View {
     }
 
     @ViewBuilder private func fileTool(_ thread: FBThread) -> some View {
-        if thread.filePermissionFile {
+        if thread.status == "closed" {
+            toolIcon("paperclip", enabled: false).accessibilityLabel("添加文件（会话已结束）")
+        } else if thread.filePermissionFile {
             Button { replyFocused = false; showFileImporter = true } label: { toolIcon("paperclip", enabled: true) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("添加文件")
@@ -1652,7 +1693,11 @@ struct FeedbackView: View {
 
     /// 视频权限开启时才出现视频入口；默认关闭时保持审批稿里的「图片 + 附件」两个工具位。
     @ViewBuilder private func videoTool(_ thread: FBThread) -> some View {
-        if thread.filePermissionVideo {
+        if thread.status == "closed" {
+            if thread.filePermissionVideo {
+                toolIcon("video", enabled: false).accessibilityLabel("发送视频（会话已结束）")
+            }
+        } else if thread.filePermissionVideo {
             PhotosPicker(selection: $videoItem, matching: .videos) { toolIcon("video", enabled: true) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("发送视频")
@@ -1662,7 +1707,8 @@ struct FeedbackView: View {
 
     private func sendButton(_ thread: FBThread) -> some View {
         // §14.4 / C-15：仅在线（WS 已连接）且非空、非发送中才可发送；连接中/断开保留草稿与附件。
-        let canSend = !sending && socketConnected && !(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
+        // C-17：会话已结束（closed）时不可发送。
+        let canSend = thread.status != "closed" && !sending && socketConnected && !(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
         return Button { replyFocused = false; sendMessage(thread) } label: {
             Group {
                 if sending {
@@ -1808,6 +1854,20 @@ struct FeedbackView: View {
         .fixedSize()
     }
 
+    /// 会话列表：已结束（closed）会话的只读状态徽章。
+    private func closedBadge() -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 8, weight: .semibold))
+            Text("已结束").font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundStyle(Color(red: 0.663, green: 0.737, blue: 0.702))
+        .padding(.horizontal, 6).padding(.vertical, 2.5)
+        .background(Color.white.opacity(0.06))
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 1))
+        .fixedSize()
+    }
+
     private func threadRow(_ item: FBThread) -> some View {
         let current = !showNew && activeThread?.id == item.id
         let encrypted = item.encryptionMode == "e2ee"
@@ -1831,6 +1891,7 @@ struct FeedbackView: View {
                     HStack(spacing: 6) {
                         Text(item.categoryName).font(.system(size: 14, weight: .semibold)).foregroundStyle(textPrimary).lineLimit(1)
                         threadBadge(encrypted: encrypted)
+                        if item.status == "closed" { closedBadge() }
                         Spacer(minLength: 4)
                         Text(listTimeLabel(when)).font(.system(size: 10)).foregroundStyle(dim).fixedSize()
                     }
@@ -2045,10 +2106,12 @@ struct FeedbackView: View {
 
 #if DEBUG
     /// 只在 Debug + `-uiTesting` + `MYVPN_UITEST_FEEDBACK_DEMO` 同时满足时生效；Release 编译为空。
-    /// mode: "server" 普通会话 / "e2ee" 加密会话 / "e2ee-issue" 加密会话但本机解不开部分消息 / "form" 新建表单（加密状态为已启用）。
+    /// mode: "server" 普通会话 / "e2ee" 加密会话 / "e2ee-issue" 加密会话但本机解不开部分消息 / "form" 新建表单（加密状态为已启用）
+    ///       / "closed" 普通会话·已结束 / "closed-e2ee" E2EE 会话·已结束（权限都开着，用于验证关闭后工具仍全部只读）。
     private func loadFeedbackDemo(mode: String) {
         isDemoMode = true
-        let e2ee = mode == "e2ee" || mode == "e2ee-issue"
+        let e2ee = mode == "e2ee" || mode == "e2ee-issue" || mode == "closed-e2ee"
+        let closed = mode == "closed" || mode == "closed-e2ee"
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let now = Date()
@@ -2080,11 +2143,13 @@ struct FeedbackView: View {
         }
         let thread = FBThread(
             id: 1024, categoryName: "连接失败", deviceModel: "iPhone Air", appVersion: FBService.appVersion,
-            platform: "ios", nodeName: "US-Reality", filePermissionImage: true, filePermissionFile: false,
-            filePermissionVideo: false, fileMaxMB: 5, videoMaxMB: 30, lastError: "节点握手超时",
+            platform: "ios", nodeName: "US-Reality", filePermissionImage: true, filePermissionFile: closed && e2ee,
+            filePermissionVideo: closed && e2ee, fileMaxMB: 5, videoMaxMB: 30, lastError: "节点握手超时",
             encryptionMode: e2ee ? "e2ee" : "server", createdAt: t0,
-            updatedAt: t2, lastMessage: "看到了，日志显示节点握手超时，我们已经处理。已为你打开图片发送权限，可以继续补充截图。",
-            lastMessageSender: "admin", lastMessageAt: t2, lastMessageType: "", unreadUser: 1, status: "pending"
+            updatedAt: t2,
+            lastMessage: closed ? "只有 US-Reality 连不上，其他节点可以。截图给你看。" : "看到了，日志显示节点握手超时，我们已经处理。已为你打开图片发送权限，可以继续补充截图。",
+            lastMessageSender: closed ? "user" : "admin", lastMessageAt: t2, lastMessageType: "", unreadUser: closed ? 0 : 1,
+            status: closed ? "closed" : "pending"
         )
         threads = [thread]
         activeThread = thread
@@ -2100,6 +2165,7 @@ struct FeedbackView: View {
                 FBMessage(id: 13, sender: "user", body: "", attachmentUrl: "", attachmentName: "", attachmentType: "", createdAt: t2, userReadAt: nil, ciphertext: "ZGVtby1jaXBoZXJ0ZXh0", nonce: "ZGVtby1ub25jZQ==", decryptIssue: .mismatch)
             ]
         }
+        if closed { messages = Array(messages.prefix(2)) }
         showNew = false
         errorMessage = nil
         socketConnected = true
@@ -2259,6 +2325,11 @@ struct FeedbackView: View {
     private func sendMessage(_ thread: FBThread) {
         let body = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sending, !body.isEmpty || !attachments.isEmpty else { return }
+        // C-17：已结束会话一律不发（不加密、不 presign、不 PUT、不发消息）。
+        guard thread.status != "closed", activeThread?.status != "closed" else {
+            errorMessage = "会话已结束，如有新问题请新建反馈"
+            return
+        }
         guard socketConnected else {
             // C-16：离线时不发请求、不清草稿，只提示；重连成功后按钮自动恢复。
             errorMessage = "连接已断开，正在重连…请稍候再发送"
@@ -2499,9 +2570,32 @@ struct FeedbackView: View {
                 if type == "connected" {
                     socketConnected = true
                     socketConnecting = false
+                    // 断线期间可能错过 thread.closed / reopened 事件：重连后补拉一次当前会话与列表状态。
+                    if let currentId = activeThread?.id, !showNew {
+                        await loadThread(currentId)
+                    }
+                    refreshThreads()
                     continue
                 }
                 if type == "pong" { continue }
+                // 会话结束 / 重开（C-17）：即时切换只读态，再用服务端详情与列表校准。
+                if ["thread.closed", "thread.reopened", "thread.reopen", "thread.status"].contains(type) {
+                    let eventThreadId = (root["threadId"] as? NSNumber)?.intValue ?? (((root["thread"] as? [String: Any])?["id"]) as? NSNumber)?.intValue
+                    var newStatus = root["status"] as? String
+                    if newStatus == nil { newStatus = (root["thread"] as? [String: Any])?["status"] as? String }
+                    if newStatus == nil {
+                        if type == "thread.closed" { newStatus = "closed" }
+                        else if type == "thread.reopened" || type == "thread.reopen" { newStatus = "open" }
+                    }
+                    if let eventThreadId, let status = newStatus, !status.isEmpty {
+                        applyThreadStatusEvent(threadId: eventThreadId, status: status)
+                        if eventThreadId == activeThread?.id, !showNew {
+                            await loadThread(eventThreadId)
+                        }
+                        refreshThreads()
+                    }
+                    continue
+                }
                 if ["message.new", "thread.read", "thread.permissions", "thread.e2ee"].contains(type), let eventThreadId = (root["threadId"] as? NSNumber)?.intValue {
                     // 只刷新当前正在查看的会话，避免别的会话事件把界面切走。
                     if eventThreadId == activeThread?.id, !showNew {
@@ -2516,6 +2610,23 @@ struct FeedbackView: View {
             socketConnected = false
             socketConnecting = false
             scheduleSocketReconnect(threadId: threadId, generation: generation)
+        }
+    }
+
+    /// 把 WS 会话状态事件落到当前会话与列表缓存：closed 立即切只读（清待发附件/焦点/工具提示），其它状态恢复可写。
+    private func applyThreadStatusEvent(threadId: Int, status: String) {
+        if var active = activeThread, active.id == threadId {
+            active.status = status
+            activeThread = active
+            if status == "closed" {
+                replyFocused = false
+                toolHint = nil
+                errorMessage = nil
+                clearAttachments()
+            }
+        }
+        if let index = threads.firstIndex(where: { $0.id == threadId }) {
+            threads[index].status = status
         }
     }
 

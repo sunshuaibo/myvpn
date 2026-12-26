@@ -237,4 +237,57 @@ final class MyVPUITests: XCTestCase {
         sleep(1)
         attachScreenshot(named: "feedback-chat-e2ee-decrypt-issue")
     }
+
+    // C-17：会话已结束（closed）——页眉显示已结束、流末尾只读提示、输入框/工具/发送全部禁用、不出现可点的附件入口；会话列表标注已结束。
+    func testFeedbackClosedConversationDesignScreenshots() {
+        launchFeedbackDemo("closed")
+        XCTAssertTrue(app.staticTexts["已结束 · 仅可查看历史消息"].waitForExistence(timeout: 8), "已结束会话页眉未显示已结束")
+        XCTAssertTrue(app.staticTexts["会话已结束，如有新问题请新建反馈"].exists, "缺少会话已结束提示")
+        XCTAssertTrue(app.buttons["新建反馈，开始新会话"].exists, "已结束提示中缺少新建反馈入口")
+        let send = app.buttons["发送消息"]
+        XCTAssertTrue(send.exists, "缺少发送按钮")
+        XCTAssertFalse(send.isEnabled, "已结束会话的发送按钮必须禁用")
+        XCTAssertFalse(app.buttons["发送图片"].exists, "已结束会话的图片工具不应可点")
+        XCTAssertFalse(app.buttons["添加文件"].exists, "已结束会话的文件工具不应可点")
+        let input = app.textFields.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 3), "已结束会话仍应展示输入栏")
+        XCTAssertFalse(input.isEnabled, "已结束会话的输入框必须禁用")
+        XCTAssertTrue(app.staticTexts["已附带诊断信息"].exists, "已结束会话仍应展示历史消息与诊断信息")
+        sleep(1)
+        attachScreenshot(named: "feedback-chat-closed")
+
+        // 会话列表：已结束会话行带「已结束」徽章。
+        let listButton = app.buttons["会话列表"]
+        XCTAssertTrue(listButton.waitForExistence(timeout: 3), "缺少会话列表入口")
+        listButton.tap()
+        XCTAssertTrue(app.staticTexts["我的反馈"].waitForExistence(timeout: 5), "会话列表未弹出")
+        let closedRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "已结束")).firstMatch
+        XCTAssertTrue(closedRow.waitForExistence(timeout: 4), "会话列表未标注已结束")
+        sleep(1)
+        attachScreenshot(named: "feedback-thread-list-closed")
+        let closeList = app.buttons["关闭会话列表"]
+        XCTAssertTrue(closeList.waitForExistence(timeout: 3))
+        closeList.tap()
+        XCTAssertTrue(app.staticTexts["会话已结束，如有新问题请新建反馈"].waitForExistence(timeout: 4))
+    }
+
+    // C-17 + E2EE 回归：已结束的端到端加密会话保持绿色加密徽章/脚注，同时整体只读、附件工具全部禁用（即使权限位都开着）。
+    func testFeedbackClosedE2EEDesignScreenshot() {
+        launchFeedbackDemo("closed-e2ee")
+        XCTAssertTrue(app.staticTexts["端到端加密 · 仅你和管理员可读"].waitForExistence(timeout: 8), "已结束的 E2EE 会话缺少加密徽章")
+        XCTAssertTrue(app.staticTexts["本会话消息已端到端加密"].exists, "已结束的 E2EE 会话缺少加密脚注")
+        XCTAssertTrue(app.staticTexts["已结束 · 仅可查看历史消息"].exists, "已结束的 E2EE 会话页眉未显示已结束")
+        XCTAssertTrue(app.staticTexts["会话已结束，如有新问题请新建反馈"].exists, "缺少会话已结束提示")
+        let send = app.buttons["发送消息"]
+        XCTAssertTrue(send.exists)
+        XCTAssertFalse(send.isEnabled, "已结束的 E2EE 会话发送按钮必须禁用")
+        XCTAssertFalse(app.buttons["发送图片"].exists, "已结束的 E2EE 会话图片工具不应可点")
+        XCTAssertFalse(app.buttons["添加文件"].exists, "已结束的 E2EE 会话文件工具不应可点")
+        XCTAssertFalse(app.buttons["发送视频"].exists, "已结束的 E2EE 会话视频工具不应可点")
+        let input = app.textFields.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 3), "已结束的 E2EE 会话仍应展示输入栏")
+        XCTAssertFalse(input.isEnabled, "已结束的 E2EE 会话输入框必须禁用")
+        sleep(1)
+        attachScreenshot(named: "feedback-chat-closed-e2ee")
+    }
 }
