@@ -91,7 +91,7 @@ struct NodesView: View {
                 }
             }
             .task {
-                await FreeNodesService.refresh(into: store)
+                _ = await store.refreshFreeNodes()
             }
             .sheet(isPresented: $showEditor, onDismiss: { editingNode = nil }) {
                 NodeEditorView(node: editingNode)

@@ -18,6 +18,11 @@ struct HomeView: View {
         }
     }
 
+    /// 正在自动拉取平台免费节点（App 启动/回前台后台刷新且当前无节点；或首页点连接触发的自动拉取）。
+    private var isPreparingNodes: Bool {
+        tunnel.isPreparingFreeNodes || (store.freeNodesLoading && store.selectedNode == nil)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -25,11 +30,24 @@ struct HomeView: View {
                     brandHeader
                         .padding(.top, Theme.Spacing.xs)
 
-                    ConnectButton(phase: tunnel.phase) {
+                    ConnectButton(phase: tunnel.phase, isPreparing: isPreparingNodes) {
                         Task { await tunnel.toggle() }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, Theme.Spacing.xxs)
+
+                    if isPreparingNodes {
+                        HStack(spacing: Theme.Spacing.xs) {
+                            ProgressView().controlSize(.small).tint(Theme.accent)
+                            Text("正在获取免费节点…")
+                                .font(Theme.Typography.footnote)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        .padding(.horizontal, Theme.Spacing.md).padding(.vertical, 8)
+                        .background(Theme.surfaceRaised.opacity(0.72), in: Capsule())
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("正在获取免费节点")
+                    }
 
                     nodeCard
 
@@ -54,6 +72,16 @@ struct HomeView: View {
                             tint: Theme.danger
                         ) {
                             tunnel.clearError()
+                            store.clearFreeNodesError()
+                        }
+                    } else if store.selectedNode == nil, let freeError = store.freeNodesError, !isPreparingNodes {
+                        // 启动/回前台自动拉取失败且当前没有任何节点：给出可读原因，点连接会自动重试。
+                        InlineNotice(
+                            text: freeError,
+                            icon: "exclamationmark.triangle.fill",
+                            tint: Theme.warning
+                        ) {
+                            store.clearFreeNodesError()
                         }
                     }
 

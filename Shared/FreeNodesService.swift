@@ -32,10 +32,30 @@ public enum FreeNodesService {
         }
     }
 
-    /// 拉取失败时保留本地缓存，不阻断节点页。
+    /// 把拉取错误翻译成用户可读的中文原因（首页连接失败/后台刷新失败提示用）。
+    public static func readableMessage(for error: Error) -> String {
+        if let sub = error as? SubscriptionError {
+            switch sub {
+            case .invalidURL: return "免费节点服务地址无效"
+            case .httpStatus(let code): return "服务器暂时不可用（HTTP \(code)），请稍后重试"
+            case .emptyResult: return "暂时没有可用的免费节点，请稍后重试"
+            case .decodeFailed: return "免费节点数据解析失败，请稍后重试"
+            }
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut: return "请求超时，请检查网络后重试"
+            case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+                return "网络不可用，请检查连接"
+            default: return "网络请求失败，请稍后重试"
+            }
+        }
+        return error.localizedDescription
+    }
+
+    /// 兼容旧调用：统一转给 ConfigStore.refreshFreeNodes（带去重/加载态/失败原因，失败保留本地缓存）。
     @MainActor
     public static func refresh(into store: ConfigStore) async {
-        guard let nodes = try? await fetch() else { return }
-        store.replacePlatformNodes(with: nodes)
+        _ = await store.refreshFreeNodes()
     }
 }

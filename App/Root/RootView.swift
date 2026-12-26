@@ -53,6 +53,8 @@ struct RootView: View {
         .environment(\.locale, selectedLocale)
         .onAppear(perform: configureAppearance)
         .task {
+            // 启动即在后台拉取平台免费节点（与后续首页连接/节点页刷新共享同一任务，不阻塞首屏）。
+            Task { _ = await store.refreshFreeNodes() }
             await refreshSubscriptionIfNeeded()
             await tunnel.bootstrap()
             SystemNotificationManager.shared.start()
@@ -102,6 +104,8 @@ struct RootView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 DeviceHeartbeat.startAppHeartbeat()
+                // 回到前台时自动刷新平台免费节点；失败保留已有节点/选择，只在无节点时提示。
+                Task { _ = await store.refreshFreeNodes() }
             } else {
                 DeviceHeartbeat.stopAppHeartbeat()
                 if phase == .background { BackgroundRefreshManager.shared.schedule() }

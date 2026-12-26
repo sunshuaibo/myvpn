@@ -50,6 +50,8 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var phase: Phase = .notConfigured
     @Published private(set) var rawStatus: NEVPNStatus = .invalid
     @Published private(set) var lastError: String?
+    /// 首页点连接时正在自动拉取平台免费节点（loading 态 / 禁用重复点击）。
+    @Published private(set) var isPreparingFreeNodes = false
     @Published private(set) var stopReasonHint: String?
     @Published private(set) var counters = TrafficCounters()
     @Published private(set) var upRate: Double = 0
@@ -152,6 +154,7 @@ final class TunnelManager: ObservableObject {
     // MARK: - 连接
 
     func connect() async {
+        if isPreparingFreeNodes { return }
         if AppGroup.defaults.bool(forKey: "vpn.deviceBlocked") {
             lastError = "该设备已被后台禁止连接"
             return
@@ -166,10 +169,25 @@ final class TunnelManager: ObservableObject {
             SystemNotificationManager.shared.notifyUpdate(version: ForceUpdatePolicy.minimumVersion)
             return
         }
-        guard let node = store.selectedNode else {
-            lastError = "请先在「节点」页添加并选择一个节点"
-            return
+        var candidate = store.selectedNode
+        // 有本地节点但选择丢失时，直接用第一台本地节点（手动/订阅/缓存免费节点），不覆盖用户数据。
+        if candidate == nil, let first = store.nodes.first {
+            store.select(first.id)
+            candidate = first
         }
+        if candidate == nil {
+            // 首页（新用户无任何节点）直接点连接：自动拉取平台免费节点，成功后继续连接，无需手动去「节点」页。
+            isPreparingFreeNodes = true
+            lastError = nil
+            let ok = await store.refreshFreeNodes()
+            isPreparingFreeNodes = false
+            candidate = store.selectedNode
+            if candidate == nil {
+                lastError = ok ? "暂时没有可用的免费节点，请稍后重试或在「节点」页手动添加" : (store.freeNodesError ?? "获取免费节点失败，请检查网络后重试")
+                return
+            }
+        }
+        guard let node = candidate else { return }
         guard node.isValid else {
             lastError = "当前节点的配置不完整，请检查地址、端口和凭据"
             return

@@ -4,13 +4,22 @@ import SwiftUI
 @MainActor
 struct ConnectButton: View {
     let phase: TunnelManager.Phase
+    /// 无节点点连接/首启后台自动拉取免费节点时的 loading 态。
+    let isPreparing: Bool
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSpinning = false
     @State private var breath = false
 
+    init(phase: TunnelManager.Phase, isPreparing: Bool = false, action: @escaping () -> Void) {
+        self.phase = phase
+        self.isPreparing = isPreparing
+        self.action = action
+    }
+
     private var ringColor: Color {
+        if isPreparing { return Theme.accent }
         switch phase {
         case .connected:
             return Theme.accent
@@ -22,6 +31,7 @@ struct ConnectButton: View {
     }
 
     private var iconName: String {
+        if isPreparing { return "arrow.down.circle" }
         switch phase {
         case .connected:
             return "checkmark.shield.fill"
@@ -33,6 +43,7 @@ struct ConnectButton: View {
     }
 
     private var label: String {
+        if isPreparing { return "正在获取免费节点…" }
         switch phase {
         case .connected: return "点击断开"
         case .connecting: return "正在建立连接"
@@ -44,7 +55,7 @@ struct ConnectButton: View {
     }
 
     private var isWorking: Bool {
-        phase == .connecting || phase == .reconnecting
+        isPreparing || phase == .connecting || phase == .reconnecting
     }
 
     var body: some View {
@@ -64,7 +75,7 @@ struct ConnectButton: View {
                     Circle()
                         .trim(from: 0, to: 0.23)
                         .stroke(
-                            Theme.warning,
+                            isPreparing ? Theme.accent : Theme.warning,
                             style: StrokeStyle(lineWidth: 4, lineCap: .round)
                         )
                         .frame(width: 218, height: 218)
@@ -128,13 +139,14 @@ struct ConnectButton: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(phase.isBusy)
+        .disabled(phase.isBusy || isPreparing)
         .opacity(phase.isBusy && !isWorking ? 0.76 : 1)
-        .accessibilityLabel(phase.title)
+        .accessibilityLabel(isPreparing ? "正在获取免费节点" : phase.title)
         .accessibilityHint(label)
         .onAppear(perform: updateMotion)
         .onDisappear(perform: stopMotion)
         .onChange(of: phase) { _ in updateMotion() }
+        .onChange(of: isPreparing) { _ in updateMotion() }
         .onChange(of: reduceMotion) { _ in updateMotion() }
     }
 

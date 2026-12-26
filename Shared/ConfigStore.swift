@@ -54,10 +54,14 @@ public final class ConfigStore: ObservableObject {
     @Published public private(set) var settings = AppSettings()
     @Published public private(set) var subscription = SubscriptionInfo()
     @Published public private(set) var selectedNodeID: UUID?
+    /// 平台免费节点后台拉取状态（首页 loading / 禁用重复点击 / 失败原因展示）。
+    @Published public private(set) var freeNodesLoading = false
+    @Published public private(set) var freeNodesError: String?
 
     private let defaults: UserDefaults
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private var freeNodesRefreshTask: Task<Bool, Never>?
 
     public init(defaults: UserDefaults = AppGroup.defaults) {
         self.defaults = defaults
@@ -116,9 +120,12 @@ public final class ConfigStore: ObservableObject {
         persistNodes()
     }
 
-    /// 用平台免费节点替换旧列表；保留用户已有节点与当前选择。
+    /// 用平台免费节点替换旧列表；保留用户已有节点（手动/订阅）与当前选择。
+    /// 免费节点每次拉取都会生成新 UUID：若之前选中的是免费节点，按 proto/server/port/name 匹配回同一台；
+    /// 找不到时退回第一台新免费节点，而不是留下指向已删除旧节点的失效选择。
     public func replacePlatformNodes(with newNodes: [ProxyNode]) {
         let previousSelection = selectedNodeID
+        let previousSelectedNode = previousSelection.flatMap { id in nodes.first(where: { $0.id == id }) }
         nodes.removeAll { $0.isFree }
         var tagged = newNodes
         for index in tagged.indices {
@@ -126,13 +133,65 @@ public final class ConfigStore: ObservableObject {
             tagged[index].sourceName = "平台免费"
         }
         nodes.append(contentsOf: tagged)
-        if let previousSelection, nodes.contains(where: { $0.id == previousSelection }) {
+        if let previousSelectedNode, !previousSelectedNode.isFree, nodes.contains(where: { $0.id == previousSelectedNode.id }) {
+            // 手动 / 订阅节点被选中：保持原选择不动。
+            selectedNodeID = previousSelectedNode.id
+        } else if let previousSelectedNode, previousSelectedNode.isFree,
+                  let matched = tagged.first(where: {
+                      $0.proto == previousSelectedNode.proto && $0.server == previousSelectedNode.server
+                          && $0.port == previousSelectedNode.port && $0.name == previousSelectedNode.name
+                  }) {
+            selectedNodeID = matched.id
+        } else if previousSelectedNode?.isFree == true {
+            selectedNodeID = tagged.first?.id ?? nodes.first?.id
+        } else if let previousSelection, nodes.contains(where: { $0.id == previousSelection }) {
             selectedNodeID = previousSelection
-        } else if selectedNodeID == nil {
+        } else {
             selectedNodeID = nodes.first?.id
         }
         persistSelection()
         persistNodes()
+    }
+
+    // MARK: - 平台免费节点
+
+    /// 拉取并合并平台免费节点。App 启动/进前台、首页无节点点连接、节点页进入时都走这里：
+    /// - 并发调用共享同一个请求（不会重复拉取）；
+    /// - 失败/空结果保留现有节点与选择不动，只记录可读原因 `freeNodesError`；
+    /// - 成功后自动选中第一台（新用户）或保持原有选择（手动/订阅/同名免费节点）。
+    @discardableResult
+    public func refreshFreeNodes() async -> Bool {
+        if let existing = freeNodesRefreshTask {
+            return await existing.value
+        }
+        freeNodesLoading = true
+        freeNodesError = nil
+        let task = Task { [weak self] () -> Bool in
+            do {
+                let fetched = try await FreeNodesService.fetch()
+                guard let self else { return false }
+                guard !fetched.isEmpty else {
+                    self.freeNodesError = "获取免费节点失败：暂时没有可用的免费节点，请稍后重试"
+                    return false
+                }
+                self.replacePlatformNodes(with: fetched)
+                self.freeNodesError = nil
+                return true
+            } catch {
+                guard let self else { return false }
+                self.freeNodesError = "获取免费节点失败：" + FreeNodesService.readableMessage(for: error)
+                return false
+            }
+        }
+        freeNodesRefreshTask = task
+        let ok = await task.value
+        freeNodesRefreshTask = nil
+        freeNodesLoading = false
+        return ok
+    }
+
+    public func clearFreeNodesError() {
+        freeNodesError = nil
     }
 
     public func delete(id: UUID) {
