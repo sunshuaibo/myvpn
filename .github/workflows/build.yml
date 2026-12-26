@@ -265,9 +265,20 @@ jobs:
           SIMAPP="build-sim/Build/Products/Debug-iphonesimulator/MyVPN.app"
           test -f "$SIMAPP/Frameworks/Libbox.framework/Libbox"
           echo "=== simulator otool ==="
-          otool -L "$SIMAPP/MyVPN" | grep -F "@rpath/Libbox.framework/Libbox"
-          otool -L "$SIMAPP/PlugIns/MyVPNTunnel.appex/MyVPNTunnel" | grep -F "@rpath/Libbox.framework/Libbox"
-          COUNT=$(find "$SIMAPP" -type f -name Libbox | wc -l | tr -d ' ')
+          find "$SIMAPP" -maxdepth 5 \( -name "Libbox*" -o -name "*.debug.dylib" \) -type f -print || true
+          APP_LINK=""
+          for BIN in "$SIMAPP/MyVPN" "$SIMAPP/MyVPN.debug.dylib" "$SIMAPP/MyVPN.debug.dylib.dSYM"; do
+            if [ -f "$BIN" ] && otool -L "$BIN" 2>/dev/null | grep -qF "@rpath/Libbox.framework/Libbox"; then APP_LINK="$BIN"; break; fi
+          done
+          test -n "$APP_LINK" || (echo "!! 模拟器 App 未引用动态 Libbox" && exit 1)
+          echo "simulator app links Libbox: $APP_LINK"
+          TUN_LINK=""
+          for BIN in "$SIMAPP/PlugIns/MyVPNTunnel.appex/MyVPNTunnel" "$SIMAPP/PlugIns/MyVPNTunnel.appex/MyVPNTunnel.debug.dylib"; do
+            if [ -f "$BIN" ] && otool -L "$BIN" 2>/dev/null | grep -qF "@rpath/Libbox.framework/Libbox"; then TUN_LINK="$BIN"; break; fi
+          done
+          test -n "$TUN_LINK" || (echo "!! 模拟器 Tunnel 未引用动态 Libbox" && exit 1)
+          echo "simulator tunnel links Libbox: $TUN_LINK"
+          COUNT=$(find "$SIMAPP" -type f -path "*/Libbox.framework/Libbox" | wc -l | tr -d ' ')
           test "$COUNT" = "1" || (echo "!! 模拟器 App 中 Libbox 二进制数量 $COUNT（应为 1）" && exit 1)
           lipo -info "$SIMAPP/Frameworks/Libbox.framework/Libbox"
           echo "模拟器动态 Libbox 共享校验通过"
