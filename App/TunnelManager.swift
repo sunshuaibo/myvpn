@@ -82,6 +82,12 @@ final class TunnelManager: ObservableObject {
     private var userInitiatedDisconnect = false
     private var isBootstrapping = false
     private var isRestartingForConfig = false
+    /// 本进程启动时间：connectedDate 早于它的连接属于冷启动/回前台恢复的既有连接，不能再次弹「已连接」。
+    private let launchTime = Date()
+    private var hasCompletedBootstrap = false
+    private var connectionNotifyPolicy = ConnectionNotifyPolicy(
+        persistedConnectedDate: AppGroup.defaults.object(forKey: AppGroup.Key.lastConnectedNotifyDate) as? Date
+    )
 
     /// App Group 是否真的可用；轻松签等工具漏签 entitlements 时会变成 false。
     var appGroupAvailable: Bool {
@@ -104,7 +110,8 @@ final class TunnelManager: ObservableObject {
         ) { [weak self] notification in
             guard let connection = notification.object as? NEVPNConnection else { return }
             Task { @MainActor in
-                self?.apply(status: connection.status)
+                // connectedDate 作为连接会话标识：同一会话重复回调（前后台/重载）只通知一次。
+                self?.apply(status: connection.status, connectedDate: connection.connectedDate)
             }
         }
         Task { await bootstrap() }
@@ -125,7 +132,7 @@ final class TunnelManager: ObservableObject {
             if let existing = managers.first(where: { isOurs($0) }) {
                 manager = existing
                 isBootstrapping = true
-                apply(status: existing.connection.status)
+                apply(status: existing.connection.status, connectedDate: existing.connection.connectedDate, bootstrap: true)
                 isBootstrapping = false
                 let status = existing.connection.status
                 if status != .connected && status != .connecting && status != .reasserting {
@@ -140,6 +147,7 @@ final class TunnelManager: ObservableObject {
             lastError = "读取 VPN 配置失败：\(error.localizedDescription)"
             phase = .disconnected
         }
+        hasCompletedBootstrap = true
         if let reason = AppGroup.defaults.string(forKey: AppGroup.Key.lastStopReason),
            !reason.isEmpty {
             stopReasonHint = reason
@@ -412,10 +420,15 @@ final class TunnelManager: ObservableObject {
 
     // MARK: - 状态
 
-    private func apply(status: NEVPNStatus) {
+    private func apply(status: NEVPNStatus, connectedDate: Date? = nil, bootstrap: Bool = false) {
         let previous = phase
         rawStatus = status
         reloadTrace()
+        let sessionConnectedDate = connectedDate ?? manager?.connection.connectedDate
+        if status != .connected {
+            // 只要离开 connected 就重置状态机的 wasConnected；lastHandledConnectedDate 保留用于同一会话去重。
+            _ = connectionNotifyPolicy.apply(isConnected: false, connectedDate: sessionConnectedDate)
+        }
         switch status {
         case .invalid:
             phase = .notConfigured
@@ -443,7 +456,19 @@ final class TunnelManager: ObservableObject {
             phase = .connected
             isRestartingForConfig = false
             startStatsPolling()
-            if previous != .connected && !isBootstrapping {
+            // 冷启动/回前台或 bootstrap 阶段读到的既有连接：只记录会话基线，不通知。
+            // 另外用 connectedDate <= launchTime 兜底：即使观察者先送来 disconnected，随后才补发既有连接的 connected 回调，也不会误弹。
+            let restoringExistingConnection = bootstrap || isBootstrapping || !hasCompletedBootstrap
+                || (sessionConnectedDate.map { $0 <= launchTime } ?? false)
+            let shouldNotifyConnected = connectionNotifyPolicy.apply(
+                isConnected: true,
+                connectedDate: sessionConnectedDate,
+                isRestoring: restoringExistingConnection
+            )
+            if let handled = connectionNotifyPolicy.handledConnectedDate {
+                AppGroup.defaults.set(handled, forKey: AppGroup.Key.lastConnectedNotifyDate)
+            }
+            if shouldNotifyConnected {
                 SystemNotificationManager.shared.notifyVPNConnected(node: store.selectedNode?.name ?? "")
             }
         case .reasserting:

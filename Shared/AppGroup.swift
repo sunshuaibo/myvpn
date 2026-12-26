@@ -33,7 +33,9 @@ public enum AppGroup {
         public static let updateChannel = "vpn.updateChannel"
         public static let activeNodeKey = "vpn.activeNodeKey"
         public static let activeNodeName = "vpn.activeNodeName"
-        public static let suppressOnDemand = "vpn.suppressOnDemand"
+    public static let suppressOnDemand = "vpn.suppressOnDemand"
+    /// 已发送过「节点已连接」通知的会话标识（NEVPNConnection.connectedDate）；用于同一连接会话去重。
+    public static let lastConnectedNotifyDate = "vpn.lastConnectedNotifyDate"
     }
 }
 
