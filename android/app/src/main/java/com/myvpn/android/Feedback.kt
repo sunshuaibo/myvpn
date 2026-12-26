@@ -456,8 +456,23 @@ data class FbMessage(
     val attachmentSize: Long = 0,
 )
 
-/** 解密后的附件明文（MVFB v1 bundle 解析结果）。 */
-data class FbPlainAttachment(val bytes: ByteArray, val name: String, val mime: String, val type: String)
+/**
+ * 解密/下载后的附件明文。
+ * - bytes：仅旧的内存路径/解密结果使用；持久缓存命中时可为空，真实数据在 file 指向的私有持久文件里；
+ * - file：App 私有持久缓存文件（filesDir/feedback_media/...），不是 cache/feedback 临时目录；
+ * - fromPersistentCache：本次是否直接命中本地持久缓存（无需下载/解密）。
+ */
+data class FbPlainAttachment(
+    val bytes: ByteArray,
+    val name: String,
+    val mime: String,
+    val type: String,
+    val file: File? = null,
+    val fromPersistentCache: Boolean = false,
+    val size: Long = -1L,
+) {
+    val byteCount: Long get() = if (size >= 0L) size else bytes.size.toLong()
+}
 
 /** OSS 直传票据（POST /api/feedback/attachments/presign 的返回）。 */
 private data class FbUploadTicket(val objectKey: String, val uploadUrl: String, val method: String, val headers: JSONObject, val expiresAt: String)
@@ -547,6 +562,27 @@ private object FeedbackApi {
     fun threadDetail(id: Int, deviceId: String): Pair<FbThread, List<FbMessage>> {
         val root = JSONObject(get("/api/feedback/threads/$id?deviceId=${enc(deviceId)}"))
         return thread(root.getJSONObject("thread")) to root.optJSONArray("messages").objects().map(::message)
+    }
+    /**
+     * 缓存清理专用删除确认（不要用 unread 判断删除）：
+     * - HTTP 200 → true：会话仍存在（可能只是超过 threads LIMIT 100 排在后面，或 auto-close 仍保留），保留本地文本+附件缓存；
+     * - HTTP 400 + error.code=VALIDATION_ERROR + message 明确「反馈会话不存在」→ false：服务端已清理删除，可立即删本地缓存；
+     * - 其它任何情况（无网络/超时/401/404/500/其它校验错误）→ null：无法确认，保留缓存，绝不误删。
+     */
+    fun threadStatusForCache(id: Int, deviceId: String): Boolean? {
+        return try {
+            val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$id?deviceId=${enc(deviceId)}").get().build()
+            http.newCall(request).execute().use { res ->
+                val text = runCatching { res.body?.string() }.getOrNull().orEmpty()
+                if (res.isSuccessful) true
+                else if (res.code == 400) {
+                    val err = runCatching { JSONObject(text).optJSONObject("error") }.getOrNull()
+                    val code = err?.optString("code").orEmpty()
+                    val msg = err?.optString("message").orEmpty().ifBlank { text }
+                    if (code == "VALIDATION_ERROR" && msg.contains("反馈会话不存在")) false else null
+                } else null
+            }
+        } catch (_: Throwable) { null }
     }
     // 大文件（视频 ≤30MB）PUT 到 OSS 用更宽松的超时；JSON 接口仍用 http
     private val uploadHttp = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).writeTimeout(180, TimeUnit.SECONDS)
@@ -698,6 +734,15 @@ private object FeedbackApi {
             return response.body?.bytes() ?: throw java.io.IOException("empty body")
         }
     }
+    /** 明文附件流式下载到文件（避免大视频整段读进内存）；失败抛 IOException，由调用方清理 .part。 */
+    fun downloadToFile(url: String, target: File) {
+        val request = Request.Builder().url(url).get().build()
+        uploadHttp.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
+            val body = response.body ?: throw java.io.IOException("empty body")
+            target.outputStream().use { out -> body.byteStream().use { input -> input.copyTo(out) } }
+        }
+    }
     private fun serverMessage(response: Response, fallback: String): String {
         val text = runCatching { response.body?.string() }.getOrNull().orEmpty()
         val msg = errorMessage(text, "$fallback（${response.code}）")
@@ -769,6 +814,8 @@ object E2EECrypto {
     }
     /** 会话密钥落盘用 commit：创建加密会话成功后必须立刻持久化，进程随后被杀也不能丢（丢了就再也解不开）。 */
     fun store(context: Context, threadId: Int, key: SecretKey) { context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).edit().putString("thread_$threadId", b64.encodeToString(key.encoded)).commit() }
+    /** 后台已清理该 thread：一并删除本机线程密钥（密钥不再可用，密文缓存已删除）。 */
+    fun removeKey(context: Context, threadId: Int) { context.getSharedPreferences("feedback_e2ee", Context.MODE_PRIVATE).edit().remove("thread_$threadId").apply() }
     fun enable(context: Context, threadId: Int, deviceId: String, key: SecretKey) { FeedbackApi.enableE2EE(threadId, deviceId, envelopes(key)); store(context, threadId, key) }
     fun encryptWith(key: SecretKey, text: String): Pair<String, String> {
         val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
@@ -906,6 +953,8 @@ private object FeedbackImageCache {
     }
     fun get(url: String): Bitmap? = cache.get(url)
     fun put(url: String, bitmap: Bitmap) { cache.put(url, bitmap) }
+    fun removePrefix(prefix: String) { cache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { cache.remove(it) } }
+    fun clearAll() { cache.evictAll() }
 }
 
 private fun loadFeedbackBitmap(url: String): Bitmap {
@@ -934,8 +983,10 @@ private object FeedbackAttachmentCache {
         runCatching { cache.resize(clamped * 1024 * 1024) }
         android.util.Log.d("MyVPN", "feedback-attachment-cache maxMB=$clamped")
     }
-    fun get(key: String): FbPlainAttachment? = cache.get(key)?.also { android.util.Log.d("MyVPN", "e2ee-attachment-cache hit key=$key bytes=${it.bytes.size}") }
-    fun put(key: String, value: FbPlainAttachment) { cache.put(key, value); android.util.Log.d("MyVPN", "e2ee-attachment-cache put key=$key bytes=${value.bytes.size}") }
+    fun get(key: String): FbPlainAttachment? = cache.get(key)?.also { android.util.Log.d("MyVPN", "e2ee-attachment-cache hit key=$key bytes=${it.byteCount} file=${it.file?.name ?: "-"}") }
+    fun put(key: String, value: FbPlainAttachment) { cache.put(key, value); android.util.Log.d("MyVPN", "e2ee-attachment-cache put key=$key bytes=${value.byteCount} file=${value.file?.name ?: "-"}") }
+    fun removePrefix(prefix: String) { cache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { cache.remove(it) } }
+    fun clearAll() { cache.evictAll() }
 }
 
 /** E2EE 文本消息首次解密后的内存缓存（LRU 约 2M 字符；不落盘，进程退出即失效）。 */
@@ -947,19 +998,190 @@ private object E2EEMessageCache {
     fun put(key: String, value: String) { cache.put(key, value) }
 }
 
+private fun isEncryptedAttachment(message: FbMessage): Boolean = message.attachmentEncrypted || message.attachmentNonce.isNotBlank()
+
+private fun guessAttachmentMime(name: String, type: String, fallback: String = ""): String {
+    if (fallback.isNotBlank()) return fallback.lowercase(Locale.ROOT)
+    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return when (ext) {
+        "jpg", "jpeg" -> "image/jpeg"; "png" -> "image/png"; "webp" -> "image/webp"; "gif" -> "image/gif"
+        "mp4", "m4v" -> "video/mp4"; "webm" -> "video/webm"; "mov" -> "video/quicktime"
+        "pdf" -> "application/pdf"; "txt", "log" -> "text/plain"; "zip" -> "application/zip"
+        else -> when (type) { "image" -> "image/jpeg"; "video" -> "video/mp4"; else -> "application/octet-stream" }
+    }
+}
+
+private fun defaultAttachmentName(type: String): String = when (type) {
+    "image" -> "image.jpg"; "video" -> "video.mp4"; else -> "attachment.bin"
+}
+
 /**
- * 加密附件加载链路：签名 GET（绝对 URL）取密文 → 线程密钥 AES-GCM(iv=attachmentNonce) 解密 → 校验 MVFB v1。
- * 网络失败抛 IOException；解密/解析/类型不符抛 AttachmentDecryptException（UI 提示「无法解密附件」）。
+ * 反馈附件「已解密/已下载明文」的私有持久缓存（filesDir/feedback_media/）：
+ * - 与 cache/feedback 临时目录完全分离：临时目录仍是外部查看器/FileProvider 用的一次性副本（按 TTL 清理），这里保存可长期复用的明文；
+ * - 文件名不含原文件名：fb_<sha256(threadId)前12>_<sha256(threadId|messageId|nonce|kind)前32>.<安全扩展名>；随机、无路径穿越；
+ * - 每个文件旁有 .meta JSON（原文件名/MIME/type/size），E2EE 冷启动缓存命中无需再次解密也能还原显示元数据；
+ * - 访问命中 touch 文件/元数据 mtime，按后台 feedbackClientCacheDays 清理 >N 天未更新的文件；
+ * - thread 前缀由 threadId 哈希确定，后台 thread 列表缺失该会话时可立即按前缀删除其全部明文缓存。
+ */
+private object FeedbackMediaStore {
+    private const val DIR = "feedback_media"
+    private val lock = Any()
+    private fun dir(context: Context) = File(context.filesDir, DIR).apply { mkdirs() }
+    private fun sha256(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    private fun threadPrefix(threadId: Int): String = "fb_${sha256("thread|$threadId").take(12)}_"
+    private fun baseName(threadId: Int, messageId: Int, nonce: String, type: String): String =
+        threadPrefix(threadId) + sha256("v1|$threadId|$messageId|$nonce|$type").take(32)
+    private fun safeExt(name: String, mime: String, type: String): String {
+        val fromName = name.substringAfterLast('.', "").lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }.take(8)
+        if (fromName.isNotEmpty()) return fromName
+        return when (mime.lowercase(Locale.ROOT)) {
+            "image/jpeg" -> "jpg"; "image/png" -> "png"; "image/webp" -> "webp"; "image/gif" -> "gif"
+            "video/mp4" -> "mp4"; "video/webm" -> "webm"; "video/quicktime" -> "mov"
+            "application/pdf" -> "pdf"; "text/plain" -> "txt"; "application/zip" -> "zip"
+            else -> when (type) { "image" -> "img"; "video" -> "mp4"; else -> "bin" }
+        }
+    }
+    private fun metaFile(file: File): File = File(file.parentFile, file.name + ".meta")
+    private fun writeMeta(file: File, name: String, mime: String, type: String, size: Long) {
+        runCatching {
+            metaFile(file).writeText(JSONObject().put("name", name).put("mime", mime).put("type", type).put("size", size).toString(), Charsets.UTF_8)
+        }
+    }
+    private fun touch(file: File) {
+        val now = System.currentTimeMillis()
+        runCatching { file.setLastModified(now); metaFile(file).takeIf { it.exists() }?.setLastModified(now) }
+    }
+    private fun plainFrom(file: File, meta: JSONObject?, fallbackName: String, fallbackType: String, fromPersistent: Boolean): FbPlainAttachment {
+        val type = meta?.optString("type")?.takeIf { it.isNotBlank() } ?: fallbackType
+        val name = meta?.optString("name")?.takeIf { it.isNotBlank() } ?: fallbackName.ifBlank { defaultAttachmentName(type) }
+        val mime = meta?.optString("mime")?.takeIf { it.isNotBlank() } ?: guessAttachmentMime(name, type)
+        return FbPlainAttachment(ByteArray(0), name, mime, type, file = file, fromPersistentCache = fromPersistent, size = file.length())
+    }
+    /** 只按稳定身份查本地持久缓存；命中时 touch（更新最近使用时间）。不联网、不解密。 */
+    fun find(context: Context, threadId: Int, messageId: Int, nonce: String, type: String, fallbackName: String): FbPlainAttachment? = synchronized(lock) {
+        val base = baseName(threadId, messageId, nonce, type)
+        val file = dir(context).listFiles()?.firstOrNull { it.isFile && it.name.startsWith("$base.") && !it.name.endsWith(".meta") && !it.name.endsWith(".part") && it.length() > 0 } ?: return@synchronized null
+        val meta = runCatching { JSONObject(metaFile(file).readText(Charsets.UTF_8)) }.getOrNull()
+        touch(file)
+        plainFrom(file, meta, fallbackName, type, true)
+    }
+    private fun cleanupBase(dir: File, base: String) {
+        dir.listFiles()?.forEach { f -> if (f.isFile && f.name.startsWith("$base.")) f.delete() }
+    }
+    /** E2EE 解密后的明文写入持久缓存（先写 .part 再改名，避免半成品被当成缓存命中）。 */
+    fun saveBytes(context: Context, threadId: Int, messageId: Int, nonce: String, type: String, name: String, mime: String, bytes: ByteArray): FbPlainAttachment = synchronized(lock) {
+        val d = dir(context)
+        val base = baseName(threadId, messageId, nonce, type)
+        cleanupBase(d, base)
+        val file = File(d, base + "." + safeExt(name, mime, type))
+        val tmp = File(d, base + ".part")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(file)) { tmp.copyTo(file, true); tmp.delete() }
+        writeMeta(file, name, mime, type, bytes.size.toLong())
+        touch(file)
+        plainFrom(file, JSONObject().put("name", name).put("mime", mime).put("type", type), name, type, false)
+    }
+    /** 明文附件流式下载到持久缓存（不把大视频读进内存）。 */
+    fun downloadToCache(context: Context, threadId: Int, messageId: Int, nonce: String, type: String, name: String, mime: String, download: (File) -> Unit): FbPlainAttachment = synchronized(lock) {
+        val d = dir(context)
+        val base = baseName(threadId, messageId, nonce, type)
+        cleanupBase(d, base)
+        val file = File(d, base + "." + safeExt(name, mime, type))
+        val part = File(d, base + ".part")
+        try {
+            download(part)
+            if (!part.exists() || part.length() <= 0) error("empty attachment")
+            if (!part.renameTo(file)) { part.copyTo(file, true); part.delete() }
+        } catch (e: Throwable) {
+            runCatching { part.delete() }
+            throw e
+        }
+        writeMeta(file, name, mime, type, file.length())
+        touch(file)
+        plainFrom(file, JSONObject().put("name", name).put("mime", mime).put("type", type), name, type, false)
+    }
+    private fun forgetMemoryForThread(threadId: Int) {
+        FeedbackImageCache.removePrefix("encimg:$threadId:")
+        FeedbackImageCache.removePrefix("plainimg:$threadId:")
+        FeedbackAttachmentCache.removePrefix("fb:$threadId:")
+    }
+    fun deleteThread(context: Context, threadId: Int): Int = synchronized(lock) {
+        val prefix = threadPrefix(threadId)
+        var removed = 0
+        runCatching { dir(context).listFiles()?.forEach { f -> if (f.isFile && f.name.startsWith(prefix) && f.delete()) removed++ } }
+        forgetMemoryForThread(threadId)
+        if (removed > 0) android.util.Log.d("MyVPN", "feedback-media-cache thread removed thread=$threadId files=$removed")
+        removed
+    }
+    /** 按后台缓存天数清理过期持久明文（0=永久不按时间清）；removedThreads 是已确认服务端不存在的会话，无条件删除其附件。 */
+    fun prune(context: Context, days: Int, now: Long, removedThreads: Set<Int>): Int = synchronized(lock) {
+        var removed = 0
+        removedThreads.forEach { removed += deleteThread(context, it) }
+        if (days > 0) {
+            val cutoff = now - days * 86_400_000L
+            runCatching { dir(context).listFiles()?.forEach { f -> if (f.isFile && f.lastModified() < cutoff && f.delete()) removed++ } }
+            if (removed > 0) android.util.Log.d("MyVPN", "feedback-media-cache pruned expiredFiles=$removed days=$days")
+        }
+        removed
+    }
+    fun clearAll(context: Context): Int = synchronized(lock) {
+        var removed = 0
+        runCatching { dir(context).listFiles()?.forEach { f -> if (f.delete()) removed++ } }
+        FeedbackImageCache.clearAll(); FeedbackAttachmentCache.clearAll()
+        removed
+    }
+}
+
+/**
+ * 附件加载统一入口（持久缓存优先）：
+ * - E2EE：先在 filesDir/feedback_media 查明文缓存；命中直接返回文件（不下载密文、不解密）；未命中才下载密文→AES-GCM 解密→校验 MVFB→写持久缓存；
+ * - 明文：先查持久缓存；未命中才按新鲜签名 URL 流式下载到持久缓存。
  */
 private suspend fun loadDecryptedAttachment(context: Context, threadId: Int, message: FbMessage): FbPlainAttachment {
     val cacheKey = "fb:$threadId:${message.id}"
-    FeedbackAttachmentCache.get(cacheKey)?.let { return it }
+    val fallbackName = message.attachmentName.ifBlank { defaultAttachmentName(message.attachmentType) }
+    val persistent = withContext(Dispatchers.IO) { FeedbackMediaStore.find(context, threadId, message.id, message.attachmentNonce, message.attachmentType, fallbackName) }
+    if (persistent != null) {
+        FeedbackAttachmentCache.put(cacheKey, persistent)
+        android.util.Log.d("MyVPN", "feedback-media-cache hit kind=${persistent.type} thread=$threadId msg=${message.id} bytes=${persistent.byteCount} file=${persistent.file?.name} skipDownload=true skipDecrypt=true")
+        return persistent
+    }
+    val mem = FeedbackAttachmentCache.get(cacheKey)
+    if (mem?.file?.exists() == true) {
+        android.util.Log.d("MyVPN", "e2ee-attachment-cache reuse file kind=${mem.type} thread=$threadId msg=${message.id} skipDownload=true skipDecrypt=true")
+        return mem
+    }
     if (!message.attachmentEncrypted || message.attachmentNonce.isBlank() || message.attachmentUrl.isBlank()) throw E2EECrypto.AttachmentDecryptException()
     val cipher = FeedbackApi.downloadBytes(fbAttachmentUrl(message.attachmentUrl))
     val plain = E2EECrypto.decryptAttachment(context, threadId, cipher, message.attachmentNonce)
     if (plain.type != message.attachmentType) throw E2EECrypto.AttachmentDecryptException()
-    FeedbackAttachmentCache.put(cacheKey, plain)
-    return plain
+    val saved = withContext(Dispatchers.IO) { FeedbackMediaStore.saveBytes(context, threadId, message.id, message.attachmentNonce, message.attachmentType, plain.name, plain.mime, plain.bytes) }
+    FeedbackAttachmentCache.put(cacheKey, saved)
+    android.util.Log.d("MyVPN", "feedback-media-cache saved kind=${saved.type} thread=$threadId msg=${message.id} bytes=${saved.byteCount} file=${saved.file?.name} from=e2ee-decrypt")
+    return saved
+}
+
+private suspend fun loadPlainAttachment(context: Context, threadId: Int, message: FbMessage): FbPlainAttachment {
+    val cacheKey = "fb:$threadId:${message.id}"
+    val name = message.attachmentName.ifBlank { defaultAttachmentName(message.attachmentType) }
+    val persistent = withContext(Dispatchers.IO) { FeedbackMediaStore.find(context, threadId, message.id, "", message.attachmentType, name) }
+    if (persistent != null) {
+        FeedbackAttachmentCache.put(cacheKey, persistent)
+        android.util.Log.d("MyVPN", "feedback-media-cache hit kind=${persistent.type} thread=$threadId msg=${message.id} bytes=${persistent.byteCount} file=${persistent.file?.name} skipDownload=true skipDecrypt=true")
+        return persistent
+    }
+    if (message.attachmentUrl.isBlank()) throw java.io.IOException("attachment url missing")
+    val mime = guessAttachmentMime(name, message.attachmentType)
+    val url = fbAttachmentUrl(message.attachmentUrl)
+    val saved = withContext(Dispatchers.IO) {
+        FeedbackMediaStore.downloadToCache(context, threadId, message.id, "", message.attachmentType, name, mime) { part ->
+            FeedbackApi.downloadToFile(url, part)
+        }
+    }
+    FeedbackAttachmentCache.put(cacheKey, saved)
+    android.util.Log.d("MyVPN", "feedback-media-cache saved kind=${saved.type} thread=$threadId msg=${message.id} bytes=${saved.byteCount} file=${saved.file?.name} from=plain-download")
+    return saved
 }
 
 // ───────────────────────── 反馈本地缓存（先展示缓存，再后台刷新；按后台配置保留天数清理） ─────────────────────────
@@ -1029,7 +1251,7 @@ internal object FeedbackConfigBridge {
 
 /**
  * 反馈会话本地缓存（filesDir/feedback_cache.json，仅 App 私有目录）：
- * - 按 deviceId 保存 threads 列表 + 每个会话的原始消息（E2EE 消息保存密文/nonce，展示时用本机线程密钥解密；解密后的附件仅内存缓存，不落盘）。
+ * - 按 deviceId 保存 threads 列表 + 每个会话的原始消息（E2EE 消息保存密文/nonce，展示时用本机线程密钥解密；解密后的附件明文另存 filesDir/feedback_media 私有持久缓存，由 FeedbackMediaStore 管理，按 feedbackClientCacheDays 与服务端 thread 缺失确认同步清理）。
  * - 保留天数完全由后台 feedbackClientCacheDays 决定：>0 时清理 cachedAt 早于 N 天的会话详情与过期列表；0=永久不清理。
  */
 internal object FeedbackLocalCache {
@@ -1076,7 +1298,7 @@ internal object FeedbackLocalCache {
             if (!tmp.renameTo(file(context))) { file(context).writeText(root.toString()); tmp.delete() }
         }
     }
-    private fun pruneRoot(root: JSONObject, days: Int, now: Long): Int {
+    private fun pruneRoot(root: JSONObject, days: Int, now: Long, removedThreads: MutableSet<Int>? = null): Int {
         if (days <= 0) return 0
         val cutoff = now - days * 86_400_000L
         val devices = root.optJSONObject("devices") ?: return 0
@@ -1086,12 +1308,18 @@ internal object FeedbackLocalCache {
             val details = d.optJSONObject("details") ?: JSONObject()
             for (tid in details.keys().asSequence().toList()) {
                 val det = details.optJSONObject(tid)
-                if (det == null || det.optLong("cachedAt", 0L) < cutoff) { details.remove(tid); removed++ }
+                if (det == null || det.optLong("cachedAt", 0L) < cutoff) {
+                    details.remove(tid); removed++
+                    tid.toIntOrNull()?.let { removedThreads?.add(it) }
+                }
             }
             d.put("details", details)
             if (d.optLong("threadsCachedAt", 0L) < cutoff) {
                 val list = d.optJSONArray("threads")
-                if (list != null && list.length() > 0) removed += list.length()
+                if (list != null && list.length() > 0) {
+                    removed += list.length()
+                    for (i in 0 until list.length()) list.optJSONObject(i)?.optInt("id")?.takeIf { it > 0 }?.let { removedThreads?.add(it) }
+                }
                 d.put("threads", JSONArray()); d.put("threadsCachedAt", 0L)
             }
             if (details.length() == 0 && (d.optJSONArray("threads")?.length() ?: 0) == 0) devices.remove(dev)
@@ -1115,28 +1343,44 @@ internal object FeedbackLocalCache {
         d.put("threads", list)
         if (d.optLong("threadsCachedAt", 0L) == 0L) d.put("threadsCachedAt", System.currentTimeMillis())
     }
-    /** 定期清理（由 FeedbackNotifier 周期任务按后台配置的 cacheDays 调用；0=永久不清理）。 */
+    private fun applyRemoved(context: Context, days: Int, now: Long, removedThreads: Set<Int>): Int {
+        if (removedThreads.isEmpty()) return 0
+        val mediaRemoved = FeedbackMediaStore.prune(context, days, now, removedThreads)
+        removedThreads.forEach { E2EECrypto.removeKey(context, it) }
+        return mediaRemoved
+    }
+    /** 定期清理（由 FeedbackNotifier 周期任务按后台配置的 cacheDays 调用；0=永久不清理）：文本缓存 + 持久附件明文按同一 TTL 清理。 */
     fun runScheduledPrune(context: Context, now: Long = System.currentTimeMillis()): Int { return synchronized(lock) {
         val cfg = FeedbackCachePolicy.load(context)
         if (!FeedbackCachePolicy.shouldPrune(context, now)) return 0
         FeedbackCachePolicy.notePrune(context, now)
         if (cfg.cacheDays <= 0) return 0
         val root = readRoot(context)
-        val removed = pruneRoot(root, cfg.cacheDays, now)
-        if (removed > 0) { writeRoot(context, root); android.util.Log.d("MyVPN", "feedback-cache pruned removed=$removed days=${cfg.cacheDays}") }
+        val removedThreads = mutableSetOf<Int>()
+        val removed = pruneRoot(root, cfg.cacheDays, now, removedThreads)
+        val mediaRemoved = applyRemoved(context, cfg.cacheDays, now, removedThreads)
+        if (removed > 0 || removedThreads.isNotEmpty()) writeRoot(context, root)
+        android.util.Log.d("MyVPN", "feedback-cache prune scheduled textRemoved=$removed agedThreads=${removedThreads.size} mediaRemoved=$mediaRemoved days=${cfg.cacheDays}")
         removed
     } }
+    /** 进入反馈页/生命周期清理：按后台 cacheDays 同时清过期文字缓存与过期解密附件持久文件。 */
     fun prune(context: Context, cacheDays: Int, now: Long = System.currentTimeMillis()): Int { return synchronized(lock) {
         if (cacheDays <= 0) return 0
         val root = readRoot(context)
-        val removed = pruneRoot(root, cacheDays, now)
-        if (removed > 0) { writeRoot(context, root); android.util.Log.d("MyVPN", "feedback-cache pruned removed=$removed days=$cacheDays") }
+        val removedThreads = mutableSetOf<Int>()
+        val removed = pruneRoot(root, cacheDays, now, removedThreads)
+        val mediaRemoved = applyRemoved(context, cacheDays, now, removedThreads)
+        if (removed > 0 || removedThreads.isNotEmpty()) writeRoot(context, root)
+        if (removed > 0 || mediaRemoved > 0 || removedThreads.isNotEmpty()) android.util.Log.d("MyVPN", "feedback-cache pruned removed=$removed agedThreads=${removedThreads.size} mediaRemoved=$mediaRemoved days=$cacheDays")
         removed
     } }
     fun load(context: Context, deviceId: String, cacheDays: Int, now: Long = System.currentTimeMillis()): FbCachedDevice { return synchronized(lock) {
         val root = readRoot(context)
-        val removed = pruneRoot(root, cacheDays, now)
-        if (removed > 0) writeRoot(context, root)
+        val removedThreads = mutableSetOf<Int>()
+        val removed = pruneRoot(root, cacheDays, now, removedThreads)
+        val mediaRemoved = applyRemoved(context, cacheDays, now, removedThreads)
+        if (removed > 0 || removedThreads.isNotEmpty()) writeRoot(context, root)
+        if (removed > 0 || mediaRemoved > 0) android.util.Log.d("MyVPN", "feedback-cache load-pruned textRemoved=$removed mediaRemoved=$mediaRemoved days=$cacheDays")
         val d = root.optJSONObject("devices")?.optJSONObject(deviceId) ?: return FbCachedDevice(emptyList(), emptyMap())
         val threads = d.optJSONArray("threads")?.let { arr ->
             (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { o -> runCatching { FeedbackApi.decodeThread(o) }.getOrNull() } }
@@ -1154,20 +1398,51 @@ internal object FeedbackLocalCache {
         }
         FbCachedDevice(threads, details)
     } }
-    fun saveThreads(context: Context, deviceId: String, threads: List<FbThread>, cacheDays: Int) = synchronized(lock) {
+    /** 本地缓存里存在、但当前 fresh 列表未包含的 thread 候选（可能只是超过 LIMIT 100 排在后面，必须再调详情接口确认）。 */
+    fun localThreadIdsNotIn(context: Context, deviceId: String, freshIds: Set<Int>): Set<Int> = synchronized(lock) {
+        val result = mutableSetOf<Int>()
+        val d = readRoot(context).optJSONObject("devices")?.optJSONObject(deviceId) ?: return emptySet()
+        d.optJSONObject("details")?.keys()?.forEach { key -> key.toIntOrNull()?.takeIf { it > 0 && it !in freshIds }?.let { result.add(it) } }
+        d.optJSONArray("threads")?.let { arr -> for (i in 0 until arr.length()) arr.optJSONObject(i)?.optInt("id", 0)?.takeIf { it > 0 && it !in freshIds }?.let { result.add(it) } }
+        result
+    }
+    /**
+     * 刷新服务端 thread 列表时调用：写入最新列表；**只删除 confirmedDeleted（已由单会话详情 400 确认被服务端删除）的 thread 的本地文本+附件明文+密钥缓存**；
+     * 列表缺失但详情 200 的会话（>100 条/排序外）和 auto-close 会话都保留缓存；同时按 TTL 清理过期项。
+     * 返回值 = 被删除的 thread id 集合（已确认删除 + TTL 过期；UI 据此清除当前正在显示的已删会话）。
+     */
+    fun saveThreads(context: Context, deviceId: String, threads: List<FbThread>, cacheDays: Int, confirmedDeleted: Set<Int> = emptySet()): Set<Int> = synchronized(lock) {
         val now = System.currentTimeMillis()
         val root = readRoot(context)
-        pruneRoot(root, cacheDays, now)
+        val removedThreads = mutableSetOf<Int>()
+        pruneRoot(root, cacheDays, now, removedThreads)
+        val freshIds = threads.map { it.id }.toSet()
+        val existing = root.optJSONObject("devices")?.optJSONObject(deviceId)
+        existing?.optJSONObject("details")?.let { dets ->
+            for (key in dets.keys().asSequence().toList()) {
+                val id = key.toIntOrNull() ?: continue
+                if (id !in freshIds && id in confirmedDeleted) { dets.remove(key); removedThreads.add(id) }
+            }
+        }
         val d = deviceObj(root, deviceId)
         val arr = JSONArray(); threads.forEach { arr.put(FeedbackApi.encodeThread(it)) }
         d.put("threads", arr); d.put("threadsCachedAt", now)
-        pruneRoot(root, cacheDays, now)
+        // 已确认删除的（包括历史本地 threads 摘要里才出现的 id）：从 details 清掉并计入 removedThreads；
+        // 未确认的列表外会话保留其 details 与全部附件，供离线/再次进入时继续使用（但仍受上面 TTL 约束）。
+        val confirmed = confirmedDeleted.filter { it > 0 }.toSet()
+        d.optJSONObject("details")?.let { dets -> confirmed.forEach { dets.remove(it.toString()) } }
+        removedThreads.addAll(confirmed)
+        pruneRoot(root, cacheDays, now, removedThreads)
         writeRoot(context, root)
+        val mediaRemoved = applyRemoved(context, cacheDays, now, removedThreads)
+        if (confirmed.isNotEmpty()) android.util.Log.d("MyVPN", "feedback-cache missing-thread cleanup confirmedDeleted=${confirmed.joinToString(",")} removedTotal=${removedThreads.size} mediaFiles=$mediaRemoved cacheDays=$cacheDays")
+        removedThreads
     }
     fun saveDetail(context: Context, deviceId: String, threadId: Int, thread: FbThread, rawMessages: List<FbMessage>, cacheDays: Int) = synchronized(lock) {
         val now = System.currentTimeMillis()
         val root = readRoot(context)
-        pruneRoot(root, cacheDays, now)
+        val removedThreads = mutableSetOf<Int>()
+        pruneRoot(root, cacheDays, now, removedThreads)
         val d = deviceObj(root, deviceId)
         val dets = d.optJSONObject("details") ?: JSONObject().also { d.put("details", it) }
         val msgs = JSONArray(); rawMessages.forEach { msgs.put(FeedbackApi.encodeMessage(it)) }
@@ -1175,6 +1450,7 @@ internal object FeedbackLocalCache {
         d.put("details", dets)
         upsertThread(d, thread)
         writeRoot(context, root)
+        applyRemoved(context, cacheDays, now, removedThreads)
     }
     fun updateThread(context: Context, deviceId: String, threadId: Int, thread: FbThread, cacheDays: Int) { synchronized(lock) {
         val root = readRoot(context)
@@ -1182,20 +1458,74 @@ internal object FeedbackLocalCache {
         val dets = d.optJSONObject("details")
         dets?.optJSONObject(threadId.toString())?.let { det -> det.put("thread", FeedbackApi.encodeThread(thread)) }
         upsertThread(d, thread)
-        pruneRoot(root, cacheDays, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val removedThreads = mutableSetOf<Int>()
+        pruneRoot(root, cacheDays, now, removedThreads)
         writeRoot(context, root)
+        applyRemoved(context, cacheDays, now, removedThreads)
     } }
     fun clear(context: Context) {
         synchronized(lock) { runCatching { file(context).delete() } }
+        runCatching { FeedbackMediaStore.clearAll(context) }
         runCatching { context.getSharedPreferences("feedback_cache_policy", Context.MODE_PRIVATE).edit().clear().apply() }
     }
+}
+
+/**
+ * 生命周期清理入口（App 启动 / 回前台，由 MainActivity 在后台线程调用）：
+ * 1) 按后台 feedbackClientCacheDays 清理过期的本地会话文本缓存 + 解密附件持久缓存（0=永久只跳过时间清理）；
+ * 2) 拉取服务端 thread 列表；对本地有但列表缺失的会话，逐个调用单会话详情确认（200 保留；仅 400 VALIDATION_ERROR/反馈会话不存在 才删除）；
+ * 3) 网络失败时只做本地过期清理，绝不在离线时误删仍存在的会话。
+ */
+internal object FeedbackCacheJanitor {
+    fun prune(context: Context) {
+        val app = context.applicationContext
+        val deviceId = DeviceHeartbeat.deviceId(app)
+        val cfg = FeedbackCachePolicy.load(app)
+        val aged = runCatching { FeedbackLocalCache.prune(app, cfg.cacheDays) }.getOrDefault(0)
+        val result = runCatching { FeedbackApi.threads(deviceId) }
+        result.onSuccess { fresh ->
+            val freshIds = fresh.map { it.id }.toSet()
+            val candidates = runCatching { FeedbackLocalCache.localThreadIdsNotIn(app, deviceId, freshIds) }.getOrDefault(emptySet())
+            val confirmed = mutableSetOf<Int>(); var kept = 0; var unknown = 0
+            candidates.forEach { id ->
+                when (runCatching { FeedbackApi.threadStatusForCache(id, deviceId) }.getOrNull()) {
+                    false -> confirmed.add(id)
+                    true -> { kept++; android.util.Log.d("MyVPN", "feedback-cache detail-confirm exists (beyond list) keep thread=$id") }
+                    null -> { unknown++; android.util.Log.w("MyVPN", "feedback-cache detail-confirm inconclusive, keep thread=$id") }
+                }
+            }
+            val removed = runCatching { FeedbackLocalCache.saveThreads(app, deviceId, fresh, cfg.cacheDays, confirmedDeleted = confirmed) }.getOrDefault(emptySet())
+            android.util.Log.d("MyVPN", "feedback-cache lifecycle prune aged=$aged fresh=${fresh.size} missingCandidates=${candidates.size} confirmedDeleted=${confirmed.size} keptBeyondList=$kept keptInconclusive=$unknown removedThreads=${removed.size} cacheDays=${cfg.cacheDays}")
+        }.onFailure {
+            android.util.Log.w("MyVPN", "feedback-cache lifecycle prune local-only aged=$aged cacheDays=${cfg.cacheDays} error=${it.message}")
+        }
+    }
+}
+
+/** suspend 版列表协调：threads 列表成功返回后调用；列表缺失仅触发详情确认，200/不确定都保留缓存，只有确认 400 删除才删除。 */
+private suspend fun reconcileAndSaveThreads(context: Context, deviceId: String, fresh: List<FbThread>, cacheDays: Int): Set<Int> {
+    val freshIds = fresh.map { it.id }.toSet()
+    val candidates = withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.localThreadIdsNotIn(context, deviceId, freshIds) }.getOrDefault(emptySet()) }
+    val confirmed = mutableSetOf<Int>(); var kept = 0; var unknown = 0
+    for (id in candidates) {
+        when (withContext(Dispatchers.IO) { FeedbackApi.threadStatusForCache(id, deviceId) }) {
+            false -> confirmed.add(id)
+            true -> { kept++; android.util.Log.d("MyVPN", "feedback-cache detail-confirm exists (beyond list) keep thread=$id") }
+            null -> { unknown++; android.util.Log.w("MyVPN", "feedback-cache detail-confirm inconclusive, keep thread=$id") }
+        }
+    }
+    val removed = withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.saveThreads(context, deviceId, fresh, cacheDays, confirmedDeleted = confirmed) }.getOrDefault(emptySet()) }
+    if (candidates.isNotEmpty()) android.util.Log.d("MyVPN", "feedback-cache reconcile missingCandidates=${candidates.size} confirmedDeleted=${confirmed.size} keptBeyondList=$kept keptInconclusive=$unknown removedTotal=${removed.size}")
+    return removed
 }
 
 /**
  * E2EE 解密明文临时文件生命周期（lead/QA 隐私修复）：
  * - 所有 E2EE 明文临时文件统一放 App 私有 cache/feedback/，使用随机名（e2ee_<uuid>.<ext> / preview_<uuid>.<ext>），不暴露原文件名。
  * - 外部查看器（非视频附件）：registerExternal 后 TTL 2 分钟兜底删除；App 回到前台（用户从查看器返回）立即删除；切后台另排 3 分钟 TTL。
- * - E2EE 视频：播放 Dialog 正常关闭立即释放删除；切后台 3 分钟 TTL；进程被杀由下次启动清空全部，进入反馈页时再清扫历史遗留。
+ * - 外部查看器临时副本/旧预览文件：正常返回前台立即释放；切后台按 TTL；进程被杀由下次启动清空全部，进入反馈页时再清扫历史遗留。
+ * - 注意：解密视频/图片/文件的长期复用明文不在本临时目录，而在 FeedbackMediaStore（filesDir/feedback_media），仅按后台缓存 TTL 或服务端确认删除清理。
  * - 启动（MainActivity.onCreate）清空 cache/feedback 全部文件；进入反馈页 sweep 清非活动文件；回前台 onForeground 清外部查看文件与无主遗留。
  */
 internal object FeedbackTempFiles {
@@ -1293,7 +1623,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     val context = LocalContext.current
     val deviceId = remember { DeviceHeartbeat.deviceId(context) }
     val appVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.51"
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.52"
     }
     var types by remember { mutableStateOf<List<FbType>>(emptyList()) }
     var threads by remember { mutableStateOf<List<FbThread>>(emptyList()) }
@@ -1410,13 +1740,43 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     suspend fun openThread(id: Int) {
         val result = withContext(Dispatchers.IO) { runCatching { FeedbackApi.threadDetail(id, deviceId) } }
         result.onSuccess { (serverThread, items) ->
-            // 原始（未解密）详情写入本地缓存：E2EE 仅存密文/nonce，解密后的附件明文只驻留内存，不写缓存文件
+        // 原始（未解密）详情写入本地缓存：E2EE 仅存密文/nonce；解密后的附件明文由 loadDecryptedAttachment/FeedbackMediaStore 写入私有持久缓存，供再次进入/冷启动直接复用
             withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.saveDetail(context, deviceId, id, serverThread, items, fbConfig.cacheDays) } }
             applyThreadDetail(serverThread, items, markRead = true)
         }.onFailure {
             loading = false
             error = fbHumanError(it)
             if (activeThread == null) loadFailed = true
+        }
+    }
+
+    /** 刷新 threads（回前台/重拉列表）：服务端已删除的会话立即清本地文本+附件+密钥缓存；若正在查看被删会话则立即退出该会话。 */
+    suspend fun refreshThreadsFromServer() {
+        val result = withContext(Dispatchers.IO) { runCatching { FeedbackApi.threads(deviceId) } }
+        result.onSuccess { fresh ->
+            val removed = reconcileAndSaveThreads(context, deviceId, fresh, fbConfig.cacheDays)
+            val active = activeThread?.id ?: activeId.takeIf { it > 0 }
+            threads = fresh
+            android.util.Log.d("MyVPN", "feedback-cache threads refresh fresh=${fresh.size} removed=${removed.size}")
+            var activeDeleted = active != null && active in removed
+            // 生命周期 janitor 可能与页面刷新并发：若 janitor 已先把该会话从缓存删掉，removed 本次为空；
+            // 此时对「不在 fresh 列表里的当前会话」单独调用详情确认，只有 400/反馈会话不存在 才立即退出显示（200 仍保留展示）。
+            if (!showNew && active != null && !activeDeleted && fresh.none { it.id == active }) {
+                val status = withContext(Dispatchers.IO) { runCatching { FeedbackApi.threadStatusForCache(active, deviceId) }.getOrNull() }
+                if (status == false) {
+                    activeDeleted = true
+                    withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.saveThreads(context, deviceId, fresh, fbConfig.cacheDays, confirmedDeleted = setOf(active)) } }
+                    android.util.Log.d("MyVPN", "feedback-cache active thread confirmed deleted by detail 400, clear ui thread=$active")
+                } else {
+                    android.util.Log.d("MyVPN", "feedback-cache active thread not in list but detail confirm=${status ?: "unknown"}, keep ui thread=$active")
+                }
+            }
+            if (!showNew && active != null && activeDeleted) {
+                activeId = 0; activeThread = null; messages = emptyList(); loading = false; loadFailed = false; error = null
+                if (fresh.isNotEmpty()) openThread(fresh.first().id)
+            }
+        }.onFailure {
+            android.util.Log.w("MyVPN", "feedback-cache threads refresh failed, keep current cache display: ${it.message}")
         }
     }
 
@@ -1637,11 +1997,15 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
         if (threadsResult.isSuccess) {
             val fresh = threadsResult.getOrThrow()
             threads = fresh
-            withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.saveThreads(context, deviceId, fresh, fbConfig.cacheDays) } }
+            val removedIds = reconcileAndSaveThreads(context, deviceId, fresh, fbConfig.cacheDays)
             if (fresh.isEmpty()) {
                 // 服务端确实没有会话：显示欢迎空态（即使之前展示过旧缓存，也以服务端为准清空当前会话视图）
                 showNew = false; activeId = 0; activeThread = null; messages = emptyList(); loading = false; loadFailed = false; error = null
                 return
+            }
+            // 经单会话详情确认已删除（400/反馈会话不存在）或 TTL 过期的会话：不能继续用本地缓存展示（文本+附件已清理）
+            if (activeThread?.id?.let { id -> id in removedIds } == true || activeId in removedIds) {
+                activeId = 0; activeThread = null; messages = emptyList(); loading = false; loadFailed = false; error = null
             }
         } else if (displayedFromCache) {
             // 缓存先展示成功、后台刷新失败：保留缓存内容，仅提示刷新失败（不把页面打成加载失败）
@@ -1654,7 +2018,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
             return
         }
         when {
-            initialThreadId > 0 -> openThread(initialThreadId)
+            initialThreadId > 0 && threads.any { it.id == initialThreadId } -> openThread(initialThreadId)
             threads.isNotEmpty() -> openThread(threads.first().id)
             // 没有任何会话是「欢迎空态」，不是错误：停下来让用户看到「遇到问题了吗？ + 新建问题反馈」，不自动跳进表单
             else -> { showNew = false; activeId = 0; activeThread = null; messages = emptyList(); loading = false }
@@ -1694,7 +2058,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
             submitting = false
             result.onSuccess { id ->
                 formImage = null
-                withContext(Dispatchers.IO) { runCatching { FeedbackApi.threads(deviceId) } }.onSuccess { threads = it }
+            withContext(Dispatchers.IO) { runCatching { val fresh = FeedbackApi.threads(deviceId); reconcileAndSaveThreads(context, deviceId, fresh, fbConfig.cacheDays); fresh } }.onSuccess { threads = it }
                 openThread(id)
             }.onFailure {
                 error = fbStageError("提交失败：", "Couldn't submit: ", it)
@@ -1718,6 +2082,17 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
         runCatching { FeedbackTempFiles.sweep(context) }
         loadInitial()
         refreshE2EEStatus()
+    }
+    // 回前台（含从后台返回反馈页）：刷新 threads 并触发服务端缺失会话的本地文本+附件缓存即时清理
+    val fbLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(fbLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                scope.launch { refreshThreadsFromServer() }
+            }
+        }
+        fbLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { fbLifecycleOwner.lifecycle.removeObserver(observer) }
     }
     // 后台关闭用户结束开关 / 会话已被关闭 / 切到新建页时，自动收起确认框
     LaunchedEffect(fbConfig.userCloseEnabled, activeThread?.isClosed, showNew, loading) {
@@ -2458,8 +2833,13 @@ private fun MessageRow(message: FbMessage, threadId: Int) {
         EncryptedUnavailableNote(message.body == E2EECrypto.NO_KEY_BODY)
         return
     }
-    val hasImage = message.attachmentUrl.isNotBlank() && message.attachmentType == "image"
-    val hasOtherAttachment = message.attachmentUrl.isNotBlank() && !hasImage
+    val hasAttachment = message.attachmentType.isNotBlank() && (
+        message.attachmentUrl.isNotBlank() || message.attachmentNonce.isNotBlank() ||
+        message.attachmentName.isNotBlank() || message.attachmentEncrypted || message.attachmentSize > 0
+    )
+    val hasImage = hasAttachment && message.attachmentType == "image"
+    val hasVideo = hasAttachment && message.attachmentType == "video"
+    val hasOtherAttachment = hasAttachment && !hasImage && !hasVideo
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // 气泡最大宽度 = 消息区宽度的 82%（对齐 DESIGN_SPEC §6.3.3/§6.3.4）
@@ -2498,21 +2878,26 @@ private fun MessageRow(message: FbMessage, threadId: Int) {
                                 .shadow(9.dp, imageShape, ambientColor = Color.Black, spotColor = Color.Black)
                                 .clip(imageShape).border(1.dp, Color(0x298CE7C4), imageShape)
                         ) {
-                            if (message.attachmentEncrypted) {
-                                // v2 加密图片：attachmentUrl 指向 OSS 上的不透明密文；先下载密文再用线程密钥解密 MVFB，得到原始图片字节
-                                EncryptedImage(message, threadId, Modifier.widthIn(max = 230.dp).heightIn(max = 205.dp))
-                            } else {
-                                FeedbackImage(url = fbAttachmentUrl(message.attachmentUrl), modifier = Modifier.widthIn(max = 230.dp).heightIn(max = 205.dp))
-                            }
+                    FeedbackImageAttachment(message, threadId, Modifier.widthIn(max = 230.dp).heightIn(max = 205.dp))
                         }
                         if (clock.isNotBlank() && message.body.isBlank()) {
                             Spacer(Modifier.height(3.dp))
                             Text(clock, color = Color(0xFF6F8A7D), fontSize = 8.5.sp, modifier = Modifier.padding(end = 3.dp))
                         }
                     }
+            }
+        }
+        if (hasVideo) {
+            if (message.body.isNotBlank()) Spacer(Modifier.height(6.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                InlineVideoAttachment(message, threadId, mine = true)
+                if (clock.isNotBlank() && message.body.isBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(clock, color = Color(0xFF6F8A7D), fontSize = 8.5.sp, modifier = Modifier.padding(end = 3.dp))
                 }
             }
-        } else {
+        }
+    } else {
             val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 5.dp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                 Column(
@@ -2535,14 +2920,13 @@ private fun MessageRow(message: FbMessage, threadId: Int) {
                     }
                     if (hasImage) {
                         Spacer(Modifier.height(if (message.body.isNotBlank()) 8.dp else 6.dp))
-                        if (message.attachmentEncrypted) {
-                            // 管理员发来的加密附件：同一线程密钥 + 同一 MVFB 格式，同样先解密再展示
-                            EncryptedImage(message, threadId, Modifier.widthIn(max = 232.dp).heightIn(max = 200.dp).clip(RoundedCornerShape(12.dp)))
-                        } else {
-                            FeedbackImage(url = fbAttachmentUrl(message.attachmentUrl), modifier = Modifier.widthIn(max = 232.dp).heightIn(max = 200.dp).clip(RoundedCornerShape(12.dp)))
-                        }
-                    }
-                    if (hasOtherAttachment) InlineAttachment(message, mine = false, threadId = threadId)
+                FeedbackImageAttachment(message, threadId, Modifier.widthIn(max = 232.dp).heightIn(max = 200.dp).clip(RoundedCornerShape(12.dp)))
+            }
+            if (hasVideo) {
+                Spacer(Modifier.height(if (message.body.isNotBlank()) 8.dp else 6.dp))
+                InlineVideoAttachment(message, threadId, mine = false)
+            }
+            if (hasOtherAttachment) InlineAttachment(message, mine = false, threadId = threadId)
                     if (clock.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
                         Text(clock, color = Color(0x73D7E6DF), fontSize = 8.5.sp, modifier = Modifier.align(Alignment.End))
@@ -2555,31 +2939,65 @@ private fun MessageRow(message: FbMessage, threadId: Int) {
 
 @Composable
 private fun InlineAttachment(message: FbMessage, mine: Boolean, threadId: Int) {
-    if (message.attachmentEncrypted || message.attachmentNonce.isNotBlank()) {
+    if (isEncryptedAttachment(message)) {
         EncryptedInlineAttachment(message, threadId, mine)
         return
     }
     val context = LocalContext.current
-    val isVideo = message.attachmentType == "video"
-    val label = (if (isVideo) L.t("视频：", "Video: ") else L.t("附件：", "Attachment: ")) + message.attachmentName.ifBlank { L.t("未命名文件", "Unnamed file") }
-    val uri = fbAttachmentUrl(message.attachmentUrl)
-    var showVideo by remember(message.id) { mutableStateOf(false) }
-    Row(
-        Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).clickable {
-            if (isVideo) showVideo = true
-            else runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(uri))) }
-        }.padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(if (isVideo) Icons.Rounded.PlayArrow else Icons.Outlined.AttachFile, contentDescription = if (isVideo) L.t("播放视频", "Play video") else null, tint = if (mine) FUserInk else Color(0xFF8FD5FF), modifier = Modifier.size(if (isVideo) 19.dp else 15.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(label, color = if (mine) FUserInk else Color(0xFFB9D8FF), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (isVideo) {
+    val scope = rememberCoroutineScope()
+    var opening by remember(message.id) { mutableStateOf(false) }
+    var openError by remember(message.id) { mutableStateOf<String?>(null) }
+    val tint = if (mine) FUserInk else Color(0xFFB9D8FF)
+    val errTint = if (mine) FUserInk else Color(0xFFFF9999)
+    val label = L.t("附件：", "Attachment: ") + message.attachmentName.ifBlank { L.t("未命名文件", "Unnamed file") }
+    Column(Modifier.padding(top = 6.dp)) {
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = !opening) {
+                if (!opening) {
+                    opening = true; openError = null
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                // 明文附件同样先落私有持久缓存（再复制临时副本交给外部查看器），二次打开不再下载
+                                val p = loadPlainAttachment(context, threadId, message)
+                                openPersistentAttachment(context, p)
+                            }
+                        }
+                        result.onFailure { openError = L.t("无法打开附件，请确认已安装可打开此类型的应用", "Couldn't open the attachment. Make sure an app for this file type is installed.") }
+                        opening = false
+                    }
+                }
+            }.padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.AttachFile, contentDescription = null, tint = if (mine) FUserInk else Color(0xFF8FD5FF), modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(5.dp))
-            Text(L.t("点击全屏播放", "Tap to play"), color = if (mine) FUserInk.copy(alpha = 0.65f) else Color(0xFF7FA7C9), fontSize = 10.sp)
+            Text(if (opening) L.t("正在加载附件…", "Loading attachment…") else label, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        openError?.let { Text(it, color = errTint, fontSize = 10.5.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 2.dp)) }
     }
-    if (showVideo) FullScreenVideoPlayer(FbVideoSource.Url(uri), onClose = { showVideo = false })
+}
+
+/** 把持久缓存里的明文复制成 cache/feedback/attach_<uuid> 临时副本交给系统查看器；临时副本按原 TTL 清理，持久缓存保留复用。 */
+private fun openPersistentAttachment(context: Context, p: FbPlainAttachment) {
+    val rawExt = p.name.substringAfterLast('.', "").filter { it.isLetterOrDigit() }.take(8)
+    val mimeExt = when (p.mime.lowercase(Locale.ROOT)) {
+        "application/pdf" -> "pdf"; "text/plain" -> "txt"; "application/zip" -> "zip"; "image/jpeg" -> "jpg"; "image/png" -> "png"; "video/mp4" -> "mp4"; else -> ""
+    }
+    val file = FeedbackTempFiles.newTempFile(context, "attach", rawExt.ifBlank { mimeExt })
+    try {
+        val src = p.file
+        if (src != null) src.inputStream().use { input -> file.outputStream().use { out -> input.copyTo(out) } }
+        else file.writeBytes(p.bytes)
+        FeedbackTempFiles.registerExternal(file)
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, p.mime).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(intent)
+        android.util.Log.d("MyVPN", "feedback-attachment opened from cache kind=${p.type} temp=${file.name} fromPersistent=${p.fromPersistentCache}")
+    } catch (e: Throwable) {
+        FeedbackTempFiles.release(file)
+        throw e
+    }
 }
 
 /** v2 加密图片气泡：拉签名 URL 密文 → 线程密钥 AES-GCM 解密 → MVFB 校验 → 解码原图；失败区分「无法解密附件」与网络重试。 */
@@ -2592,14 +3010,16 @@ private fun EncryptedImage(message: FbMessage, threadId: Int, modifier: Modifier
     var netFailed by remember(message.id) { mutableStateOf(false) }
     var attempt by remember(message.id) { mutableIntStateOf(0) }
     var showFull by remember(message.id) { mutableStateOf(false) }
-    LaunchedEffect(message.id, attempt) {
+    LaunchedEffect(message.id, attempt, message.attachmentUrl) {
         if (bitmap != null) return@LaunchedEffect
         decryptFailed = false; netFailed = false
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 val plain = loadDecryptedAttachment(context, threadId, message)
                 if (plain.type != "image") throw E2EECrypto.AttachmentDecryptException()
-                decodeFeedbackBitmap(plain.bytes)
+                // 持久缓存命中时 bytes 为空，直接从私有持久明文文件解码（不重复下载/解密）
+                val bytes = plain.file?.readBytes() ?: plain.bytes
+                decodeFeedbackBitmap(bytes)
             }
         }
         result.onSuccess { FeedbackImageCache.put(cacheKey, it); bitmap = it }
@@ -2638,21 +3058,20 @@ private fun EncryptedImage(message: FbMessage, threadId: Int, modifier: Modifier
 }
 
 /**
- * v2 加密视频/文件附件：先解密（文件名隐私：列表里只显示 MVFB header 里的真实文件名，服务端 attachmentName 为空）；
- * 点击时把已解密的原始字节写入 cache/feedback/（FileProvider 只暴露该子目录）并以原始 MIME 交给系统查看器；明文文件不落盘。
+ * v2 加密文件附件：先查私有持久明文缓存（命中不下载/不解密）；真实文件名来自解密后的 MVFB header 或缓存元数据。
+ * 点击时把持久明文复制成 cache/feedback/attach_<uuid> 临时副本交给系统查看器；临时副本按 TTL 清理，持久缓存保留。
  */
 @Composable
 private fun EncryptedInlineAttachment(message: FbMessage, threadId: Int, mine: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var plain by remember(message.id) { mutableStateOf(FeedbackAttachmentCache.get("fb:$threadId:${message.id}")) }
+    var plain by remember(message.id) { mutableStateOf(FeedbackAttachmentCache.get("fb:$threadId:${message.id}")?.takeIf { it.file?.exists() == true }) }
     var decryptFailed by remember(message.id) { mutableStateOf(false) }
     var netFailed by remember(message.id) { mutableStateOf(false) }
     var attempt by remember(message.id) { mutableIntStateOf(0) }
     var opening by remember(message.id) { mutableStateOf(false) }
     var openError by remember(message.id) { mutableStateOf<String?>(null) }
-    var showVideo by remember(message.id) { mutableStateOf(false) }
-    LaunchedEffect(message.id, attempt) {
+    LaunchedEffect(message.id, attempt, message.attachmentUrl) {
         if (plain != null) return@LaunchedEffect
         decryptFailed = false; netFailed = false
         val result = withContext(Dispatchers.IO) { runCatching { loadDecryptedAttachment(context, threadId, message) } }
@@ -2662,33 +3081,13 @@ private fun EncryptedInlineAttachment(message: FbMessage, threadId: Int, mine: B
     val tint = if (mine) FUserInk else Color(0xFFB9D8FF)
     val iconTint = if (mine) FUserInk else Color(0xFF8FD5FF)
     val errTint = if (mine) FUserInk else Color(0xFFFF9999)
-    fun openDecrypted(p: FbPlainAttachment) {
+    fun openCached(p: FbPlainAttachment) {
         if (opening) return
         opening = true; openError = null
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    // 隐私：E2EE 解密明文只写 App 私有 cache/feedback 的随机临时名（不暴露原文件名）；
-                    // 交给外部查看器后按 TTL/回前台/下次启动清理，不再长期保留原名明文文件。
-                    val rawExt = p.name.substringAfterLast('.', "").filter { it.isLetterOrDigit() }.take(8)
-                    val mimeExt = when (p.mime.lowercase(Locale.ROOT)) {
-                        "application/pdf" -> "pdf"; "text/plain" -> "txt"; "application/zip" -> "zip"; "image/jpeg" -> "jpg"; "image/png" -> "png"; else -> ""
-                    }
-                    val file = FeedbackTempFiles.newTempFile(context, "e2ee", rawExt.ifBlank { mimeExt })
-                    try {
-                        file.writeBytes(p.bytes)
-                        FeedbackTempFiles.registerExternal(file)
-                        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, p.mime).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        context.startActivity(intent)
-                    } catch (e: Throwable) {
-                        FeedbackTempFiles.release(file)
-                        throw e
-                    }
-                }
-            }
-            opening = false
+            val result = withContext(Dispatchers.IO) { runCatching { openPersistentAttachment(context, p) } }
             result.onFailure { openError = L.t("无法打开附件，请确认已安装可打开此类型的应用", "Couldn't open the attachment. Make sure an app for this file type is installed.") }
+            opening = false
         }
     }
     Column(Modifier.padding(top = 6.dp)) {
@@ -2696,27 +3095,16 @@ private fun EncryptedInlineAttachment(message: FbMessage, threadId: Int, mine: B
             Modifier.clip(RoundedCornerShape(10.dp))
                 .clickable(enabled = !opening && (plain != null || netFailed)) {
                     val p = plain
-                    if (p != null) {
-                        val isVideo = p.type == "video" || message.attachmentType == "video"
-                        if (isVideo) showVideo = true else openDecrypted(p)
-                    } else if (netFailed) attempt++
+                    if (p != null) openCached(p) else if (netFailed) attempt++
                 }.padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val p = plain
             when {
                 p != null -> {
-                    val isVideo = p.type == "video" || message.attachmentType == "video"
-                    Icon(if (isVideo) Icons.Rounded.PlayArrow else Icons.Outlined.AttachFile, contentDescription = if (isVideo) L.t("播放视频", "Play video") else null, tint = iconTint, modifier = Modifier.size(if (isVideo) 19.dp else 15.dp))
+                    Icon(Icons.Outlined.AttachFile, contentDescription = null, tint = iconTint, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text(
-                        (if (isVideo) L.t("视频：", "Video: ") else L.t("附件：", "Attachment: ")) + p.name,
-                        color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    if (isVideo) {
-                        Spacer(Modifier.width(5.dp))
-                        Text(L.t("点击全屏播放", "Tap to play"), color = tint.copy(alpha = 0.65f), fontSize = 10.sp)
-                    }
+                    Text(L.t("附件：", "Attachment: ") + p.name, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.width(5.dp))
                     Icon(Icons.Rounded.Lock, contentDescription = L.t("已端到端加密", "End-to-end encrypted"), tint = tint.copy(alpha = 0.6f), modifier = Modifier.size(10.dp))
                 }
@@ -2739,16 +3127,182 @@ private fun EncryptedInlineAttachment(message: FbMessage, threadId: Int, mine: B
         }
         openError?.let { Text(it, color = errTint, fontSize = 10.5.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 2.dp)) }
     }
-    val videoPlain = plain
-    if (showVideo && videoPlain != null) {
-        FullScreenVideoPlayer(FbVideoSource.Bytes(videoPlain.bytes, videoPlain.name, videoPlain.mime, "${threadId}_${message.id}"), onClose = { showVideo = false })
+}
+
+/** 明文图片：私有持久缓存优先（缓存命中跳过下载），未命中才按新鲜签名 URL 下载并落盘；解码仍走内存图片 LRU。 */
+@Composable
+private fun PlainImage(message: FbMessage, threadId: Int, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val cacheKey = "plainimg:$threadId:${message.id}"
+    var bitmap by remember(message.id) { mutableStateOf(FeedbackImageCache.get(cacheKey)) }
+    var failed by remember(message.id) { mutableStateOf(false) }
+    var attempt by remember(message.id) { mutableIntStateOf(0) }
+    var showFull by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(message.id, attempt, message.attachmentUrl) {
+        if (bitmap != null) return@LaunchedEffect
+        failed = false
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val plain = loadPlainAttachment(context, threadId, message)
+                if (plain.type != "image") error("not an image")
+                val bytes = plain.file?.readBytes() ?: plain.bytes
+                decodeFeedbackBitmap(bytes)
+            }
+        }
+        result.onSuccess { FeedbackImageCache.put(cacheKey, it); bitmap = it }
+            .onFailure { failed = true; android.util.Log.w("MyVPN", "feedback-image load failed thread=$threadId msg=${message.id}: ${it.message}") }
+    }
+    val shape = RoundedCornerShape(12.dp)
+    val loaded = bitmap
+    val placeholder = modifier.width(190.dp).height(104.dp).clip(shape).background(Color(0xFF0D1412))
+    when {
+        loaded != null -> Image(
+            bitmap = loaded.asImageBitmap(), contentDescription = L.t("反馈图片附件", "Feedback image attachment"),
+            modifier = modifier.clickable { showFull = true }, contentScale = ContentScale.Fit,
+        )
+        failed -> Box(placeholder.border(1.dp, Color(0x1CB0E0D0), shape).clickable { attempt++ }, contentAlignment = Alignment.Center) {
+            Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = Color(0xFFFF9999), modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(L.t("图片加载失败，点击重试", "Failed to load image. Tap to retry."), color = Color(0xFFFF9999), fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+            }
+        }
+        else -> Box(placeholder, contentAlignment = Alignment.Center) { CircularProgressIndicator(color = FAccent.copy(alpha = 0.65f), strokeWidth = 1.5.dp, modifier = Modifier.size(18.dp)) }
+    }
+    if (showFull && loaded != null) FullScreenImageViewer(loaded, L.t("反馈图片附件", "Feedback image attachment"), onClose = { showFull = false })
+}
+
+/** 图片气泡统一入口：E2EE 走解密持久缓存，明文走下载持久缓存；两者都能在冷启动离线直接读本地文件显示。 */
+@Composable
+private fun FeedbackImageAttachment(message: FbMessage, threadId: Int, modifier: Modifier = Modifier) {
+    if (isEncryptedAttachment(message)) EncryptedImage(message, threadId, modifier) else PlainImage(message, threadId, modifier)
+}
+
+private data class VideoPreview(val bitmap: Bitmap, val durationMs: Long)
+
+private fun loadVideoPreview(file: File): VideoPreview {
+    val mmr = android.media.MediaMetadataRetriever()
+    try {
+        mmr.setDataSource(file.absolutePath)
+        val duration = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        val frame = mmr.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: error("no video frame")
+        return VideoPreview(frame, duration)
+    } finally { runCatching { mmr.release() } }
+}
+
+private fun formatVideoDuration(ms: Long): String {
+    val total = ((ms + 500) / 1000).coerceAtLeast(0)
+    val h = total / 3600; val m = (total % 3600) / 60; val s = total % 60
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%02d:%02d", m, s)
+}
+
+/** 视频首帧缩略图卡片：首帧 + 居中播放按钮 + 右下时长；缩略图生成失败显示占位与重试，点击重试只重取首帧，不重新下载/解密。 */
+@Composable
+private fun VideoThumbCard(plain: FbPlainAttachment, onPlay: () -> Unit) {
+    val file = plain.file ?: return
+    var preview by remember(file.absolutePath) { mutableStateOf<VideoPreview?>(null) }
+    var failed by remember(file.absolutePath) { mutableStateOf(false) }
+    var attempt by remember(file.absolutePath) { mutableIntStateOf(0) }
+    LaunchedEffect(file.absolutePath, attempt) {
+        preview = null; failed = false
+        android.util.Log.d("MyVPN", "video-thumb load file=${file.name} attempt=$attempt")
+        val result = withContext(Dispatchers.IO) { runCatching { loadVideoPreview(file) } }
+        result.onSuccess { preview = it; android.util.Log.d("MyVPN", "video-thumb loaded file=${file.name} durationMs=${it.durationMs} bitmap=${it.bitmap.width}x${it.bitmap.height}") }
+            .onFailure { failed = true; android.util.Log.w("MyVPN", "video-thumb failed file=${file.name}: ${it.message}") }
+    }
+    val shape = RoundedCornerShape(12.dp)
+    Box(Modifier.width(230.dp).height(150.dp).clip(shape).background(Color(0xFF0D1412)).border(1.dp, Color(0x298CE7C4), shape)) {
+        val p = preview
+        when {
+            p != null -> {
+                Image(bitmap = p.bitmap.asImageBitmap(), contentDescription = L.t("视频预览", "Video preview"), contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clickable { onPlay() })
+                Box(Modifier.align(Alignment.Center).size(46.dp).clip(RoundedCornerShape(50)).background(Color(0x99000000)).border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(50)).clickable { onPlay() }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = L.t("播放视频", "Play video"), tint = Color.White, modifier = Modifier.size(30.dp))
+                }
+                if (p.durationMs > 0) {
+                    Text(formatVideoDuration(p.durationMs), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 2.dp))
+                }
+            }
+            failed -> Box(Modifier.fillMaxSize().clickable { attempt++ }, contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = Color(0xFFFF9999), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.height(5.dp))
+                    Text(L.t("视频预览加载失败，点击重试", "Couldn't load video preview. Tap to retry."), color = Color(0xFFFF9999), fontSize = 11.5.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+                }
+            }
+            else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = FAccent.copy(alpha = 0.7f), strokeWidth = 1.6.dp, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.height(6.dp))
+                    Text(L.t("正在加载视频预览…", "Loading video preview…"), color = Color(0xFF9FB5AC), fontSize = 11.sp)
+                }
+            }
+        }
     }
 }
 
-/** 视频来源：明文会话直接播放签名 URL；E2EE 会话播放内存缓存里的解密明文（临时文件仅用于播放，关闭即删）。 */
+/**
+ * 反馈视频内联展示（用户/管理员、明文/E2EE 共用）：
+ * - 明文：持久缓存优先，未命中才流式下载到 filesDir/feedback_media；E2EE：持久缓存命中不下载/不解密，未命中才下载密文→解密→写持久缓存；
+ * - 成功后显示首帧缩略图 + 播放按钮 + 时长；点击缩略图/播放键打开已有全屏 VideoView（直接播放持久缓存文件，不再写临时视频副本）；
+ * - 附件下载/解密失败或缩略图失败均显示占位+点击重试（缩略图失败只重取首帧）。
+ */
+@Composable
+private fun InlineVideoAttachment(message: FbMessage, threadId: Int, mine: Boolean) {
+    val context = LocalContext.current
+    val encrypted = isEncryptedAttachment(message)
+    var plain by remember(message.id) { mutableStateOf(FeedbackAttachmentCache.get("fb:$threadId:${message.id}")?.takeIf { it.file?.exists() == true }) }
+    var decryptFailed by remember(message.id) { mutableStateOf(false) }
+    var loadFailed by remember(message.id) { mutableStateOf(false) }
+    var attempt by remember(message.id) { mutableIntStateOf(0) }
+    var showVideo by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(message.id, attempt, message.attachmentUrl) {
+        if (plain != null) return@LaunchedEffect
+        decryptFailed = false; loadFailed = false
+        val result = withContext(Dispatchers.IO) {
+            runCatching { if (encrypted) loadDecryptedAttachment(context, threadId, message) else loadPlainAttachment(context, threadId, message) }
+        }
+        result.onSuccess { p -> if (p.type != "video" || p.file == null) loadFailed = true else plain = p }
+            .onFailure {
+                if (it is E2EECrypto.AttachmentDecryptException) decryptFailed = true else loadFailed = true
+                android.util.Log.w("MyVPN", "video attach load failed thread=$threadId msg=${message.id}: ${it.message}")
+            }
+    }
+    val p = plain
+    val shape = RoundedCornerShape(12.dp)
+    val card = Modifier.width(230.dp).height(150.dp).clip(shape).background(Color(0xFF0D1412)).border(1.dp, Color(0x298CE7C4), shape)
+    when {
+        p?.file != null -> VideoThumbCard(p, onPlay = { showVideo = true })
+        decryptFailed -> Box(card.clickable { attempt++ }, contentAlignment = Alignment.Center) {
+            Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = Color(0xFFFF9999), modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(L.t("无法解密视频", "Unable to decrypt video"), color = Color(0xFFFF9999), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+            }
+        }
+        loadFailed -> Box(card.clickable { attempt++ }, contentAlignment = Alignment.Center) {
+            Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = Color(0xFFFF9999), modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(L.t("视频加载失败，点击重试", "Couldn't load this video. Tap to retry."), color = Color(0xFFFF9999), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+            }
+        }
+        else -> Box(card, contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = FAccent.copy(alpha = 0.7f), strokeWidth = 1.6.dp, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.height(6.dp))
+                Text(if (encrypted) L.t("正在解密视频…", "Decrypting video…") else L.t("正在加载视频…", "Loading video…"), color = Color(0xFF9FB5AC), fontSize = 11.sp)
+            }
+        }
+    }
+    if (showVideo && p?.file != null) FullScreenVideoPlayer(FbVideoSource.File(p.file, p.mime, "${threadId}_${message.id}"), onClose = { showVideo = false })
+}
+/** 视频来源：明文/解密视频均优先播放 App 私有持久缓存文件（不再每次写临时预览副本）；Url/Bytes 仅保留兼容旧路径。 */
 private sealed class FbVideoSource {
     data class Url(val url: String) : FbVideoSource()
     data class Bytes(val bytes: ByteArray, val name: String, val mime: String, val key: String) : FbVideoSource()
+    data class File(val file: java.io.File, val mime: String, val key: String) : FbVideoSource()
 }
 
 /** 图片全屏预览：黑底沉浸式 Dialog；双指缩放（1–5x）、拖动平移、双击快速放大/还原、右上角关闭。 */
@@ -2795,7 +3349,7 @@ private fun FullScreenImageViewer(bitmap: Bitmap, description: String, onClose: 
     }
 }
 
-/** 视频全屏播放：黑底 Dialog + 系统 VideoView/MediaController（播放/暂停/进度拖拽）。E2EE 明文只写临时播放文件，关闭 Dialog 即删除。 */
+/** 视频全屏播放：黑底 Dialog + 系统 VideoView/MediaController（播放/暂停/进度拖拽）。明文/E2EE 视频均直接播放 FeedbackMediaStore 私有持久缓存文件，不再每次写临时副本；旧 Bytes 路径保留兼容。 */
 @Composable
 private fun FullScreenVideoPlayer(source: FbVideoSource, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -2825,9 +3379,10 @@ private fun FullScreenVideoPlayer(source: FbVideoSource, onClose: () -> Unit) {
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             val uri: Uri? = when (source) {
-                is FbVideoSource.Url -> Uri.parse(source.url)
-                is FbVideoSource.Bytes -> tempFile?.let { Uri.fromFile(it) }
-            }
+        is FbVideoSource.Url -> Uri.parse(source.url)
+        is FbVideoSource.Bytes -> tempFile?.let { Uri.fromFile(it) }
+        is FbVideoSource.File -> Uri.fromFile(source.file)
+        }
             val errorText = prepareError
             when {
                 uri != null -> key(uri) {

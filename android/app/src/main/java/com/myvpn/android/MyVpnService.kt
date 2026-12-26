@@ -43,9 +43,12 @@ class MyVpnService : VpnService(), CommandServerHandler {
     @Volatile private var coreGeneration = 0
     private var tun: ParcelFileDescriptor? = null
     private var platform: AndroidPlatform? = null
+    @Volatile private var runningNodeId: String? = null
+    @Volatile private var runningNodeName: String = "MyVPN"
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         Store.init(this)
         L.syncLanguage(this)
         createChannel()
@@ -60,16 +63,19 @@ class MyVpnService : VpnService(), CommandServerHandler {
         startForegroundCompat()
         val config = intent?.getStringExtra(EXTRA_CONFIG)
         val name = intent?.getStringExtra(EXTRA_NAME) ?: "MyVPN"
+        val nodeId = intent?.getStringExtra(EXTRA_NODE_ID)
         if (config.isNullOrBlank()) {
             VpnState.error.value = L.t("缺少节点配置", "Node configuration is missing")
             stopSelf()
             return START_NOT_STICKY
         }
-        startCore(config, name)
+        startCore(config, name, nodeId)
         return START_STICKY
     }
 
-    private fun startCore(config: String, name: String) {
+    private fun startCore(config: String, name: String, nodeId: String? = null) {
+        runningNodeId = nodeId
+        runningNodeName = name
         val previous = coreThread
         if (previous?.isAlive == true) {
             // 分流模式切换自动重启 / 快速重连：上一轮核心已在 stopVpn() 里 closeService 关闭，等旧线程退出再启动新实例
@@ -122,8 +128,11 @@ class MyVpnService : VpnService(), CommandServerHandler {
                     VpnState.running.value = true
                     VpnState.starting.value = false
                     VpnState.error.value = null
-                    CrashReporter.event(this, "connect_success", "node=$name")
-                    updateNotification(name)
+                    // 名称始终从 Store 当前节点解析（免费节点刷新可能已把旧名更新为后台上报的新名），不使用启动时的旧名快照
+                    val displayName = Store.nodes.firstOrNull { it.id == runningNodeId }?.name?.takeIf { it.isNotBlank() } ?: name
+                    runningNodeName = displayName
+                    CrashReporter.event(this, "connect_success", "node=$displayName")
+                    updateNotification(displayName)
                 }
             } catch (e: Throwable) {
                 if (generation == coreGeneration) {
@@ -243,6 +252,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         runCatching { commandClient?.disconnect() }
         commandClient = null
         VpnState.uplink.value = 0
@@ -289,6 +299,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
     }
 
     private fun updateNotification(name: String) {
+        android.util.Log.d("MyVPN", "notification node name=$name")
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(L.t("已连接 · $name", "Connected · $name")))
         Notifications.post(this, Notifications.STATUS_CONNECTED_ID, Notifications.CHANNEL_STATUS, "MyVPN", L.t("VPN 已连接 · $name", "VPN connected · $name"))
     }
@@ -305,11 +316,29 @@ class MyVpnService : VpnService(), CommandServerHandler {
     fun attachTun(pfd: ParcelFileDescriptor) { tun = pfd }
 
     companion object {
+        @Volatile private var instance: MyVpnService? = null
         private const val CHANNEL = "myvpn"
         private const val NOTIFICATION_ID = 1
         const val ACTION_STOP = "com.myvpn.android.STOP"
         const val EXTRA_CONFIG = "config"
         const val EXTRA_NAME = "name"
+        const val EXTRA_NODE_ID = "nodeId"
+
+        /**
+         * 免费/订阅刷新后节点显示名可能被后台改写：若正在连接的就是该节点（按稳定 id 查找），
+         * 把服务通知/状态通知里的旧名快照更新为新名；不重启隧道、不改 selectedId。
+         * 仅 VpnState.running 且服务实例存在时执行；未连接/进程被杀时没有旧通知需要刷新。
+         */
+        fun refreshNodeNameIfRunning() {
+            val svc = instance ?: return
+            if (!VpnState.running.value) return
+            val id = svc.runningNodeId ?: return
+            val current = Store.nodes.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() } ?: return
+            if (current == svc.runningNodeName) return
+            svc.runningNodeName = current
+            svc.updateNotification(current)
+            android.util.Log.d("MyVPN", "node renamed while connected: id=$id name=$current")
+        }
 
         fun start(context: Context, node: Node) {
             val config = ConfigBuilder.build(node, Store.settings.mode, context.filesDir.absolutePath + "/singbox.log")
@@ -321,6 +350,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
             val intent = Intent(context, MyVpnService::class.java)
                 .putExtra(EXTRA_CONFIG, config)
                 .putExtra(EXTRA_NAME, node.name)
+                .putExtra(EXTRA_NODE_ID, node.id)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)

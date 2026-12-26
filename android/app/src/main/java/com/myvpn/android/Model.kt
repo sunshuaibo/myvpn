@@ -100,28 +100,63 @@ object Store {
 
     fun selected(): Node? = nodes.firstOrNull { it.id == selectedId } ?: nodes.firstOrNull()
 
-    /** 拉取/刷新后保持节点身份稳定：同一线路沿用旧 id，已选中的免费/订阅节点不会因切页刷新被重置回第一台。 */
-    private fun stableNodeKey(n: Node): String = listOf(n.proto.name, n.server, n.port.toString(), n.name, n.uuid.orEmpty(), n.password.orEmpty()).joinToString("|")
+    /**
+     * 同线路稳定身份：只由连接身份/凭证决定，**不含展示名 name**（也不含 id/sourceName/free）。
+     * 后台按「节点名称」重写分享链接 fragment / vmess ps 后，同线路 key 不变，可沿用旧 id 并刷新为新 name；
+     * 已选中的免费/订阅节点不会因后台改名被当成新节点而重置回第一台。
+     */
+    private fun stableNodeKey(n: Node): String = listOf(
+        n.proto.name, n.server.trim().lowercase(), n.port.toString(),
+        n.uuid.orEmpty(), n.password.orEmpty(), n.method.orEmpty(),
+        n.network.orEmpty().lowercase(), n.tls.toString(), n.sni.orEmpty().trim().lowercase(),
+        n.fingerprint.orEmpty(), n.allowInsecure.toString(), n.reality.toString(),
+        n.publicKey.orEmpty(), n.shortId.orEmpty(), n.path.orEmpty(), n.host.orEmpty().trim().lowercase(),
+        n.serviceName.orEmpty(), n.flow.orEmpty(), n.alterId.toString(), n.vmessSecurity.orEmpty().lowercase(),
+        n.obfs.orEmpty(), n.obfsPassword.orEmpty()
+    ).joinToString("|")
 
     fun replaceFree(list: List<Node>) {
-        val oldFree = nodes.filter { it.free }.associateBy { stableNodeKey(it) }
-        nodes.removeAll { it.free }
-        nodes.addAll(0, list.map { fresh ->
+        // 旧数据可能同时有 free=true 或 sourceName=平台免费；按同线路身份建索引；若同身份有多条，优先取当前选中那条的 id。
+        val oldFree = nodes.filter { it.free || it.sourceName == "平台免费" }
+        val oldFreeByKey = mutableMapOf<String, Node>()
+        oldFree.forEach { old ->
+            val key = stableNodeKey(old)
+            if (!oldFreeByKey.containsKey(key)) oldFreeByKey[key] = old
+        }
+        oldFree.firstOrNull { it.id == selectedId }?.let { oldFreeByKey[stableNodeKey(it)] = it }
+        nodes.removeAll { it.free || it.sourceName == "平台免费" }
+        val seen = mutableSetOf<String>()
+        val freshFree = ArrayList<Node>()
+        list.forEach { fresh ->
             val normalized = fresh.copy(free = true, sourceName = "平台免费")
-            val previous = oldFree[stableNodeKey(normalized)]
-            if (previous != null) normalized.copy(id = previous.id) else normalized
-        })
+            val key = stableNodeKey(normalized)
+            if (!seen.add(key)) return@forEach // 同身份重复项只保留第一条，避免重复与重复 id
+            val previous = oldFreeByKey[key]
+            freshFree.add(if (previous != null) normalized.copy(id = previous.id) else normalized)
+        }
+        nodes.addAll(0, freshFree)
         if (selectedId == null || nodes.none { it.id == selectedId }) selectedId = nodes.firstOrNull()?.id
         save()
     }
 
     fun replaceSubscription(list: List<Node>) {
-        val oldSub = nodes.filter { it.sourceName == "订阅" }.associateBy { stableNodeKey(it) }
-        nodes.removeAll { it.sourceName == "订阅" }
-        val tagged = list.map { fresh ->
+        // 同样改为不依赖 name 的线路身份：订阅改名也保留旧 id/选中；同时只替换订阅节点，不影响免费/手动节点。
+        val oldSub = nodes.filter { it.sourceName == "订阅" && !it.free }
+        val oldSubByKey = mutableMapOf<String, Node>()
+        oldSub.forEach { old ->
+            val key = stableNodeKey(old)
+            if (!oldSubByKey.containsKey(key)) oldSubByKey[key] = old
+        }
+        oldSub.firstOrNull { it.id == selectedId }?.let { oldSubByKey[stableNodeKey(it)] = it }
+        nodes.removeAll { it.sourceName == "订阅" && !it.free }
+        val seen = mutableSetOf<String>()
+        val tagged = ArrayList<Node>()
+        list.forEach { fresh ->
             val normalized = fresh.copy(sourceName = "订阅")
-            val previous = oldSub[stableNodeKey(normalized)]
-            if (previous != null) normalized.copy(id = previous.id) else normalized
+            val key = stableNodeKey(normalized)
+            if (!seen.add(key)) return@forEach
+            val previous = oldSubByKey[key]
+            tagged.add(if (previous != null) normalized.copy(id = previous.id) else normalized)
         }
         nodes.addAll(0, tagged)
         if (selectedId == null || nodes.none { it.id == selectedId }) selectedId = nodes.firstOrNull()?.id

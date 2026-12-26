@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
         // 先应用上次成功拉到的后台反馈阈值（TTL/内存缓存），未拉到才用契约默认；随后每次公告 poll / 进反馈继续刷新
         FeedbackConfigBridge.applySaved(this)
         FeedbackTempFiles.cleanupAll(this)
+        pruneFeedbackCacheAsync()
         CrashReporter.flush(this)
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 100)
@@ -123,6 +124,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // 用户从外部查看器/后台返回：立即清理 E2EE 明文临时文件与无主遗留（保留正在播放的视频临时文件）
         FeedbackTempFiles.onForeground(this)
+        pruneFeedbackCacheAsync()
         UpdateInstaller.resumePending(this)
         DeviceHeartbeat.setAppForeground(this, true)
     }
@@ -136,6 +138,15 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         DeviceHeartbeat.setAppForeground(this, false)
         super.onPause()
+    }
+
+    /** App 启动/回前台：后台清理过期反馈缓存，并按服务端 thread 列表即时清掉已删除会话的本地文本+附件。 */
+    private fun pruneFeedbackCacheAsync() {
+        val app = applicationContext
+        kotlin.concurrent.thread(name = "myvpn-fb-cache-prune") {
+            runCatching { FeedbackCacheJanitor.prune(app) }
+                .onFailure { android.util.Log.w("MyVPN", "feedback-cache lifecycle prune failed: ${it.message}") }
+        }
     }
 }
 
@@ -187,7 +198,9 @@ private fun MyVpnApp() {
             freeLoading = false
             result.onSuccess { nodes ->
                 android.util.Log.d("MyVPN", "free nodes: ${nodes.size}")
-                Store.replaceFree(nodes); refresh()
+                Store.replaceFree(nodes)
+                MyVpnService.refreshNodeNameIfRunning()
+                refresh()
                 if (pendingConnect) {
                     if (nodes.isNotEmpty() && Store.selected() != null) {
                         // 自动继续连接：由 LaunchedEffect(freeFetchDoneTick) 在主线程走 VPN 授权/启动流程（无需用户再点一次）

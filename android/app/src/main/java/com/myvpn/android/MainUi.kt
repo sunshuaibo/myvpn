@@ -1134,7 +1134,7 @@ private fun UiSubscriptionScreen(revision: Int, refresh: () -> Unit, message: (S
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { Net.fetchSubscription(url.trim()) } }
             result.onSuccess { list ->
-                Store.subscriptionURL = url.trim(); Store.replaceSubscription(list); refresh()
+                Store.subscriptionURL = url.trim(); Store.replaceSubscription(list); MyVpnService.refreshNodeNameIfRunning(); refresh()
                 message(L.t("已更新 ${list.size} 个节点", "Updated ${list.size} nodes"))
             }.onFailure { message(L.t("订阅更新失败：", "Subscription update failed: ") + (it.message ?: L.t("未知错误", "unknown error"))) }
             busy = false
