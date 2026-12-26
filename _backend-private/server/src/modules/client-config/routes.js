@@ -9,6 +9,32 @@ const KEYS = [
   ['live_retention_hours', 'liveRetentionHours', 24, 1, 168],
 ];
 
+const SPEEDTEST_MAX_BYTES = 200 * 1024 * 1024;
+const SPEEDTEST_DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
+
+// 默认使用 Cloudflare 公共测速端点（不消耗我们 VPS 带宽）；后台可完全覆盖地址、时长、上限与开关
+export function speedTestDefaults() {
+  return {
+    enabled: true,
+    downloadUrl: 'https://speed.cloudflare.com/__down?bytes=104857600',
+    uploadUrl: 'https://speed.cloudflare.com/__up',
+    durationSeconds: 10,
+    maxBytes: SPEEDTEST_DEFAULT_MAX_BYTES,
+    maxConcurrent: 3,
+    latencyTestUrl: 'https://speed.cloudflare.com/__down?bytes=0',
+  };
+}
+
+function speedTestUrl(value, label) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  if (text.length > 2048) throw badRequest(`${label} 不能超过 2048 字符`);
+  let parsed;
+  try { parsed = new URL(text); } catch { throw badRequest(`${label} 必须是有效的 http/https URL`); }
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw badRequest(`${label} 必须是 http/https URL`);
+  return text;
+}
+
 function clamp(value, min, max, fallback) {
   const number = Math.round(Number(value));
   return Number.isFinite(number) ? Math.min(Math.max(number, min), max) : fallback;
@@ -77,6 +103,17 @@ export function getClientConfig(app) {
     enabled: values.get('free_nodes_gate_enabled') === '1',
     minAndroidVersion: values.get('free_nodes_min_android_version') || '',
     minIosVersion: values.get('free_nodes_min_ios_version') || '',
+  };
+  const speedDefaults = speedTestDefaults(app);
+  const speedUrl = (key, fallback) => String(values.get(key) || '').trim() || fallback;
+  result.speedTest = {
+    enabled: values.has('speedtest_enabled') ? values.get('speedtest_enabled') !== '0' : speedDefaults.enabled,
+    downloadUrl: speedUrl('speedtest_download_url', speedDefaults.downloadUrl),
+    uploadUrl: speedUrl('speedtest_upload_url', speedDefaults.uploadUrl),
+    durationSeconds: clamp(values.get('speedtest_duration_seconds') ?? speedDefaults.durationSeconds, 1, 60, 10),
+    maxBytes: clamp(values.get('speedtest_max_bytes') ?? speedDefaults.maxBytes, 1024, SPEEDTEST_MAX_BYTES, SPEEDTEST_DEFAULT_MAX_BYTES),
+    maxConcurrent: clamp(values.get('speedtest_max_concurrent') ?? speedDefaults.maxConcurrent, 1, 16, 3),
+    latencyTestUrl: speedUrl('speedtest_latency_test_url', speedDefaults.latencyTestUrl),
   };
   return result;
 }
@@ -193,8 +230,51 @@ export default async function clientConfigRoutes(app) {
       if (value && !/^[0-9]+(?:\.[0-9]+)*$/.test(value)) throw badRequest(`${apiKey} 版本号格式无效`);
       updates.push([dbKey, value]);
     }
-    if (body.freeNodesGateEnabled !== undefined) updates.push(['free_nodes_gate_enabled', body.freeNodesGateEnabled ? '1' : '0']);
-    if (!updates.length) throw badRequest('没有待更新的配置');
+  if (body.freeNodesGateEnabled !== undefined) updates.push(['free_nodes_gate_enabled', body.freeNodesGateEnabled ? '1' : '0']);
+  // 吞吐量测试配置：同时支持嵌套 body.speedTest 与后台表单扁平字段 speedTestXxx；后台可完全覆盖默认 URL/时长/上限
+  let speedTestNested = {};
+  if (body.speedTest !== undefined) {
+    if (!body.speedTest || typeof body.speedTest !== 'object' || Array.isArray(body.speedTest)) throw badRequest('speedTest 必须是对象');
+    speedTestNested = body.speedTest;
+  }
+  const speedTestValues = {};
+  const speedTestInput = {
+    enabled: body.speedTestEnabled,
+    downloadUrl: body.speedTestDownloadUrl, uploadUrl: body.speedTestUploadUrl,
+    durationSeconds: body.speedTestDurationSeconds, maxBytes: body.speedTestMaxBytes,
+    maxConcurrent: body.speedTestMaxConcurrent, latencyTestUrl: body.speedTestLatencyTestUrl,
+    ...speedTestNested,
+  };
+  for (const [key, value] of Object.entries(speedTestInput)) if (value !== undefined) speedTestValues[key] = value;
+  if (speedTestValues.enabled !== undefined) {
+    const raw = speedTestValues.enabled;
+    const disabled = raw === false || raw === 0 || raw === '0' || raw === 'false' || raw === '';
+    updates.push(['speedtest_enabled', disabled ? '0' : '1']);
+  }
+  if (speedTestValues.durationSeconds !== undefined) {
+    const value = Number(speedTestValues.durationSeconds);
+    if (!Number.isFinite(value) || value < 1 || value > 60) throw badRequest('speedTest.durationSeconds 必须在 1-60 秒之间');
+    updates.push(['speedtest_duration_seconds', String(Math.round(value))]);
+  }
+  if (speedTestValues.maxBytes !== undefined) {
+    const value = Number(speedTestValues.maxBytes);
+    if (!Number.isFinite(value) || value < 1024 || value > SPEEDTEST_MAX_BYTES) throw badRequest(`speedTest.maxBytes 必须在 1024-${SPEEDTEST_MAX_BYTES} 字节之间`);
+    updates.push(['speedtest_max_bytes', String(Math.round(value))]);
+  }
+  if (speedTestValues.maxConcurrent !== undefined) {
+    const value = Number(speedTestValues.maxConcurrent);
+    if (!Number.isFinite(value) || value < 1 || value > 16) throw badRequest('speedTest.maxConcurrent 必须在 1-16 之间');
+    updates.push(['speedtest_max_concurrent', String(Math.round(value))]);
+  }
+  for (const [apiKey, dbKey, label] of [
+    ['downloadUrl', 'speedtest_download_url', 'speedTest.downloadUrl'],
+    ['uploadUrl', 'speedtest_upload_url', 'speedTest.uploadUrl'],
+    ['latencyTestUrl', 'speedtest_latency_test_url', 'speedTest.latencyTestUrl'],
+  ]) {
+    if (speedTestValues[apiKey] === undefined) continue;
+    updates.push([dbKey, speedTestUrl(speedTestValues[apiKey], label)]);
+  }
+  if (!updates.length) throw badRequest('没有待更新的配置');
     const now = new Date().toISOString();
     const statement = app.db.prepare(`
       INSERT INTO client_config (key, value, updated_at) VALUES (?, ?, ?)

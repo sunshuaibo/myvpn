@@ -880,6 +880,14 @@ async function loadClientConfig() {
     if (form?.querySelector('[name="forceIosUpdate"]')) form.querySelector('[name="forceIosUpdate"]').checked = !!data.forceUpdate?.ios?.enabled;
     if (form?.querySelector('[name="forceIosMinVersion"]')) form.querySelector('[name="forceIosMinVersion"]').value = data.forceUpdate?.ios?.minimumVersion || '';
     if (form?.querySelector('[name="announcementPollIntervalSeconds"]')) form.querySelector('[name="announcementPollIntervalSeconds"]').value = data.announcement?.pollIntervalSeconds ?? 60;
+    const speedTest = data.speedTest || {};
+    if (form?.querySelector('[name="speedTestEnabled"]')) form.querySelector('[name="speedTestEnabled"]').checked = speedTest.enabled !== false;
+    for (const [name, value] of [
+      ['speedTestDownloadUrl', speedTest.downloadUrl || ''], ['speedTestUploadUrl', speedTest.uploadUrl || ''],
+      ['speedTestLatencyTestUrl', speedTest.latencyTestUrl || ''],
+      ['speedTestDurationSeconds', speedTest.durationSeconds ?? 10], ['speedTestMaxBytes', speedTest.maxBytes ?? 52428800],
+      ['speedTestMaxConcurrent', speedTest.maxConcurrent ?? 3],
+    ]) { const input = form?.querySelector(`[name="${name}"]`); if (input) input.value = value; }
   if (form?.querySelector('[name="feedbackRetentionDays"]')) form.querySelector('[name="feedbackRetentionDays"]').value = data.feedback?.retentionDays ?? 30;
   if (form?.querySelector('[name="feedbackClosedRetentionDays"]')) form.querySelector('[name="feedbackClosedRetentionDays"]').value = data.feedback?.closedRetentionDays ?? 7;
   if (form?.querySelector('[name="feedbackAutoCloseDays"]')) form.querySelector('[name="feedbackAutoCloseDays"]').value = data.feedback?.autoCloseDays ?? 7;
@@ -1126,11 +1134,11 @@ $('#client-config-form').addEventListener('submit', async (event) => {
   const form = new FormData(formElement);
   try {
     const body = {};
-  for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays','feedbackClientCacheDays','feedbackCleanupIntervalHours','feedbackE2eeTempViewTtlSeconds','feedbackE2eeTempBackgroundTtlSeconds','feedbackAttachmentMemCacheMB','feedbackImageMemCacheMB']) {
+    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays','feedbackClientCacheDays','feedbackCleanupIntervalHours','feedbackE2eeTempViewTtlSeconds','feedbackE2eeTempBackgroundTtlSeconds','feedbackAttachmentMemCacheMB','feedbackImageMemCacheMB','speedTestDurationSeconds','speedTestMaxBytes','speedTestMaxConcurrent']) {
       body[key] = Number(form.get(key));
     }
     body.notificationTitleTemplate = String(form.get('notificationTitleTemplate') || '{title}');
-    for (const key of ['generalAnnouncementsEnabled','nodeDisableNotificationsEnabled','uiHideAddNode','uiHideScanQr','uiHideSubscriptions','uiHideUpdateButton','uiHideHomeStats','uiHideAnnouncementEntry','privacyDeviceHeartbeatEnabled','privacyDomainStatsEnabled','privacyDiagnosticLogsEnabled','feedbackUserCloseEnabled']) {
+    for (const key of ['generalAnnouncementsEnabled','nodeDisableNotificationsEnabled','uiHideAddNode','uiHideScanQr','uiHideSubscriptions','uiHideUpdateButton','uiHideHomeStats','uiHideAnnouncementEntry','privacyDeviceHeartbeatEnabled','privacyDomainStatsEnabled','privacyDiagnosticLogsEnabled','feedbackUserCloseEnabled','speedTestEnabled']) {
       body[key] = formElement.querySelector(`[name="${key}"]`)?.checked === true;
     }
     body.connectGateEnabled = formElement.querySelector('[name="connectGateEnabled"]')?.checked || false;
@@ -1145,6 +1153,9 @@ $('#client-config-form').addEventListener('submit', async (event) => {
     body.forceAndroidMinVersion = formElement.querySelector('[name="forceAndroidMinVersion"]')?.value || '';
     body.forceIosUpdate = formElement.querySelector('[name="forceIosUpdate"]')?.checked || false;
     body.forceIosMinVersion = formElement.querySelector('[name="forceIosMinVersion"]')?.value || '';
+    body.speedTestDownloadUrl = formElement.querySelector('[name="speedTestDownloadUrl"]')?.value?.trim() || '';
+    body.speedTestUploadUrl = formElement.querySelector('[name="speedTestUploadUrl"]')?.value?.trim() || '';
+    body.speedTestLatencyTestUrl = formElement.querySelector('[name="speedTestLatencyTestUrl"]')?.value?.trim() || '';
     await api('/admin/client-config', { method: 'PUT', body });
     await loadClientConfig();
     toast('客户端配置已保存');
