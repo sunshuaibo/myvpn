@@ -5,9 +5,31 @@ import { createNode, deleteNode, getNode, listFreeNodes, listNodes, nodeItem, up
 import { validateCreateNode, validateNodeQuery, validateUpdateNode } from './validation.js';
 import { getClientConfig } from '../client-config/routes.js';
 import { vpnOnlineCutoffIso } from '../../lib/online-status.js';
+import { ignoreObservedNode, listObservedNodes, restoreObservedNode } from './observed.js';
+
+function registerObservedNodeRoutes(app) {
+  app.get('/observed', { preHandler: [app.adminOnly] }, async (request) => listObservedNodes(app.db, request.query));
+  app.post('/observed/ignore', { preHandler: [app.adminOnly] }, async (request) => {
+    const result = ignoreObservedNode(app.db, request.body?.nodeKey, request.user);
+    recordAudit(app.db, { actor: request.user, action: 'observed_node.ignore', targetType: 'observed_node', targetId: result.nodeKey, ip: request.ip, detail: { nodeKey: result.nodeKey } });
+    return result;
+  });
+  app.post('/observed/restore', { preHandler: [app.adminOnly] }, async (request) => {
+    const result = restoreObservedNode(app.db, request.body?.nodeKey);
+    recordAudit(app.db, { actor: request.user, action: 'observed_node.restore', targetType: 'observed_node', targetId: result.nodeKey, ip: request.ip, detail: { nodeKey: result.nodeKey, restored: result.restored } });
+    return result;
+  });
+}
+
+// 供 /api/admin/nodes 别名挂载；/api/nodes 下也注册同一组候选 API
+export async function observedNodeRoutes(app) {
+  app.addHook('preHandler', app.authenticate);
+  registerObservedNodeRoutes(app);
+}
 
 export default async function nodeRoutes(app) {
   app.addHook('preHandler', app.authenticate);
+  registerObservedNodeRoutes(app);
 
   app.get('/', async (request) => {
     const list = listNodes(app.db, validateNodeQuery(request.query), { admin: request.user.role === 'admin' });

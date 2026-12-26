@@ -293,3 +293,17 @@
 .history-table th,.history-table td{padding:7px 8px;font-size:11px;}
 .history-empty-domains{padding:12px !important;}
 .history-caveat{margin-top:12px !important;line-height:1.6;}
+
+/* ===== 用户使用过的节点（后台节点库候选） ===== */
+.observed-panel{margin-top:18px;}
+.observed-head{align-items:flex-start;gap:16px;flex-wrap:wrap;}
+.observed-head h2{margin:0 0 4px;}
+.observed-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.observed-tools select{background:#0d141e;border:1px solid #2b3546;border-radius:8px;color:#dbe5f4;padding:7px 9px;font-size:11px;font-family:inherit;}
+.observed-toggle{margin:0;font-size:11px;white-space:nowrap;}
+.observed-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px;font-size:11px;color:#9aa8bd;min-height:24px;}
+.observed-chip.pending,.observed-status.pending{color:#fbbf24;border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.08);}
+.observed-chip.lib,.observed-status.lib{color:#34d399;border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.08);}
+.observed-chip.ignored,.observed-status.ignored{color:#94a3b8;border-color:rgba(148,163,184,.3);background:rgba(148,163,184,.08);}
+.observed-status{display:inline-block;white-space:nowrap;}
+.observed-panel td .actions{flex-wrap:wrap;justify-content:flex-end;}

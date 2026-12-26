@@ -7,7 +7,7 @@ const API_ROOT = `${BASE_PATH}/api`;
 const state = {
   accessToken: localStorage.getItem('myvpn.accessToken'),
   refreshToken: localStorage.getItem('myvpn.refreshToken'),
-  user: null, view: 'overview', analyticsCategory: 'all', domainRules: [], domainCategories: [], users: [], nodes: [], subscriptions: [], patches: [],
+  user: null, view: 'overview', analyticsCategory: 'all', domainRules: [], domainCategories: [], users: [], nodes: [], subscriptions: [], patches: [], observedNodes: { items: [], summary: null, days: 30, includeIgnored: false },
   tokens: {}, pages: { users: 1, nodes: 1, subscriptions: 1, patches: 1, audit: 1, analytics: 1, announcements: 1, 'client-config': 1, crashes: 1, 'device-list': 1, feedback: 1 },
 };
 let deviceRefreshTimer = null;
@@ -588,19 +588,77 @@ async function loadNodes() {
     const data = await api(`/nodes?${query}`); state.nodes = data.items;
     $('#nodes-body').innerHTML = data.items.length ? data.items.map((node) => `<tr data-testid="node-row-${node.id}"><td><div class="cell-title">${esc(node.name)}${node.isFree ? ' <span class="chip">平台免费</span>' : ''}</div><div class="cell-sub">${esc(node.remarks || node.shareLink || '')}</div></td><td><span class="chip">${esc(node.protocol)}</span></td><td><span class="mono">${esc(node.server)}:${node.port}</span></td><td>${node.sortOrder}</td><td>${node.onlineDevices ?? 0}</td><td>${statusBadge(node.enabled, '已启用', '已停用')}</td><td><div class="actions"><button class="button secondary small" data-action="node-edit" data-id="${node.id}" data-testid="node-edit-${node.id}">编辑</button><button class="button secondary small" data-action="node-toggle" data-id="${node.id}" data-testid="node-toggle-${node.id}">${node.enabled ? '停用' : '启用'}</button><button class="button ghost small" data-action="node-delete" data-id="${node.id}">删除</button></div></td></tr>`).join('') : emptyRow(8, '没有匹配的节点');
     pagination('#nodes-pagination', data.pagination, 'nodes');
+    loadObservedNodes().catch(() => {});
   } catch (error) { $('#nodes-body').innerHTML = emptyRow(6, error.message); throw error; }
 }
 
-function openNodeForm(node) {
+function observedNodeRowHtml(item) {
+  const key = esc(item.nodeKey);
+  const displayName = item.nodeName || item.nodeKey || '未命名节点';
+  const status = item.ignored
+    ? '<span class="chip observed-status ignored">已忽略</span>'
+    : item.inLibrary
+      ? `<span class="chip observed-status lib">已在节点库（#${esc(String(item.libraryNodeId))}）</span>${item.libraryNodeName ? `<div class="cell-sub">${esc(item.libraryNodeName)}</div>` : ''}`
+      : '<span class="chip observed-status pending">待收录</span>';
+  const actions = [];
+  if (!item.inLibrary && !item.ignored && item.parseable) actions.push(`<button class="button primary small" type="button" data-action="observed-node-collect" data-observed-key="${key}" data-testid="observed-collect">收录为平台节点</button>`);
+  if (!item.inLibrary && !item.ignored) actions.push(`<button class="button secondary small" type="button" data-action="observed-node-ignore" data-observed-key="${key}" data-testid="observed-ignore">忽略</button>`);
+  if (item.ignored) actions.push(`<button class="button secondary small" type="button" data-action="observed-node-restore" data-observed-key="${key}" data-testid="observed-restore">恢复</button>`);
+  return `<tr data-observed-row="${key}" data-testid="observed-node-row"><td><div class="cell-title">${esc(displayName)}</div><div class="cell-sub mono">${key}</div></td><td>${Number(item.deviceCount || 0)} 台</td><td>${Number(item.usageCount || 0)} 次 / ${Number(item.daysUsed || 0)} 天</td><td><div>会话 ${esc(fbwHistoryDuration(item.totalSessionSeconds))}</div><div class="cell-sub">↑ ${formatBytes(item.totalUpload || 0)} · ↓ ${formatBytes(item.totalDownload || 0)}</div></td><td>${esc(item.lastUsedDay || '—')}<div class="cell-sub">首次 ${esc(item.firstUsedDay || '—')}</div></td><td>${status}${item.parseable === false ? '<div class="cell-sub">地址无法解析，暂不可直接收录</div>' : ''}</td><td><div class="actions">${actions.join('')}</div></td></tr>`;
+}
+
+async function loadObservedNodes() {
+  const body = $('#observed-nodes-body'); if (!body) return;
+  if (!state.observedNodes) state.observedNodes = { items: [], summary: null, days: 30, includeIgnored: false };
+  const daysSelect = $('#observed-days'); const showIgnored = $('#observed-show-ignored');
+  const days = Math.min(365, Math.max(1, Number(daysSelect?.value || state.observedNodes.days || 30)));
+  const includeIgnored = Boolean(showIgnored?.checked);
+  state.observedNodes.days = days; state.observedNodes.includeIgnored = includeIgnored;
+  body.innerHTML = loadingRow(7);
+  const summaryEl = $('#observed-summary'); if (summaryEl) summaryEl.textContent = '正在读取用户心跳节点…';
+  try {
+    const data = await api(`/admin/nodes/observed?days=${days}&includeIgnored=${includeIgnored ? '1' : '0'}`);
+    state.observedNodes.items = data.items || []; state.observedNodes.summary = data.summary || null; state.observedNodes.loaded = data;
+    if (summaryEl) summaryEl.innerHTML = `<span class="chip">近 ${esc(String(data.days))} 天</span><span class="chip observed-chip pending">待收录 ${esc(String(data.summary?.pending ?? 0))}</span><span class="chip observed-chip lib">已在节点库 ${esc(String(data.summary?.inLibrary ?? 0))}</span><span class="chip observed-chip ignored">已忽略 ${esc(String(data.summary?.ignored ?? 0))}</span><span class="cell-sub">数据来自客户端心跳日汇总；心跳不含凭证，收录前请手动补全协议参数</span>`;
+    if (data.items?.length) body.innerHTML = data.items.map(observedNodeRowHtml).join('');
+    else {
+      const ignoredHint = !includeIgnored && Number(data.summary?.ignored || 0) > 0 ? `存在 ${Number(data.summary.ignored)} 个已忽略候选，可勾选「显示已忽略」查看并恢复` : '暂无用户使用过的节点记录（客户端升级并携带 nodeKey/nodeName 后出现）';
+      body.innerHTML = emptyRow(7, ignoredHint);
+    }
+  } catch (error) {
+    if (summaryEl) summaryEl.textContent = '候选节点加载失败';
+    body.innerHTML = `<tr><td colspan="7" class="empty-row" data-testid="observed-nodes-error">加载失败：${esc(error.message)} <button class="fbw-retry-btn" type="button" data-action="refresh-observed-nodes">点击重试</button></td></tr>`;
+  }
+}
+
+function openNodeForm(node, observed = null) {
+  const editing = Boolean(node); const collecting = !editing && Boolean(observed);
+  const defaultConfig = { uuid: '', security: 'auto', type: 'ws', path: '/' };
+  const prefill = editing ? {
+    name: node.name || '', server: node.server || '', port: Number(node.port) || 443,
+    protocol: node.protocol || 'vless', enabled: node.enabled !== false, isFree: Boolean(node.isFree),
+    sortOrder: Number(node.sortOrder) || 0, config: node.config || defaultConfig, shareLink: node.shareLink || '', remarks: node.remarks || '',
+  } : collecting ? {
+    name: String(observed.nodeName || observed.server || observed.nodeKey || '').slice(0, 120),
+    server: String(observed.server || ''), port: Number(observed.port) || 443, protocol: 'vless',
+    // 安全默认：候选仅预填名称/地址，默认停用、不免费；由管理员补全凭证后手动勾选启用/免费
+    enabled: false, isFree: false, sortOrder: 0, config: defaultConfig, shareLink: '',
+    remarks: `来源：用户心跳使用的节点候选（${observed.nodeKey}）；心跳不含协议凭证，请补全协议参数与分享链接后再启用。`,
+  } : {
+    name: '', server: '', port: 443, protocol: 'vless', enabled: true, isFree: false, sortOrder: 0,
+    config: defaultConfig, shareLink: '', remarks: '',
+  };
   openModal({
-    title: node ? '编辑节点' : '新增节点', subtitle: '分享链接留空时，根据协议标准字段自动生成', testid: node ? 'node-edit-form' : 'node-create-form',
-    body: `<div class="form-grid"><label class="field"><span>节点名称</span><input name="name" required maxlength="120" value="${esc(node?.name || '')}" data-testid="node-form-name"></label><label class="field"><span>协议</span><select name="protocol" data-testid="node-form-protocol">${['vless', 'vmess', 'hysteria2', 'trojan', 'shadowsocks'].map((protocol) => `<option value="${protocol}" ${node?.protocol === protocol ? 'selected' : ''}>${protocol}</option>`).join('')}</select></label><label class="field"><span>服务器</span><input name="server" required value="${esc(node?.server || '')}" placeholder="node.example.com" data-testid="node-form-server"></label><label class="field"><span>端口</span><input name="port" type="number" required min="1" max="65535" value="${node?.port || 443}" data-testid="node-form-port"></label><label class="field"><span>排序值</span><input name="sortOrder" type="number" value="${node?.sortOrder || 0}"></label><label class="field"><span>状态</span><select name="enabled"><option value="true" ${node?.enabled !== false ? 'selected' : ''}>启用</option><option value="false" ${node?.enabled === false ? 'selected' : ''}>停用</option></select></label></div><label class="check-label"><input type="checkbox" name="isFree" data-testid="node-form-free" ${node?.isFree ? 'checked' : ''}>作为平台免费节点下发给所有用户</label><label class="field"><span>协议配置 JSON</span><textarea name="config" spellcheck="false" data-testid="node-form-config">${esc(JSON.stringify(node?.config || { uuid: '', security: 'auto', type: 'ws', path: '/' }, null, 2))}</textarea><small class="field-hint">VLESS 需要 uuid；Hysteria2/Trojan 需要 password；Shadowsocks 需要 method 与 password。</small></label><label class="field"><span>分享链接（可选）</span><textarea name="shareLink" spellcheck="false" placeholder="留空自动生成">${esc(node?.shareLink || '')}</textarea></label><label class="field"><span>备注</span><input name="remarks" maxlength="2000" value="${esc(node?.remarks || '')}"></label>`,
+    title: editing ? '编辑节点' : collecting ? '收录用户节点' : '新增节点',
+    subtitle: collecting ? '心跳仅提供节点名称与地址，不含凭证；请手动选择协议并补全协议参数后保存' : '分享链接留空时，根据协议标准字段自动生成',
+    testid: editing ? 'node-edit-form' : collecting ? 'node-collect-form' : 'node-create-form',
+    body: `<div class="form-grid"><label class="field"><span>节点名称</span><input name="name" required maxlength="120" value="${esc(prefill.name || '')}" data-testid="node-form-name"></label><label class="field"><span>协议</span><select name="protocol" data-testid="node-form-protocol">${['vless', 'vmess', 'hysteria2', 'trojan', 'shadowsocks'].map((protocol) => `<option value="${protocol}" ${prefill.protocol === protocol ? 'selected' : ''}>${protocol}</option>`).join('')}</select></label><label class="field"><span>服务器</span><input name="server" required value="${esc(prefill.server || '')}" placeholder="node.example.com" data-testid="node-form-server"></label><label class="field"><span>端口</span><input name="port" type="number" required min="1" max="65535" value="${prefill.port || 443}" data-testid="node-form-port"></label><label class="field"><span>排序值</span><input name="sortOrder" type="number" value="${prefill.sortOrder || 0}"></label><label class="field"><span>状态</span><select name="enabled" data-testid="node-form-enabled"><option value="true" ${prefill.enabled === true ? 'selected' : ''}>启用</option><option value="false" ${prefill.enabled !== true ? 'selected' : ''}>停用</option></select></label></div><label class="check-label"><input type="checkbox" name="isFree" data-testid="node-form-free" ${prefill.isFree ? 'checked' : ''}>作为平台免费节点下发给所有用户</label><label class="field"><span>协议配置 JSON</span><textarea name="config" spellcheck="false" data-testid="node-form-config">${esc(JSON.stringify(prefill.config || defaultConfig, null, 2))}</textarea><small class="field-hint">VLESS 需要 uuid；Hysteria2/Trojan 需要 password；Shadowsocks 需要 method 与 password。心跳候选没有这些凭证，必须由管理员手动补全。</small></label><label class="field"><span>分享链接（可选）</span><textarea name="shareLink" spellcheck="false" placeholder="留空自动生成" data-testid="node-form-share">${esc(prefill.shareLink || '')}</textarea></label><label class="field"><span>备注</span><input name="remarks" maxlength="2000" value="${esc(prefill.remarks || '')}" data-testid="node-form-remarks"></label>`,
     onSubmit: async (form) => {
       let config;
       try { config = JSON.parse(form.get('config')); } catch { throw new Error('协议配置不是有效 JSON'); }
       const body = { name: form.get('name'), protocol: form.get('protocol'), server: form.get('server'), port: Number(form.get('port')), sortOrder: Number(form.get('sortOrder')), enabled: form.get('enabled') === 'true', isFree: form.has('isFree'), config, shareLink: form.get('shareLink') || null, remarks: form.get('remarks') };
-      await api(node ? `/nodes/${node.id}` : '/nodes', { method: node ? 'PATCH' : 'POST', body });
-      toast(node ? '节点已更新' : '节点已创建'); await loadNodes();
+      await api(editing ? `/nodes/${node.id}` : '/nodes', { method: editing ? 'PATCH' : 'POST', body });
+      toast(editing ? '节点已更新' : collecting ? '已收录到平台节点库' : '节点已创建'); await loadNodes();
     },
   });
 }
@@ -1022,6 +1080,9 @@ $('#content').addEventListener('click', (event) => { const button = event.target
 for (const [selector, loader] of [['#user-filter', loadUsers], ['#node-filter', loadNodes], ['#patch-filter', loadPatches], ['#audit-filter', loadAudit], ['#analytics-filter', loadAnalytics]]) {
   $(selector).addEventListener('submit', (event) => { event.preventDefault(); loader().catch((error) => toast(error.message, 'error')); });
 }
+for (const selector of ['#observed-days', '#observed-show-ignored']) {
+  const element = $(selector); if (element) element.addEventListener('change', () => { loadObservedNodes().catch((error) => toast(error.message, 'error')); });
+}
 
 $('#content').addEventListener('click', async (event) => {
   const pageButton = event.target.closest('[data-page-kind]');
@@ -1135,6 +1196,24 @@ $('#content').addEventListener('click', async (event) => {
     }
     if (action === 'node-create') return openNodeForm();
     if (action === 'node-edit') return openNodeForm(state.nodes.find((item) => item.id === itemId));
+    if (action === 'observed-node-collect') {
+      const key = button.dataset.observedKey; const item = (state.observedNodes?.items || []).find((entry) => entry.nodeKey === key);
+      if (!item) return toast('候选节点已刷新，请重试', 'error');
+      return openNodeForm(null, item);
+    }
+    if (action === 'observed-node-ignore') {
+      const key = button.dataset.observedKey; const item = (state.observedNodes?.items || []).find((entry) => entry.nodeKey === key);
+      if (!item) return toast('候选节点已刷新，请重试', 'error');
+      if (!await confirmAction('忽略候选节点', `忽略后「${item.nodeName || item.nodeKey}」将从待收录列表隐藏，可在「显示已忽略」中恢复；不会影响用户心跳记录或已入库节点。`, '忽略')) return;
+      await api('/admin/nodes/observed/ignore', { method: 'POST', body: { nodeKey: item.nodeKey } });
+      toast('已忽略该候选节点'); await loadObservedNodes(); return;
+    }
+    if (action === 'observed-node-restore') {
+      const key = button.dataset.observedKey; if (!key) return;
+      await api('/admin/nodes/observed/restore', { method: 'POST', body: { nodeKey: key } });
+      toast('已恢复该候选节点'); await loadObservedNodes(); return;
+    }
+    if (action === 'refresh-observed-nodes') { await loadObservedNodes(); return; }
     if (action === 'node-toggle') {
       const node = state.nodes.find((item) => item.id === itemId);
       if (node.enabled) {
