@@ -100,6 +100,10 @@ object ClientConfig {
     @Volatile var usedNodeReportEnabled: Boolean = true
     /** 平台免费节点定期刷新间隔（分钟）：默认 60；0/负数关闭；有效 5..1440（1..4 归一到 5）。 */
     @Volatile var freeNodesRefreshMinutes: Int = 60
+    /** 实时流量独立上报间隔（秒）：默认 15；0 关闭；有效 5..300（越界 clamp；1..4 归一到 5）。 */
+    @Volatile var trafficReportIntervalSeconds: Int = 15
+    /** 实时流量上报合并开关，默认 true；interval<=0 时恒不报。 */
+    @Volatile var trafficReportEnabled: Boolean = true
     /** 每次 speedTest 后台配置更新递增，供 Compose 页面重组（例如 enabled 切换后隐藏/显示测速入口）。 */
     val speedTestConfigTick = androidx.compose.runtime.mutableStateOf(0)
 
@@ -124,9 +128,34 @@ object ClientConfig {
         applySpeedTest(root)
         applyUsedNodeReport(root)
         applyFreeNodesRefresh(root)
+        applyTrafficReport(root)
     }
 
     fun refreshClientConfigFromBackend() = refreshSpeedTestFromBackend()
+
+    /** 解析后台 trafficReportIntervalSeconds / trafficReportEnabled（root 或 data；缺失保留当前值）。 */
+    fun applyTrafficReport(root: org.json.JSONObject) {
+        val data = root.optJSONObject("data")
+        fun raw(key: String): Any? = when {
+            root.has(key) && !root.isNull(key) -> root.opt(key)
+            data?.has(key) == true && !data.isNull(key) -> data.opt(key)
+            else -> null
+        }
+        val rawInterval = raw("trafficReportIntervalSeconds")
+        if (rawInterval != null) {
+            val n = when (rawInterval) {
+                is Number -> rawInterval.toInt()
+                is String -> rawInterval.trim().toIntOrNull()
+                else -> null
+            }
+            if (n != null) trafficReportIntervalSeconds = if (n <= 0) 0 else n.coerceIn(5, 300)
+        }
+        when (val v = raw("trafficReportEnabled")) {
+            is Boolean -> trafficReportEnabled = v
+            is String -> v.trim().lowercase().takeIf { it == "true" || it == "false" }?.let { trafficReportEnabled = it == "true" }
+        }
+        android.util.Log.d("MyVPN", "trafficReport config interval=${trafficReportIntervalSeconds}s enabled=$trafficReportEnabled effective=${trafficReportEnabled && trafficReportIntervalSeconds > 0}")
+    }
 
     /** 解析后台 freeNodesRefreshMinutes（root 或 data；缺失保留当前值）。 */
     fun applyFreeNodesRefresh(root: org.json.JSONObject) {
@@ -229,6 +258,7 @@ object Announcements {
         ClientConfig.applySpeedTest(root)
         ClientConfig.applyUsedNodeReport(root)
         ClientConfig.applyFreeNodesRefresh(root)
+        ClientConfig.applyTrafficReport(root)
         // 后台本轮新增反馈阈值随每次公告 poll 一起刷新（e2eeTempViewTtlSeconds / e2eeTempBackgroundTtlSeconds / attachmentMemCacheMB / imageMemCacheMB 等）
         runCatching { FeedbackConfigBridge.applyFromAnnouncements(context, root) }
         val policy = runCatching { org.json.JSONObject(Net.get("${Net.BACKEND}/api/device-policy?deviceId=$deviceId", "application/json")) }.getOrNull()

@@ -16,10 +16,6 @@ object DeviceHeartbeat {
     @Volatile private var appForeground = false
     @Volatile private var appLoopRunning = false
     private var lastVpnAt = 0L
-    private var lastUploadTotal = 0L
-    private var lastDownloadTotal = 0L
-    private var lastTrafficUpload = 0L
-    private var lastTrafficDownload = 0L
 
     fun isAppForeground(): Boolean = appForeground
 
@@ -82,13 +78,6 @@ object DeviceHeartbeat {
         }
     }
 
-    fun updateTraffic(uploadTotal: Long, downloadTotal: Long) {
-        synchronized(this) {
-            lastUploadTotal = uploadTotal
-            lastDownloadTotal = downloadTotal
-        }
-    }
-
     fun send(
         context: Context,
         appForeground: Boolean = false,
@@ -111,16 +100,10 @@ object DeviceHeartbeat {
                 val version = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "unknown"
                 val node = if (connected) Store.selected() else null
                 val now = System.currentTimeMillis()
-                var uploadDelta = 0L
-                var downloadDelta = 0L
                 val sessionSeconds = synchronized(this) {
                     if (!connected) 0L else {
                         val delta = if (lastVpnAt == 0L) 0L else (now - lastVpnAt) / 1000L
                         lastVpnAt = now
-                        uploadDelta = (lastUploadTotal - lastTrafficUpload).coerceAtLeast(0)
-                        downloadDelta = (lastDownloadTotal - lastTrafficDownload).coerceAtLeast(0)
-                        lastTrafficUpload = lastUploadTotal
-                        lastTrafficDownload = lastDownloadTotal
                         delta.coerceAtLeast(0)
                     }
                 }
@@ -137,8 +120,9 @@ object DeviceHeartbeat {
                     .put("appForeground", appForeground)
                     .put("vpnConnected", connected)
                     .put("sessionSeconds", sessionSeconds)
-                    .put("uploadBytes", uploadDelta)
-                    .put("downloadBytes", downloadDelta)
+                    // 实时流量增量由 TrafficReporter 独立上报；设备心跳固定发 0，避免双计（服务端兼容 0 不清流量累计）
+                    .put("uploadBytes", 0L)
+                    .put("downloadBytes", 0L)
                 if (node != null) {
                     payload.put("nodeKey", "${node.server}:${node.port}")
                     payload.put("nodeName", node.name)

@@ -138,6 +138,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
                     VpnState.starting.value = false
                     VpnState.error.value = null
                     VpnState.switching = false
+                    startTrafficReportThread(generation)
                     // 名称始终从 Store 当前节点解析（免费节点刷新可能已把旧名更新为后台上报的新名），不使用启动时的旧名快照
                     val displayName = Store.nodes.firstOrNull { it.id == runningNodeId }?.name?.takeIf { it.isNotBlank() } ?: name
                     runningNodeName = displayName
@@ -246,6 +247,18 @@ class MyVpnService : VpnService(), CommandServerHandler {
                     try { Thread.sleep(step) } catch (_: InterruptedException) { break@flush }
                     remaining -= step
                 }
+            }
+        }
+    }
+
+    /** VPN 运行期间每秒检查实时流量上报是否到期；仅上报增量，不阻塞设备/VPN 心跳与在线判定。 */
+    private fun startTrafficReportThread(generation: Int) {
+        runCatching { TrafficReporter.resetTrafficBaseline() }
+        kotlin.concurrent.thread(name = "myvpn-traffic-report-$generation") {
+            while (generation == coreGeneration && VpnState.running.value) {
+                runCatching { TrafficReporter.reportTick(applicationContext) }
+                    .onFailure { android.util.Log.w("MyVPN", "traffic report tick failed: ${it.message}") }
+                try { Thread.sleep(1000L) } catch (_: InterruptedException) { break }
             }
         }
     }
@@ -534,7 +547,7 @@ private class TrafficHandler(private val context: android.content.Context) : io.
         if (status.trafficAvailable) {
             VpnState.uplink.value = status.uplink
             VpnState.downlink.value = status.downlink
-            DeviceHeartbeat.updateTraffic(status.uplinkTotal, status.downlinkTotal)
+            TrafficReporter.updateTraffic(context, status.uplinkTotal, status.downlinkTotal)
         }
     }
     override fun clearLogs() {}
