@@ -20,6 +20,7 @@ public enum UpdateServiceError: LocalizedError {
     case invalidResponse(String)
     case hashMismatch
     case incompatible(String)
+    case disabledForUITesting
 
     public var errorDescription: String? {
         switch self {
@@ -28,6 +29,7 @@ public enum UpdateServiceError: LocalizedError {
         case .invalidResponse(let reason): return "更新响应无效：\(reason)"
         case .hashMismatch: return "补丁 SHA-256 校验不一致，已停止应用"
         case .incompatible(let version): return "该补丁要求 App 版本不低于 \(version)"
+        case .disabledForUITesting: return "UI 测试/演示模式已禁用网络请求"
         }
     }
 }
@@ -54,6 +56,7 @@ public enum UpdateService {
     public static func fetchLatest(server: String,
                                    channel: String = "stable",
                                    currentVersion: String) async throws -> PatchMetadata {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { throw UpdateServiceError.disabledForUITesting }
         let trimmed = server.trimmingCharacters(in: .whitespacesAndNewlines)
         if isGitHubReleaseEndpoint(trimmed) {
             return try await fetchGitHubRelease(trimmed)
@@ -82,6 +85,7 @@ public enum UpdateService {
     }
 
     private static func fetchGitHubRelease(_ endpoint: String) async throws -> PatchMetadata {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { throw UpdateServiceError.disabledForUITesting }
         guard let url = URL(string: endpoint) else { throw UpdateServiceError.invalidServer }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -209,6 +213,7 @@ public enum UpdateService {
     public static func downloadConfig(_ metadata: PatchMetadata,
                                       server: String,
                                       currentAppVersion: String) async throws -> [String: Any] {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { throw UpdateServiceError.disabledForUITesting }
         guard metadata.isConfig else {
             throw UpdateServiceError.invalidResponse("该版本是安装包，不是配置补丁")
         }

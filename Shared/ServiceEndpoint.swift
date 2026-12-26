@@ -7,10 +7,16 @@ import Foundation
 public enum ServiceEndpoint {
 
     /// 自有后台，仅用于平台免费节点等客户端服务。
-    public static let backendBase = "https://vpn.sunshuaibo.online/vpn"
+    /// UI 测试/演示模式下切到本机不可达地址（端口 9）：即使有调用点漏加守卫，也绝不会打到生产后端。
+    public static var backendBase: String {
+        if RuntimeEnvironment.isUITesting {
+            return "http://127.0.0.1:9/uitest-network-disabled"
+        }
+        return "https://vpn.sunshuaibo.online/vpn"
+    }
 
     /// 平台免费节点接口所用的后台根地址。
-    public static let freeNodesBase = backendBase
+    public static var freeNodesBase: String { backendBase }
 
     /// 软件更新走 GitHub Releases，避免依赖后台补丁接口。
     public static let defaultUpdateServer = "https://api.github.com/repos/sunshuaibo/myvpn/releases/latest"

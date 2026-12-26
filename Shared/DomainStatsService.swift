@@ -22,6 +22,8 @@ final class DomainStatsService {
     private init() {}
 
     func start() {
+        // UI 测试/演示模式：不启动本机采样与后续域名统计上报。
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         queue.async { [weak self] in
             guard let self, !self.running else { return }
             self.running = true
@@ -154,6 +156,7 @@ final class DomainStatsService {
     }
 
     private func upload() {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         let days = load()
         for (day, value) in days {
             guard let hosts = value as? [String: [String: Int64]], !hosts.isEmpty else { continue }

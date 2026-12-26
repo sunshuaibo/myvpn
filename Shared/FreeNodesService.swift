@@ -9,6 +9,8 @@ public enum FreeNodesService {
     }
 
     public static func fetch(timeout: TimeInterval = 15) async throws -> [ProxyNode] {
+        // UI 测试/演示模式：不请求生产平台节点接口（RootView 自动刷新、节点页与首页连接都会走这里）。
+        guard !RuntimeEnvironment.productionNetworkDisabled else { throw URLError(.cancelled) }
         guard let url = URL(string: endpoint) else { throw SubscriptionError.invalidURL }
         var request = URLRequest(url: url, timeoutInterval: timeout)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"

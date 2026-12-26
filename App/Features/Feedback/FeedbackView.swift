@@ -288,6 +288,8 @@ enum FBService {
     }
 
     static func json(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+        // UI 测试/演示模式：反馈接口一律不走生产（配合 ServiceEndpoint 本机不可达兜底）。
+        guard !RuntimeEnvironment.productionNetworkDisabled else { throw FBError.server("UI 测试/演示模式已禁用网络请求") }
         guard let url = URL(string: base + path) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -378,6 +380,7 @@ enum FBService {
 
     /// 按预签名里的 method + headers 把原始字节直接 PUT 到 OSS；不附加任何 Authorization（客户端不持有 AK/SK）。
     static func putToOSS(_ ticket: FBPresign, data: Data) async throws {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { throw FBError.uploadFailed("UI 测试/演示模式已禁用网络请求") }
         guard let url = URL(string: ticket.uploadUrl) else { throw FBError.uploadFailed("上传地址无效，请重试") }
         var request = URLRequest(url: url)
         request.httpMethod = ticket.method
@@ -1448,6 +1451,7 @@ struct FeedbackView: View {
     }
 
     private func fetchAndDecryptAttachment(_ message: FBMessage, threadId: Int) async throws -> FBPlainAttachment {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { throw FBAttachmentError.download }
         guard let url = attachmentURL(message.attachmentUrl) else { throw FBAttachmentError.download }
         guard !message.attachmentNonce.isEmpty else { throw FBAttachmentError.decrypt("无法解密附件") }
         var request = URLRequest(url: url)
@@ -2067,8 +2071,10 @@ struct FeedbackView: View {
         slowLoading = false
 #if DEBUG
         // UI 测试专用：用确定性数据渲染会话页并截图，不访问后端、不发送任何消息。
-        if isUITestingBypass(), let demo = ProcessInfo.processInfo.environment["MYVPN_UITEST_FEEDBACK_DEMO"], !demo.isEmpty {
-            loadFeedbackDemo(mode: demo)
+        // 任何 UI 测试/演示启动都不访问真实后端：显式演示模式按环境变量，未指定时默认渲染新建表单演示数据。
+        if isUITestingBypass() {
+            let demo = ProcessInfo.processInfo.environment["MYVPN_UITEST_FEEDBACK_DEMO"] ?? ""
+            loadFeedbackDemo(mode: demo.isEmpty ? "form" : demo)
             return
         }
 #endif
@@ -2516,6 +2522,7 @@ struct FeedbackView: View {
     // MARK: - WebSocket
 
     private func connectSocket(threadId: Int) {
+        guard !RuntimeEnvironment.isUITesting else { return }
         stopSocket()
         let generation = socketGeneration
         socketConnecting = true

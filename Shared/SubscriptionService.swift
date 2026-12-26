@@ -26,6 +26,8 @@ public struct SubscriptionResult {
 public enum SubscriptionService {
 
     public static func fetch(urlString: String, timeout: TimeInterval = 20) async throws -> SubscriptionResult {
+        // UI 测试/演示模式：禁止订阅拉取（启动自动刷新、手动刷新都不会打生产/外部地址）。
+        guard !RuntimeEnvironment.productionNetworkDisabled else { throw URLError(.cancelled) }
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: trimmed), components.scheme != nil else {
             throw SubscriptionError.invalidURL

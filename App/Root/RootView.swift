@@ -54,11 +54,16 @@ struct RootView: View {
         .onAppear(perform: configureAppearance)
         .task {
             // 启动即在后台拉取平台免费节点（与后续首页连接/节点页刷新共享同一任务，不阻塞首屏）。
-            Task { _ = await store.refreshFreeNodes() }
+            // UI 测试/演示模式不访问生产：Heartbeat/通知/免费节点/订阅/更新检查全部跳过。
+            if !RuntimeEnvironment.isUITesting {
+                Task { _ = await store.refreshFreeNodes() }
+            }
             await refreshSubscriptionIfNeeded()
             await tunnel.bootstrap()
-            SystemNotificationManager.shared.start()
-            BackgroundRefreshManager.shared.schedule()
+            if !RuntimeEnvironment.isUITesting {
+                SystemNotificationManager.shared.start()
+                BackgroundRefreshManager.shared.schedule()
+            }
             syncLiveActivity()
         }
         .onChange(of: tunnel.phase) { _ in syncLiveActivity() }
@@ -105,7 +110,9 @@ struct RootView: View {
             if phase == .active {
                 DeviceHeartbeat.startAppHeartbeat()
                 // 回到前台时自动刷新平台免费节点；失败保留已有节点/选择，只在无节点时提示。
-                Task { _ = await store.refreshFreeNodes() }
+                if !RuntimeEnvironment.isUITesting {
+                    Task { _ = await store.refreshFreeNodes() }
+                }
             } else {
                 DeviceHeartbeat.stopAppHeartbeat()
                 if phase == .background { BackgroundRefreshManager.shared.schedule() }
@@ -164,6 +171,7 @@ struct RootView: View {
 
     /// 启动时按现有设置自动刷新订阅，不改动连接状态机。
     private func refreshSubscriptionIfNeeded() async {
+        guard !RuntimeEnvironment.isUITesting else { return }
         guard store.settings.autoUpdateSubscription else { return }
         let url = store.settings.subscriptionURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !url.isEmpty else { return }

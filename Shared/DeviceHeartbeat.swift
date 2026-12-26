@@ -109,6 +109,8 @@ enum DeviceHeartbeat {
     }
 
     static func startAppHeartbeat() {
+        // UI 测试/演示模式：不启动心跳定时器、不上报设备（避免 CI 模拟器设备写入生产设备列表）。
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         guard !appTimerRunning else { return }
         appTimerRunning = true
         send(appForeground: true, vpnConnected: false)
@@ -130,6 +132,7 @@ enum DeviceHeartbeat {
     }
 
     static func send(appForeground: Bool = false, vpnConnected: Bool = false) {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         if let enabled = AppGroup.defaults.object(forKey: "vpn.privacyDeviceHeartbeatEnabled") as? Bool, !enabled { return }
         guard let url = URL(string: ServiceEndpoint.backendBase + "/api/telemetry/device") else { return }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
@@ -188,6 +191,7 @@ enum DeviceHeartbeat {
     }
 
     static func ackAnnouncementRead(_ id: Int) {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/\(id)/read") else { return }
         guard let body = try? JSONSerialization.data(withJSONObject: ["deviceId": deviceID()]) else { return }
         var request = URLRequest(url: url, timeoutInterval: 6)
@@ -198,6 +202,7 @@ enum DeviceHeartbeat {
     }
 
     static func ackSystemNotification(_ id: Int) {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         guard let url = URL(string: ServiceEndpoint.backendBase + "/api/system-notifications/\(id)/receipt") else { return }
         let body = try? JSONSerialization.data(withJSONObject: ["deviceId": deviceID()])
         guard let body else { return }
@@ -209,6 +214,7 @@ enum DeviceHeartbeat {
     }
 
     static func ack(announcementId: Int, delivered: Bool = true, error: String = "") {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/\(announcementId)/receipt") else { return }
         let payload: [String: Any] = ["deviceId": deviceID(), "delivered": delivered, "error": error]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }

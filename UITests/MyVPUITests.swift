@@ -92,10 +92,11 @@ final class MyVPUITests: XCTestCase {
         add(attachment)
     }
 
-    // 进入设置 → 问题反馈，抓取反馈页渲染后的真实模拟器截图（表单或会话列表由后端数据决定）。
-    // 只断言页面渲染成功，不依赖网络里的具体数据，避免后端抖动导致 CI 误红。
+    // 进入设置 → 问题反馈，抓取新建表单的真实模拟器截图。
+    // 使用 Debug-only 演示数据（不访问生产后端）：UI 测试期间禁止任何生产上报/请求。
     func testFeedbackScreen() {
         app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
+        app.launchEnvironment["MYVPN_UITEST_FEEDBACK_DEMO"] = "form"
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 20))
         app.tabBars.buttons["设置"].tap()

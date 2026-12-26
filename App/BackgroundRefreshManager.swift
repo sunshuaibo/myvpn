@@ -9,6 +9,7 @@ final class BackgroundRefreshManager {
     private init() {}
 
     func register() {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.identifier, using: nil) { task in
             guard let task = task as? BGAppRefreshTask else { return }
             self.handle(task)
@@ -16,6 +17,7 @@ final class BackgroundRefreshManager {
     }
 
     func schedule() {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         let request = BGAppRefreshTaskRequest(identifier: Self.identifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
         try? BGTaskScheduler.shared.submit(request)

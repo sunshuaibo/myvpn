@@ -17,6 +17,8 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
     }
 
     func start() {
+        // UI 测试/演示模式：不请求通知权限、不启动公告轮询/更新检查/反馈轮询（全部会打生产）。
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         guard !started else { return }
         started = true
         center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
@@ -109,9 +111,13 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
         }
     }
 
-    func refreshConfig() { pollAnnouncements(); pollUnreadFeedback() }
+    func refreshConfig() {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
+        pollAnnouncements(); pollUnreadFeedback()
+    }
 
     func pollUnreadFeedback() {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return }
         let deviceId = DeviceHeartbeat.deviceID().addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         guard let url = URL(string: ServiceEndpoint.backendBase + "/api/feedback/unread?deviceId=" + deviceId) else { return }
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
@@ -128,6 +134,7 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
     }
 
     func pollAnnouncements(completion: (() -> Void)? = nil) {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { completion?(); return }
         let deviceId = DeviceHeartbeat.deviceID().addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         guard let url = URL(string: ServiceEndpoint.backendBase + "/api/announcements/active?deviceId=" + deviceId) else { completion?(); return }
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
@@ -167,6 +174,7 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
     }
 
     func checkForUpdate(completion: (() -> Void)? = nil) {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { completion?(); return }
         guard let url = URL(string: "https://api.github.com/repos/sunshuaibo/myvpn/releases/latest") else { completion?(); return }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -185,6 +193,7 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
     }
 
     func refreshInBackground(completion: @escaping () -> Void) {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { completion(); return }
         let group = DispatchGroup()
         group.enter()
         pollAnnouncements { group.leave() }
