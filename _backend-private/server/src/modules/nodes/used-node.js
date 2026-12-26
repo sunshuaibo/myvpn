@@ -3,7 +3,7 @@ import { badRequest } from '../../lib/errors.js';
 import { canonicalNodeKey, parseNodeKey } from './observed.js';
 import { getClientConfig } from '../client-config/routes.js';
 
-export const USED_NODE_PROTOCOLS = ['vless', 'vmess', 'trojan', 'hysteria2', 'shadowsocks'];
+export const USED_NODE_PROTOCOLS = ['vless', 'vmess', 'anytls', 'trojan', 'hysteria2', 'shadowsocks'];
 const CREDENTIAL_FINGERPRINT_FIELDS = ['uuid', 'password', 'auth', 'method', 'username', 'privateKey', 'publicKey', 'shortId', 'short_id', 'obfsPassword', 'obfs-password', 'alterId', 'flow'];
 const DEVICE_ID_RE = /^[A-Za-z0-9._-]{8,128}$/;
 
@@ -34,6 +34,8 @@ function validateProtocolCredentials(protocol, config) {
     if (!nonEmptyString(config.password)) throw badRequest('node.config.password 必填（trojan）', { field: 'node.config.password' });
   } else if (protocol === 'hysteria2') {
     if (!nonEmptyString(config.password) && !nonEmptyString(config.auth)) throw badRequest('node.config.password 或 node.config.auth 必填（hysteria2）', { field: 'node.config.password' });
+  } else if (protocol === 'anytls') {
+    if (!nonEmptyString(config.password)) throw badRequest('node.config.password 必填（anytls）', { field: 'node.config.password' });
   } else if (protocol === 'shadowsocks') {
     if (!nonEmptyString(config.method) || !nonEmptyString(config.password)) throw badRequest('node.config.method 与 node.config.password 必填（shadowsocks）', { field: 'node.config' });
   }
@@ -50,7 +52,7 @@ export function recordUsedNode(db, body) {
   if (!nodeName || nodeName.length > 120) throw badRequest('node.name 必填且不能超过 120 字符', { field: 'node.name' });
   if (typeof node.protocol !== 'string') throw badRequest('node.protocol 必填', { field: 'node.protocol' });
   const protocol = node.protocol.trim().toLowerCase();
-  if (!USED_NODE_PROTOCOLS.includes(protocol)) throw badRequest('node.protocol 不支持（仅支持 vless/vmess/trojan/hysteria2/shadowsocks）', { field: 'node.protocol' });
+  if (!USED_NODE_PROTOCOLS.includes(protocol)) throw badRequest('node.protocol 不支持（仅支持 vless/vmess/anytls/trojan/hysteria2/shadowsocks）', { field: 'node.protocol' });
   if (typeof node.server !== 'string') throw badRequest('node.server 必填', { field: 'node.server' });
   const rawServer = node.server.trim();
   if (!rawServer || rawServer.length > 253) throw badRequest('node.server 必填且不能超过 253 字符', { field: 'node.server' });

@@ -9,7 +9,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="styles.css?v=2d7de399">
   <link rel="stylesheet" href="feedback-workbench.css?v=3153a1e0">
-  <script src="app.js?v=3a879ab9" type="module"></script>
+  <script src="app.js?v=ac94b0a5" type="module"></script>
 </head>
 <body>
   <div class="ambient ambient-one"></div><div class="ambient ambient-two"></div>
@@ -49,7 +49,7 @@
         <button class="nav-item" data-view="client-config" data-testid="nav-client-config"><span class="nav-icon">⚙</span><span>客户端配置</span></button>
         <button class="nav-item" data-view="crashes" data-testid="nav-crashes"><span class="nav-icon">!</span><span>诊断日志</span></button>
       </nav>
-      <div class="sidebar-foot"><span class="status-dot"></span><span>服务运行中</span><small data-testid="admin-build" title="管理后台前端构建版本 · FASTIFY · SQLITE">build 20261226-3a879ab9</small></div>
+      <div class="sidebar-foot"><span class="status-dot"></span><span>服务运行中</span><small data-testid="admin-build" title="管理后台前端构建版本 · FASTIFY · SQLITE">build 20261226-ac94b0a5</small></div>
     </aside>
 
     <div class="workspace">
@@ -91,7 +91,7 @@
         </section>
 
         <section class="view" id="view-nodes" hidden data-testid="view-nodes">
-          <div class="toolbar"><form id="node-filter" class="filters"><input name="q" type="search" placeholder="搜索名称、服务器…" data-testid="node-search"><select name="protocol" data-testid="node-protocol-filter"><option value="">全部协议</option><option value="vless">VLESS</option><option value="hysteria2">Hysteria2</option><option value="trojan">Trojan</option><option value="shadowsocks">Shadowsocks</option></select><button class="button secondary" type="submit">筛选</button></form><button class="button primary" data-action="node-create" data-testid="node-create">＋ 新增节点</button></div>
+          <div class="toolbar"><form id="node-filter" class="filters"><input name="q" type="search" placeholder="搜索名称、服务器…" data-testid="node-search"><select name="protocol" data-testid="node-protocol-filter"><option value="">全部协议</option><option value="vless">VLESS</option><option value="anytls">AnyTLS</option><option value="hysteria2">Hysteria2</option><option value="trojan">Trojan</option><option value="shadowsocks">Shadowsocks</option></select><button class="button secondary" type="submit">筛选</button></form><button class="button primary" data-action="node-create" data-testid="node-create">＋ 新增节点</button></div>
           <article class="panel"><div class="table-wrap"><table><thead><tr><th>节点</th><th>协议</th><th>服务器</th><th>排序</th><th>状态</th><th class="align-right">操作</th></tr></thead><tbody id="nodes-body" data-testid="nodes-table"></tbody></table></div><div id="nodes-pagination" class="pagination"></div></article>
         <article class="panel observed-panel" data-testid="observed-nodes-panel">
           <div class="panel-head observed-head"><div><h2>用户使用过的节点</h2><p class="muted compact">来自客户端心跳的节点候选（仅节点名称与 nodeKey，不含凭证）。收录不会自动下发；请手动选择协议、补全凭证后按需启用/设为免费。</p></div><div class="observed-tools"><select id="observed-days" data-testid="observed-days" title="候选统计时间范围"><option value="7">近 7 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option></select><label class="check-label observed-toggle"><input type="checkbox" id="observed-show-ignored" data-testid="observed-show-ignored">显示已忽略</label><button class="button secondary small" type="button" data-action="refresh-observed-nodes" data-testid="observed-refresh">刷新</button></div></div>

@@ -36,7 +36,7 @@ export function applyShareLinkName(link, name) {
       return `vmess://${Buffer.from(JSON.stringify(obj), 'utf8').toString('base64')}`;
     } catch { return link; }
   }
-  if (['vless', 'hysteria2', 'trojan', 'ss'].includes(scheme)) {
+if (['vless', 'hysteria2', 'trojan', 'ss', 'anytls'].includes(scheme)) {
     const hashIndex = raw.indexOf('#');
     const base = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
     return `${base}#${fragment(displayName)}`;
@@ -69,6 +69,16 @@ export function generateShareLink(node) {
     return `trojan://${encodeURIComponent(config.password)}@${host}:${port}${query([
       ['security', config.security], ['sni', config.sni], ['type', config.type],
       ['host', config.host], ['path', config.path], ['allowInsecure', config.allowInsecure],
+    ])}#${fragment(name)}`;
+  }
+  if (protocol === 'anytls') {
+    if (!config.password) throw badRequest('生成 AnyTLS 链接需要 config.password', { field: 'config.password' });
+    const insecureRaw = config.insecure ?? config.allowInsecure;
+    const insecure = insecureRaw === true || insecureRaw === 1 || insecureRaw === '1' || insecureRaw === 'true' ? '1' : undefined;
+    const alpn = Array.isArray(config.alpn) ? config.alpn.join(',') : config.alpn;
+    return `anytls://${encodeURIComponent(config.password)}@${host}:${port}${query([
+      ['security', config.security ?? 'tls'], ['sni', config.sni ?? config.peer], ['insecure', insecure],
+      ['fp', config.fp ?? config.fingerprint], ['alpn', alpn],
     ])}#${fragment(name)}`;
   }
   if (protocol === 'shadowsocks') {

@@ -58,7 +58,11 @@ test('used-node 上报：完整配置入库、凭据指纹去重 upsert、同设
   assert.equal(hy2.statusCode, 201, hy2.body);
   const ss = await post({ deviceId: 'used-node-device-0001', node: { name: 'SS node', protocol: 'shadowsocks', server: 'ss.example.com', port: 8388, config: { method: 'aes-256-gcm', password: 'ss-password' } } });
   assert.equal(ss.statusCode, 201, ss.body);
-  assert.equal(app.db.prepare('SELECT COUNT(*) AS count FROM observed_node_configs').get().count, 6);
+  const anytlsConfig = { password: 'anytls-password-123', sni: 'anytls.example.com', insecure: true, alpn: ['h2', 'http/1.1'], fingerprint: 'chrome', fp: 'chrome', tls: true, minIdleSession: 12 };
+  const anytls = await post({ deviceId: 'used-node-device-0001', node: { name: 'AnyTLS node', protocol: 'anytls', server: 'anytls.example.com', port: 443, config: anytlsConfig, shareLink: 'anytls://anytls-password-123@anytls.example.com:443?sni=anytls.example.com#AnyTLS' } });
+  assert.equal(anytls.statusCode, 201, anytls.body); assert.equal(anytls.json().protocol, 'anytls'); assert.equal(anytls.json().nodeKey, 'anytls.example.com:443');
+  const anytlsRow = app.db.prepare('SELECT * FROM observed_node_configs WHERE id = ?').get(anytls.json().id); assert.deepEqual(JSON.parse(anytlsRow.config_json), anytlsConfig); assert.equal(anytlsRow.share_link, 'anytls://anytls-password-123@anytls.example.com:443?sni=anytls.example.com#AnyTLS');
+  assert.equal(app.db.prepare('SELECT COUNT(*) AS count FROM observed_node_configs').get().count, 7);
   // 隐私/上报开关：后台关闭 → 公开配置 false → 上报 202 ignored 不入库（含畸形 body）；恢复后重新接收
   const admin = await login(app); const auth = bearer(admin);
   const disabled = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { usedNodeReportEnabled: false } }); assert.equal(disabled.statusCode, 200, disabled.body);
@@ -92,6 +96,7 @@ test('used-node 上报字段校验：deviceId/必填/协议白名单/长度/各�
     { deviceId: 'used-node-device-0001', node: { name: 'vmess', protocol: 'vmess', server: 'v.example.com', port: 443, config: { alterId: 0 } } },
     { deviceId: 'used-node-device-0001', node: { name: 'trojan', protocol: 'trojan', server: 't.example.com', port: 443, config: { sni: 't.example.com' } } },
     { deviceId: 'used-node-device-0001', node: { name: 'hy2', protocol: 'hysteria2', server: 'h.example.com', port: 443, config: { sni: 'h.example.com' } } },
+    { deviceId: 'used-node-device-0001', node: { name: 'anytls', protocol: 'anytls', server: 'a.example.com', port: 443, config: { sni: 'a.example.com', insecure: true, alpn: ['h2'] } } },
     { deviceId: 'used-node-device-0001', node: { name: 'ss', protocol: 'shadowsocks', server: 's.example.com', port: 443, config: { password: 'pw' } } },
     { deviceId: 'used-node-device-0001', node: { name: 'ss', protocol: 'shadowsocks', server: 's.example.com', port: 443, config: { method: 'aes-256-gcm' } } },
     { deviceId: 'used-node-device-0001', node: { ...payload().node, shareLink: 123 } }, { deviceId: 'used-node-device-0001', node: { ...payload().node, shareLink: 'vless://' + 'x'.repeat(8200) } },
@@ -144,4 +149,16 @@ test('observed 候选合并完整配置：configAvailable/protocol/config/shareL
   const deleted = await app.inject({ method: 'DELETE', url: `/api/nodes/${node.id}`, headers: auth }); assert.equal(deleted.statusCode, 204);
   const afterDelete = (await app.inject({ method: 'GET', url: '/api/nodes/observed?days=30', headers: auth })).json(); const bAfter = afterDelete.items.find((item) => item.nodeKey === 'trojan-merge.example.com:8443');
   assert.equal(bAfter.inLibrary, false); assert.equal(bAfter.configAvailable, true); assert.deepEqual(bAfter.config, configB);
+  // AnyTLS：完整配置上报 → 候选 configAvailable/protocol/config/shareLink → 管理员直接用上报配置创建平台节点并生成 anytls:// 分享链接
+  const configD = { password: 'anytls-secret-pw', sni: 'anytls-merge.example.com', insecure: true, alpn: ['h2', 'http/1.1'], fingerprint: 'chrome', tls: true };
+  const shareD = 'anytls://anytls-secret-pw@anytls-merge.example.com:443?sni=anytls-merge.example.com&insecure=1#AnyTLS_Reported';
+  const d1 = await postUsed({ deviceId: 'used-node-device-0104', node: { name: 'Reported AnyTLS D', protocol: 'anytls', server: 'anytls-merge.example.com', port: 443, config: configD, shareLink: shareD } }); assert.equal(d1.statusCode, 201, d1.body);
+  const observedD = (await app.inject({ method: 'GET', url: '/api/nodes/observed?days=30', headers: auth })).json().items.find((item) => item.nodeKey === 'anytls-merge.example.com:443');
+  assert.ok(observedD); assert.equal(observedD.configAvailable, true); assert.equal(observedD.protocol, 'anytls'); assert.deepEqual(observedD.config, configD); assert.equal(observedD.shareLink, shareD); assert.equal(observedD.nodeName, 'Reported AnyTLS D'); assert.equal(observedD.inLibrary, false);
+  const createdAnyTLS = await app.inject({ method: 'POST', url: '/api/nodes', headers: auth, payload: { name: observedD.nodeName, protocol: observedD.protocol, server: observedD.server, port: observedD.port, config: observedD.config, shareLink: null, enabled: false, isFree: false } });
+  assert.equal(createdAnyTLS.statusCode, 201, createdAnyTLS.body); const anytlsNode = createdAnyTLS.json().node;
+  assert.equal(anytlsNode.protocol, 'anytls'); assert.equal(anytlsNode.server, 'anytls-merge.example.com'); assert.equal(anytlsNode.port, 443); assert.deepEqual(anytlsNode.config, configD); assert.equal(anytlsNode.enabled, false); assert.equal(anytlsNode.isFree, false);
+  assert.ok(anytlsNode.shareLink.startsWith('anytls://anytls-secret-pw@anytls-merge.example.com:443?'), anytlsNode.shareLink); assert.ok(anytlsNode.shareLink.includes('sni=anytls-merge.example.com')); assert.ok(anytlsNode.shareLink.includes('insecure=1')); assert.ok(anytlsNode.shareLink.includes('fp=chrome')); assert.ok(anytlsNode.shareLink.includes('alpn=h2%2Chttp%2F1.1')); assert.ok(decodeURIComponent(anytlsNode.shareLink.split('#')[1]) === 'Reported AnyTLS D');
+  const freeAfterAnyTLS = await app.inject({ method: 'GET', url: '/api/free-nodes' }); assert.ok(!Buffer.from(freeAfterAnyTLS.body, 'base64').toString('utf8').includes('anytls-merge.example.com'));
+  const afterD = (await app.inject({ method: 'GET', url: '/api/nodes/observed?days=30', headers: auth })).json().items.find((item) => item.nodeKey === 'anytls-merge.example.com:443'); assert.equal(afterD.inLibrary, true); assert.equal(afterD.libraryNodeId, anytlsNode.id);
 });
