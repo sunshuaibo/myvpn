@@ -5,6 +5,7 @@ public enum ThroughputOutcome: Equatable, Sendable {
     case timeout
     case failed
     case httpError(Int)
+    case networkError(String)
     case unsupported(String)
     case cancelled
 
@@ -17,6 +18,32 @@ public enum ThroughputOutcome: Equatable, Sendable {
 /// 真实吞吐量测速：通过系统当前 VPN 隧道路由（libbox 已把流量转发到当前连接节点）访问后台配置的测速端点。
 /// 仅对当前已连接节点有效（未连接/其它节点由 UI 提示「请先连接该节点」——App 内临时启动第二个 libbox 核心不可行）。
 public enum SpeedTestService {
+
+    /// 将每次方向性失败的 URL、proxyPort、HTTP 状态、NSURLError domain/code/描述写入测速诊断（节点页「测速诊断」可读）。
+    static func recordDiagnostic(direction: String, url: URL, proxyPort: Int?, status: Int? = nil, error: Error? = nil, extra: String = "") {
+        var parts: [String] = [
+            "dir=\(direction)",
+            "url=\(url.absoluteString)",
+            "proxyPort=\(proxyPort.map(String.init) ?? "nil(direct)")",
+        ]
+        if let status { parts.append("http=\(status)") }
+        if let error {
+            let ns = error as NSError
+            parts.append("errorDomain=\(ns.domain)")
+            parts.append("errorCode=\(ns.code)")
+            parts.append("desc=\(error.localizedDescription)")
+            if let urlError = error as? URLError { parts.append("URLErrorCode=\(urlError.code.rawValue)") }
+        }
+        if !extra.isEmpty { parts.append(extra) }
+        let line = parts.joined(separator: " | ")
+        AppGroup.defaults.set(line, forKey: "vpn.speedTestCore.lastTestNote")
+        NSLog("[SpeedTestCore] %@", line)
+    }
+
+    static func networkErrorDetail(_ direction: String, _ error: Error) -> String {
+        let ns = error as NSError
+        return "\(direction) \(ns.domain) \(ns.code): \(error.localizedDescription)"
+    }
 
     public static func mbps(bytes: Int, seconds: TimeInterval) -> Double? {
         guard bytes > 0, seconds > 0 else { return nil }
@@ -56,21 +83,33 @@ public enum SpeedTestService {
         do {
             let (_, response) = try await session.upload(for: request, from: body)
             if proxyPort != nil { session.finishTasksAndInvalidate() }
-            guard let http = response as? HTTPURLResponse else { return .failed }
-            guard (200..<300).contains(http.statusCode) else { return .httpError(http.statusCode) }
+            guard let http = response as? HTTPURLResponse else {
+                recordDiagnostic(direction: "upload", url: url, proxyPort: proxyPort, extra: "non-http response")
+                return .failed
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                recordDiagnostic(direction: "upload", url: url, proxyPort: proxyPort, status: http.statusCode)
+                return .httpError(http.statusCode)
+            }
             let elapsed = max(Date().timeIntervalSince(start), 0.001)
-            return mbps(bytes: body.count, seconds: elapsed).map { .success($0) } ?? .failed
+            if let value = mbps(bytes: body.count, seconds: elapsed) {
+                recordDiagnostic(direction: "upload", url: url, proxyPort: proxyPort, status: http.statusCode, extra: String(format: "ok bytes=%d mbps=%.2f elapsed=%.3fs", body.count, value, elapsed))
+                return .success(value)
+            }
+            return .failed
         } catch is CancellationError {
             if proxyPort != nil { session.invalidateAndCancel() }
             return .cancelled
         } catch let error as URLError {
             if proxyPort != nil { session.invalidateAndCancel() }
             if error.code == .cancelled { return .cancelled }
+            recordDiagnostic(direction: "upload", url: url, proxyPort: proxyPort, error: error)
             if error.code == .timedOut { return .timeout }
-            return .failed
+            return .networkError(networkErrorDetail("upload", error))
         } catch {
             if proxyPort != nil { session.invalidateAndCancel() }
-            return .failed
+            recordDiagnostic(direction: "upload", url: url, proxyPort: proxyPort, error: error)
+            return .networkError(networkErrorDetail("upload", error))
         }
     }
 
@@ -155,6 +194,7 @@ private final class DownloadProbe: NSObject, URLSessionDataDelegate, @unchecked 
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            SpeedTestService.recordDiagnostic(direction: "download", url: url, proxyPort: proxyPort, status: http.statusCode)
             finish(.httpError(http.statusCode))
             completionHandler(.cancel)
         } else {
@@ -170,9 +210,11 @@ private final class DownloadProbe: NSObject, URLSessionDataDelegate, @unchecked 
             if received > 0 {
                 completeWithBytes()
             } else if let urlError = error as? URLError, urlError.code == .timedOut {
+                SpeedTestService.recordDiagnostic(direction: "download", url: url, proxyPort: proxyPort, error: error, extra: "timeout bytes=0")
                 finish(.timeout)
             } else {
-                finish(.failed)
+                SpeedTestService.recordDiagnostic(direction: "download", url: url, proxyPort: proxyPort, error: error, extra: "bytes=0")
+                finish(.networkError(SpeedTestService.networkErrorDetail("download", error)))
             }
         } else {
             completeWithBytes()
@@ -183,7 +225,10 @@ private final class DownloadProbe: NSObject, URLSessionDataDelegate, @unchecked 
         lock.lock()
         let received = bytes
         lock.unlock()
-        if received > 0 { completeWithBytes() } else { finish(.timeout) }
+        if received > 0 { completeWithBytes() } else {
+            SpeedTestService.recordDiagnostic(direction: "download", url: url, proxyPort: proxyPort, extra: "timer timeout bytes=0")
+            finish(.timeout)
+        }
     }
 
     private func completeWithBytes() {
@@ -192,6 +237,7 @@ private final class DownloadProbe: NSObject, URLSessionDataDelegate, @unchecked 
         let elapsed = max(Date().timeIntervalSince(start), 0.001)
         lock.unlock()
         if let value = SpeedTestService.mbps(bytes: received, seconds: elapsed) {
+            SpeedTestService.recordDiagnostic(direction: "download", url: url, proxyPort: proxyPort, extra: String(format: "ok bytes=%d mbps=%.2f elapsed=%.3fs", received, value, elapsed))
             finish(.success(value))
         } else {
             finish(.failed)

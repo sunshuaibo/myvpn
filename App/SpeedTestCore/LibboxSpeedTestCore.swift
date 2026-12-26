@@ -29,6 +29,22 @@ final class LibboxSpeedTestCore {
 
     func start(nodes: [ProxyNode]) async throws -> Endpoints {
         stop()
+        var lastError: Error?
+        for attempt in 1...2 {
+            do {
+                return try await startAttempt(nodes: nodes, attempt: attempt)
+            } catch {
+                if Task.isCancelled { break }
+                lastError = error
+                recordStartFailure(error)
+                stop()
+            }
+        }
+        throw lastError ?? NSError(domain: "MyVPNSpeedTestCore", code: 7, userInfo: [NSLocalizedDescriptionKey: "测速核心启动已取消"])
+    }
+
+    private func startAttempt(nodes: [ProxyNode], attempt: Int) async throws -> Endpoints {
+        stop()
         let base = Int.random(in: 22000...40000)
         inboundPort = base
         clashPort = base + 1
@@ -55,7 +71,7 @@ final class LibboxSpeedTestCore {
         try FileManager.default.createDirectory(atPath: workingPath, withIntermediateDirectories: true)
         let effectiveSocketLength = (basePath as NSString).appendingPathComponent("command.sock").utf8.count
         socketPathToClean = (basePath as NSString).appendingPathComponent("command.sock")
-        let diagnostic = "base=\(basePath) tmp=\(rawTmpPath) socketLen=\(effectiveSocketLength) tmpSocketLen=\(socketLength) inbound=\(inboundPort) clash=\(clashPort)"
+        let diagnostic = "attempt=\(attempt) base=\(basePath) tmp=\(rawTmpPath) socketLen=\(effectiveSocketLength) tmpSocketLen=\(socketLength) inbound=\(inboundPort) clash=\(clashPort)"
         AppGroup.defaults.set(diagnostic, forKey: "vpn.speedTestCore.lastStart")
         NSLog("[SpeedTestCore] %@", diagnostic)
         guard effectiveSocketLength < 104 else {
@@ -110,8 +126,14 @@ final class LibboxSpeedTestCore {
             stop()
             throw NSError(domain: "MyVPNSpeedTestCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "测速核心在 3 秒内未就绪（Clash API /proxies 无响应）"])
         }
-        AppGroup.defaults.set(diagnostic + " ready=1", forKey: "vpn.speedTestCore.lastStart")
-        NSLog("[SpeedTestCore] ready: %@", diagnostic)
+        // Clash API 就绪不代表 mixed 入站已监听：再对 127.0.0.1:inboundPort 做真实 TCP 自检。
+        let mixedReady = await probeTCP(port: inboundPort, timeout: 1.5)
+        let finalDiagnostic = diagnostic + " mixed=\(inboundPort) mixedReady=\(mixedReady ? 1 : 0) ready=1"
+        AppGroup.defaults.set(finalDiagnostic, forKey: "vpn.speedTestCore.lastStart")
+        NSLog("[SpeedTestCore] %@", finalDiagnostic)
+        guard mixedReady else {
+            throw NSError(domain: "MyVPNSpeedTestCore", code: 8, userInfo: [NSLocalizedDescriptionKey: "mixed 入站未监听（127.0.0.1:\(inboundPort) 连接失败）"])
+        }
         return Endpoints(inboundPort: inboundPort, clashPort: clashPort, secret: secret)
     }
 
@@ -187,6 +209,34 @@ final class LibboxSpeedTestCore {
             return (response as? HTTPURLResponse)?.statusCode == 200
         } catch {
             return false
+        }
+    }
+
+    /// 对本地 mixed 入站端口做真实 TCP 连接自检，区分「Clash API 已起但入站没监听」。
+    private func probeTCP(port: Int, timeout: TimeInterval) async -> Bool {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return false }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let connection = NWConnection(host: "127.0.0.1", port: nwPort, using: .tcp)
+            let lock = NSLock()
+            var finished = false
+            func finish(_ ok: Bool) {
+                lock.lock()
+                if finished { lock.unlock(); return }
+                finished = true
+                lock.unlock()
+                connection.stateUpdateHandler = nil
+                connection.cancel()
+                continuation.resume(returning: ok)
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: finish(true)
+                case .failed, .cancelled, .waiting: finish(false)
+                default: break
+                }
+            }
+            connection.start(queue: DispatchQueue.global(qos: .utility))
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) { finish(false) }
         }
     }
 }

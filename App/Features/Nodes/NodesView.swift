@@ -687,6 +687,7 @@ struct NodesView: View {
         if withThroughput {
             throughput[node.id] = .running
             throughputNotes[node.id] = nil
+            AppGroup.defaults.set("", forKey: "vpn.speedTestCore.lastTestNote")
         }
         speedTask = Task { @MainActor in
             let core = LibboxSpeedTestCore.shared
@@ -741,13 +742,15 @@ struct NodesView: View {
                     throughput[node.id] = .done(download: download, upload: upload)
                     let note = appText("测速核心不可用，已改为测当前已连接节点：") + error.localizedDescription
                     throughputNotes[node.id] = note
-                    AppGroup.defaults.set(note, forKey: "vpn.speedTestCore.lastTestNote")
+                    let detail = AppGroup.defaults.string(forKey: "vpn.speedTestCore.lastTestNote") ?? ""
+                    AppGroup.defaults.set(note + (detail.isEmpty ? "" : "\n" + detail), forKey: "vpn.speedTestCore.lastTestNote")
                 } else {
                     let reason = appText("无法启动测速核心：") + error.localizedDescription
                     throughput[node.id] = .done(download: .unsupported(reason), upload: nil)
                     let note = appText("该节点未处于当前已连接状态，无法回退；请查看「测速诊断」。")
                     throughputNotes[node.id] = note
-                    AppGroup.defaults.set(reason + "\n" + note, forKey: "vpn.speedTestCore.lastTestNote")
+                    let detail = AppGroup.defaults.string(forKey: "vpn.speedTestCore.lastTestNote") ?? ""
+                    AppGroup.defaults.set(reason + "\n" + note + (detail.isEmpty ? "" : "\n" + detail), forKey: "vpn.speedTestCore.lastTestNote")
                 }
             }
             guard !Task.isCancelled else { return }
@@ -839,7 +842,7 @@ struct NodesView: View {
     private func throughputColor(_ outcome: ThroughputOutcome) -> Color {
         switch outcome {
         case .success: return Theme.accent
-        case .timeout, .failed, .httpError: return Theme.danger
+        case .timeout, .failed, .httpError, .networkError: return Theme.danger
         case .unsupported, .cancelled: return Theme.textTertiary
         }
     }
@@ -854,6 +857,7 @@ struct NodesView: View {
                 case .timeout: text += appText(" ↑ 超时/不可达")
                 case .failed: text += appText(" ↑ 连接失败")
                 case .httpError(let code): text += " ↑ HTTP \(code)"
+                case .networkError(let detail): text += " ↑ " + detail
                 case .unsupported(let reason): text += " ↑ " + reason
                 case .cancelled: break
                 }
@@ -862,6 +866,7 @@ struct NodesView: View {
         case .timeout: return appText("↓ 超时/不可达")
         case .failed: return appText("↓ 连接失败")
         case .httpError(let code): return "HTTP \(code)"
+        case .networkError(let detail): return appText("↓ 连接失败：") + detail
         case .unsupported(let reason): return reason
         case .cancelled: return appText("已取消")
         }

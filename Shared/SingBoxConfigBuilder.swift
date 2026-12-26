@@ -148,7 +148,9 @@ public enum SingBoxConfigBuilder {
         let directOutbound: [String: Any] = ["type": "direct", "tag": "direct"]
         let route: [String: Any] = [
             "final": "proxy",
-            "auto_detect_interface": true,
+            // 临时核心运行在 App 普通进程（非 NetworkExtension/TUN），出站走系统默认 socket 路由；
+            // 不启用 auto_detect_interface，避免绑定默认接口（系统 VPN 开启时可能是 utun）导致拨号失败/回环。
+            "auto_detect_interface": false,
         ]
         let clashAPI: [String: Any] = [
             "external_controller": "127.0.0.1:\(clashPort)",
