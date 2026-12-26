@@ -993,6 +993,15 @@ $('#content').addEventListener('click', async (event) => {
     if (action === 'feedback-message-retry') { await retryFeedbackTextMessage(state.feedback.active, itemId); return; }
     if (action === 'feedback-types') { await openFeedbackTypes(); return; }
     if (action === 'refresh-feedback') { await loadFeedback(); return; }
+    if (action === 'feedback-clear-decrypt-cache') {
+      if (!await confirmAction('清除本地解密缓存', '将清除当前浏览器保存的全部 E2EE 已解密文本与附件明文缓存（IndexedDB + 内存），不影响服务器消息、管理员密钥与客户端缓存配置。确定清除？', '清除')) return;
+      const active = state.feedback.active;
+      const reopenId = active && !active._loading && !active._loadError && fbwIsE2ee(active.thread) ? active.thread.id : null;
+      const cleared = await fbwClearAllDecryptCache();
+      toast(`已清除本地解密缓存（文本 ${cleared.texts} 条、附件 ${cleared.attachments} 个）`);
+      if (reopenId) await openFeedbackThread(reopenId, { connect: false });
+      return;
+    }
     if (action === 'feedback-toggle-status') {
       const active = state.feedback.active; if (!active) return;
       if (active._loading) return;
@@ -1092,15 +1101,22 @@ $('#content').addEventListener('click', async (event) => {
 
 
 // ===== 问题反馈会话（反馈会话 · 客户支持工作台，WebSocket 实时） =====
-  state.feedback = { threads: [], activeId: null, active: null, socket: null, retryTimer: null, pingTimer: null, connecting: false, sending: false, conn: 'idle', typing: {}, pendingAttachment: null, attachmentBusy: null, cleanup: null, attachmentCache: new Map(), attachmentCacheBytes: 0 };
+  state.feedback = { threads: [], activeId: null, active: null, socket: null, retryTimer: null, pingTimer: null, connecting: false, sending: false, conn: 'idle', typing: {}, pendingAttachment: null, attachmentBusy: null, cleanup: null, attachmentCache: new Map(), attachmentCacheBytes: 0, textCache: new Map(), clientCacheDays: null };
 state.deviceListSearch = '';
 
 let fbwOpenSeq = 0;
 let fbwOpenAbortController = null;
 let fbwDecryptSeq = 0;
 const FBW_ATTACHMENT_TIMEOUT_MS = 20000;
-const FBW_ATTACHMENT_CACHE_MAX_BYTES = 64 * 1024 * 1024;
-const FBW_ATTACHMENT_CACHE_MAX_ITEMS = 20;
+const FBW_CACHE_DB_NAME = 'myvpn-admin-feedback-decrypt';
+const FBW_CACHE_DB_VERSION = 1;
+const FBW_CACHE_DEFAULT_ATTACHMENT_MB = 512;
+const FBW_CACHE_DEFAULT_ATTACHMENT_ITEMS = 100;
+const FBW_CACHE_DEFAULT_TEXT_ITEMS = 5000;
+const FBW_CACHE_MEMORY_ATTACHMENT_MB = 256;
+const FBW_CACHE_MAINTENANCE_INTERVAL_MS = 30 * 60 * 1000;
+let fbwCacheDbPromise = null;
+let fbwCacheMaintenanceTimer = null;
 const FBW_PLATFORM = { ios: 'iOS', android: 'Android' };
 
 function fbwPad(value) { return String(value).padStart(2, '0'); }
@@ -1223,8 +1239,10 @@ async function loadFeedbackCleanupInfo() {
 
 async function loadFeedback() {
   loadFeedbackCleanupInfo();
-  const data = await api('/admin/feedback/threads');
+  fbwEnsureCacheMaintenanceTimer();
+  const [data] = await Promise.all([api('/admin/feedback/threads'), fbwRunCacheMaintenance().catch(() => {})]);
   state.feedback.threads = data.items || [];
+  await fbwSyncCacheWithThreadList(state.feedback.threads).catch(() => {});
   if (state.feedback.activeId && !state.feedback.threads.some((row) => row.id === state.feedback.activeId)) state.feedback.activeId = null;
   if (!state.feedback.activeId && state.feedback.threads.length) state.feedback.activeId = state.feedback.threads[0].id;
   renderFeedbackThreads();
@@ -1455,6 +1473,7 @@ function renderFeedbackEmpty() {
 async function openFeedbackThread(id, options = {}) {
   const targetId = Number(id);
   if (!Number.isInteger(targetId) || targetId < 1) return;
+  const switchStart = performance.now();
   const seq = ++fbwOpenSeq;
   const switching = !state.feedback.active || Number(state.feedback.activeId) !== targetId;
   fbwAbortOpenThread();
@@ -1469,11 +1488,14 @@ async function openFeedbackThread(id, options = {}) {
     renderFeedbackThreads();
     renderFeedbackActive();
   }
-  let data;
+  let data; let tDetailMs = 0;
   try {
+    const detailStart = performance.now();
     data = await api(`/admin/feedback/threads/${targetId}`, { timeoutMs: 15000, signal: controller.signal });
+    tDetailMs = performance.now() - detailStart;
   } catch (error) {
     if (seq !== fbwOpenSeq || state.view !== 'feedback' || error?.code === 'ABORTED') return;
+    if (/反馈会话不存在/.test(error?.message || '')) { fbwPurgeThreadCache(targetId).catch(() => {}); state.feedback.threads = state.feedback.threads.filter((row) => Number(row.id) !== targetId); renderFeedbackThreads(); }
     if (state.feedback.active?._loading) { state.feedback.active._loading = false; state.feedback.active._loadError = error?.message || '加载会话失败'; renderFeedbackActive(); }
     toast(error?.message || '加载会话失败，请重试', 'error');
     return;
@@ -1486,9 +1508,16 @@ async function openFeedbackThread(id, options = {}) {
   if (fbwIsClosedThread(data.thread)) state.feedback.pendingAttachment = null;
   const isE2ee = (data.thread?.encryptionMode || 'server') === 'e2ee';
   data._e2ee = isE2ee ? { state: 'decrypting' } : { state: 'none' };
-  fbwHydrateAttachmentCache(data);
+  const hydrationStart = performance.now();
+  data._cacheInfo = isE2ee ? await fbwHydrateThreadCache(data).catch(() => ({ textHits: 0, attachmentHits: 0, textMisses: 0, attachmentMisses: 0 })) : null;
+  const hydrationMs = performance.now() - hydrationStart;
+  if (seq !== fbwOpenSeq || state.view !== 'feedback') return;
   const idx = state.feedback.threads.findIndex((row) => row.id === targetId); if (idx >= 0) state.feedback.threads[idx] = { ...data.thread, unreadAdmin: 0 };
+  const firstRenderStart = performance.now();
   renderFeedbackActive();
+  const firstRenderMs = performance.now() - firstRenderStart;
+  data._perf = { switchStart, tDetail: tDetailMs || 0, hydrationMs, textHits: Number(data._cacheInfo?.textHits || 0), attachmentHits: Number(data._cacheInfo?.attachmentHits || 0), textMisses: Number(data._cacheInfo?.textMisses || 0), attachmentMisses: Number(data._cacheInfo?.attachmentMisses || 0), firstRenderMs, lastRenderMs: firstRenderMs, decryptStartedAt: 0 };
+  if (!isE2ee) fbwPerfLog(data, 'complete');
   if (isE2ee) decryptFeedbackE2EE(targetId).catch(() => {});
   if (options.connect !== false) connectFeedbackSocket().catch(() => {});
 }
@@ -1496,6 +1525,7 @@ async function openFeedbackThread(id, options = {}) {
 async function loadFeedbackThreadsOnly() {
   const data = await api('/admin/feedback/threads'); state.feedback.threads = data.items || [];
   renderFeedbackThreads();
+  fbwSyncCacheWithThreadList(state.feedback.threads).catch(() => {});
 }
 
 async function connectFeedbackSocket() {
@@ -1710,18 +1740,18 @@ async function e2eeUnwrapThreadKey(active) {
     if (env) candidates.push({ entry, env });
   }
   if (!candidates.length) throw new E2eeError('no-envelope', '当前管理员密钥没有该会话的密钥信封');
-  let raw = null;
+  let raw = null; let matchedKeyId = null;
   for (const { entry, env } of candidates) {
     try {
       const privateKey = await crypto.subtle.importKey('jwk', entry.privateJwk, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
       const unwrapped = new Uint8Array(await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, unb64(env.ciphertext)));
       if (unwrapped.byteLength !== 32) throw new Error('会话密钥长度不是 256 位');
-      raw = unwrapped; break;
+      raw = unwrapped; matchedKeyId = Number(entry.id); break;
     } catch { /* 尝试私钥环里的下一把 */ }
   }
   if (!raw) throw new E2eeError('unwrap-failed', '会话密钥无法用本机私钥解开（密钥不匹配或本机私钥已损坏）');
   const key = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-  return { key, raw };
+  return { key, raw, keyId: matchedKeyId };
 }
 
 // 持有线程密钥的管理员为「后来新增且尚无信封的启用公钥」补发信封（服务端只增不改），让多管理员/密钥轮换后新密钥也能解密旧会话
@@ -1773,39 +1803,383 @@ function updateFeedbackE2eeAlert(active) {
   alert.hidden = false;
 }
 
-function fbwAttachmentCacheKey(threadId, msg) { return `${Number(threadId)}:${Number(msg?.id)}`; }
-
-function fbwHydrateAttachmentCache(active) {
-  const threadId = Number(active?.thread?.id);
-  for (const msg of active?.messages || []) {
-    if (!msg.attachmentEncrypted) continue;
-    const hit = state.feedback.attachmentCache.get(fbwAttachmentCacheKey(threadId, msg));
-    if (hit && (hit.state === 'ready' || hit.state === 'failed')) msg._attachment = hit;
-  }
+function fbwCacheCapacity() {
+  const read = (key, fallback) => { try { const value = Number(localStorage.getItem(key)); return Number.isFinite(value) && value > 0 ? value : fallback; } catch { return fallback; } };
+  const attachmentMB = Math.max(64, Math.min(4096, read('myvpn.feedbackCacheMaxMB', FBW_CACHE_DEFAULT_ATTACHMENT_MB)));
+  return {
+    memoryBytes: Math.min(attachmentMB, FBW_CACHE_MEMORY_ATTACHMENT_MB) * 1024 * 1024,
+    attachmentBytes: attachmentMB * 1024 * 1024,
+    attachmentItems: Math.max(20, Math.min(1000, Math.floor(read('myvpn.feedbackCacheMaxItems', FBW_CACHE_DEFAULT_ATTACHMENT_ITEMS)))),
+    textItems: Math.max(500, Math.min(50000, Math.floor(read('myvpn.feedbackCacheMaxTextItems', FBW_CACHE_DEFAULT_TEXT_ITEMS)))),
+  };
 }
 
-function fbwStoreAttachment(threadId, msg, att) {
+function fbwHashString(value) {
+  const text = String(value ?? '');
+  let h1 = 0x811c9dc5; let h2 = 0x9e3779b9;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ code, 2246822519) >>> 0;
+    h2 = ((h2 << 13) | (h2 >>> 19)) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}-${text.length}`;
+}
+function fbwTextFingerprint(msg) { return fbwHashString(`${msg?.ciphertext || ''}|${msg?.nonce || ''}`); }
+function fbwAttachmentFingerprint(msg) { return fbwHashString(`${msg?.attachmentNonce || ''}|${fbwAttachmentObjectKey(msg) || ''}`); }
+function fbwTextCacheKey(threadId, msg) { return `${Number(threadId)}:${Number(msg?.id)}:${fbwTextFingerprint(msg)}`; }
+function fbwAttachmentCacheKey(threadId, msg) { return `${Number(threadId)}:${Number(msg?.id)}:${fbwAttachmentFingerprint(msg)}`; }
+
+function fbwIdbRequest(request) {
+  return new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+}
+function fbwTxDone(tx) {
+  return new Promise((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted')); });
+}
+function fbwOpenCacheDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (fbwCacheDbPromise) return fbwCacheDbPromise;
+  fbwCacheDbPromise = new Promise((resolve, reject) => {
+    let request;
+    try { request = indexedDB.open(FBW_CACHE_DB_NAME, FBW_CACHE_DB_VERSION); } catch (error) { reject(error); return; }
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      const ensureStore = (name) => {
+        const store = db.objectStoreNames.contains(name) ? request.transaction.objectStore(name) : db.createObjectStore(name, { keyPath: 'key' });
+        for (const indexName of ['threadId', 'updatedAt', 'keyId']) if (!store.indexNames.contains(indexName)) store.createIndex(indexName, indexName, { unique: false });
+        return store;
+      };
+      ensureStore('texts'); ensureStore('attachments'); ensureStore('attachmentMeta');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('IndexedDB blocked'));
+  }).catch((error) => { console.warn('本地解密缓存 IndexedDB 不可用，仅使用内存缓存', error?.message || error); return null; });
+  return fbwCacheDbPromise;
+}
+
+function fbwReleaseAttachmentUrl(att) { if (att?.url) { try { URL.revokeObjectURL(att.url); } catch {} } }
+function fbwAttachmentUrlInUse(url) {
+  if (!url) return false;
+  for (const msg of state.feedback.active?.messages || []) if (msg._attachment?.url === url) return true;
+  return false;
+}
+function fbwStoreAttachmentMemory(threadId, msg, att) {
   if (!att || !['ready', 'failed'].includes(att.state)) return att;
-  const bytes = att.state === 'ready' ? Number(att.size || 0) : 0;
-  if (bytes > FBW_ATTACHMENT_CACHE_MAX_BYTES) return att;
+  const cap = fbwCacheCapacity();
   const key = fbwAttachmentCacheKey(threadId, msg);
   const existing = state.feedback.attachmentCache.get(key);
   if (existing) {
-    if (existing.url === att.url) return existing;
+    if (existing === att) { state.feedback.attachmentCache.delete(key); state.feedback.attachmentCache.set(key, att); return att; }
     state.feedback.attachmentCache.delete(key);
-    state.feedback.attachmentCacheBytes -= Number(existing.size || 0);
-    if (existing.url) { try { URL.revokeObjectURL(existing.url); } catch {} }
+    if (existing.state === 'ready') { state.feedback.attachmentCacheBytes -= Number(existing.size || 0); if (!fbwAttachmentUrlInUse(existing.url)) fbwReleaseAttachmentUrl(existing); }
   }
+  att.updatedAt = att.updatedAt || Date.now();
   state.feedback.attachmentCache.set(key, att);
-  state.feedback.attachmentCacheBytes += bytes;
-  while ((state.feedback.attachmentCacheBytes > FBW_ATTACHMENT_CACHE_MAX_BYTES || state.feedback.attachmentCache.size > FBW_ATTACHMENT_CACHE_MAX_ITEMS) && state.feedback.attachmentCache.size > 0) {
+  if (att.state === 'ready') state.feedback.attachmentCacheBytes += Number(att.size || 0);
+  while ((state.feedback.attachmentCacheBytes > cap.memoryBytes || state.feedback.attachmentCache.size > cap.attachmentItems) && state.feedback.attachmentCache.size > 0) {
     const [oldKey, oldAtt] = state.feedback.attachmentCache.entries().next().value;
-    if (oldKey === key && state.feedback.attachmentCache.size === 1) break;
+    if (oldKey === key) break;
     state.feedback.attachmentCache.delete(oldKey);
-    state.feedback.attachmentCacheBytes -= Number(oldAtt?.size || 0);
-    if (oldAtt?.url) { try { URL.revokeObjectURL(oldAtt.url); } catch {} }
+    if (oldAtt?.state === 'ready') { state.feedback.attachmentCacheBytes -= Number(oldAtt.size || 0); if (!fbwAttachmentUrlInUse(oldAtt.url)) fbwReleaseAttachmentUrl(oldAtt); }
   }
   return att;
+}
+
+async function fbwTouchAttachmentMeta(key) {
+  const db = await fbwOpenCacheDb(); if (!db) return;
+  try {
+    const tx = db.transaction('attachmentMeta', 'readwrite'); const store = tx.objectStore('attachmentMeta');
+    const request = store.get(key);
+    request.onsuccess = () => { const record = request.result; if (record) { record.updatedAt = Date.now(); store.put(record); } };
+    await fbwTxDone(tx);
+  } catch {}
+}
+
+async function fbwPrunePersistentAttachments() {
+  const db = await fbwOpenCacheDb(); if (!db) return;
+  const cap = fbwCacheCapacity();
+  try {
+    const entries = await fbwIdbRequest(db.transaction('attachmentMeta', 'readonly').objectStore('attachmentMeta').getAll());
+    let total = entries.reduce((sum, entry) => sum + Number(entry.size || 0), 0);
+    if (total <= cap.attachmentBytes && entries.length <= cap.attachmentItems) return;
+    const oldest = [...entries].sort((a, b) => Number(a.updatedAt || 0) - Number(b.updatedAt || 0));
+    const remove = [];
+    while (remove.length < oldest.length && (total > cap.attachmentBytes || entries.length - remove.length > cap.attachmentItems)) {
+      const entry = oldest[remove.length]; remove.push(entry); total -= Number(entry.size || 0);
+    }
+    const tx = db.transaction(['attachments', 'attachmentMeta'], 'readwrite');
+    const attachments = tx.objectStore('attachments'); const meta = tx.objectStore('attachmentMeta');
+    for (const entry of remove) { attachments.delete(entry.key); meta.delete(entry.key); }
+    await fbwTxDone(tx);
+  } catch (error) { console.warn('附件缓存 LRU 清理失败', error?.message || error); }
+}
+
+async function fbwPersistAttachment(threadId, msg, att, keyId) {
+  if (!att || att.state !== 'ready' || !att.blob) return;
+  const db = await fbwOpenCacheDb(); if (!db) return;
+  const cap = fbwCacheCapacity(); const bytes = Number(att.size || 0);
+  if (bytes > cap.attachmentBytes) return;
+  const key = fbwAttachmentCacheKey(threadId, msg); const now = Date.now();
+  const record = { key, threadId: Number(threadId), messageId: Number(msg.id), fingerprint: fbwAttachmentFingerprint(msg), keyId: keyId ?? null, name: att.name || '附件', mime: att.mime || '', type: att.type || msg.attachmentType || 'file', size: bytes, blob: att.blob, createdAt: now, updatedAt: now };
+  try {
+    const tx = db.transaction(['attachments', 'attachmentMeta'], 'readwrite');
+    tx.objectStore('attachments').put(record);
+    tx.objectStore('attachmentMeta').put({ key, threadId: record.threadId, keyId: record.keyId, size: bytes, updatedAt: now });
+    await fbwTxDone(tx);
+    att.persisted = true;
+    await fbwPrunePersistentAttachments();
+    await fbwPrunePersistentTexts();
+  } catch (error) { console.warn('附件缓存持久化失败（仍保留内存缓存）', error?.message || error); }
+}
+
+async function fbwPrunePersistentTexts() {
+  const db = await fbwOpenCacheDb(); if (!db) return;
+  const cap = fbwCacheCapacity();
+  try {
+    const count = await fbwIdbRequest(db.transaction('texts', 'readonly').objectStore('texts').count());
+    if (count <= cap.textItems) return;
+    let remove = count - cap.textItems;
+    const tx = db.transaction('texts', 'readwrite'); const store = tx.objectStore('texts');
+    const cursorRequest = store.index('updatedAt').openCursor();
+    cursorRequest.onsuccess = () => { const cursor = cursorRequest.result; if (!cursor || remove <= 0) return; store.delete(cursor.primaryKey); remove -= 1; cursor.continue(); };
+    await fbwTxDone(tx);
+  } catch (error) { console.warn('文本缓存 LRU 清理失败', error?.message || error); }
+}
+
+async function fbwPersistTextCache(key, record) {
+  const db = await fbwOpenCacheDb(); if (!db) return;
+  try {
+    const tx = db.transaction('texts', 'readwrite');
+    tx.objectStore('texts').put({ ...record, key });
+    await fbwTxDone(tx);
+    await fbwPrunePersistentTexts();
+  } catch (error) { console.warn('文本缓存持久化失败（仍保留内存缓存）', error?.message || error); }
+}
+
+function fbwStoreTextCache(threadId, msg, plaintext, keyId) {
+  if (typeof plaintext !== 'string') return;
+  const key = fbwTextCacheKey(threadId, msg); const now = Date.now();
+  const record = { key, threadId: Number(threadId), messageId: Number(msg.id), fingerprint: fbwTextFingerprint(msg), plaintext, keyId: keyId ?? null, createdAt: now, updatedAt: now };
+  state.feedback.textCache.set(key, record);
+  while (state.feedback.textCache.size > fbwCacheCapacity().textItems) {
+    const oldest = state.feedback.textCache.keys().next().value; if (oldest === undefined) break; state.feedback.textCache.delete(oldest);
+  }
+  fbwPersistTextCache(key, record).catch(() => {});
+}
+
+function fbwStoreAttachment(threadId, msg, att, keyId) {
+  if (!att || !['ready', 'failed'].includes(att.state)) return att;
+  if (att.state === 'ready') {
+    if (att.keyId === undefined && keyId !== undefined) att.keyId = keyId;
+    fbwStoreAttachmentMemory(threadId, msg, att);
+    if (!att.persisted && att.blob) fbwPersistAttachment(threadId, msg, att, att.keyId ?? keyId).catch(() => {});
+  } else {
+    fbwStoreAttachmentMemory(threadId, msg, att);
+  }
+  return att;
+}
+
+// 首次打开/刷新页面时加载持久缓存：文本命中直接设 body，附件命中从 IndexedDB Blob 生成 objectURL（不请求 OSS、不解密）
+async function fbwHydrateThreadCache(active) {
+  const result = { textHits: 0, attachmentHits: 0, textMisses: 0, attachmentMisses: 0 };
+  const threadId = Number(active?.thread?.id);
+  if (!active || !Number.isInteger(threadId) || !fbwIsE2ee(active.thread)) return result;
+  const ring = e2eeReadRing(); const envelopes = Array.isArray(active.envelopes) ? active.envelopes : [];
+  const hasCandidate = ring.some((entry) => envelopes.some((env) => Number(env.adminKeyId) === Number(entry.id)));
+  if (!hasCandidate) { await fbwPurgeThreadCache(threadId).catch(() => {}); return result; }
+  const db = await fbwOpenCacheDb();
+  for (const msg of active.messages || []) {
+    if (msg.ciphertext) {
+      const key = fbwTextCacheKey(threadId, msg);
+      const memory = state.feedback.textCache.get(key);
+      if (memory && typeof memory.plaintext === 'string') {
+        memory.updatedAt = Date.now(); state.feedback.textCache.delete(key); state.feedback.textCache.set(key, memory);
+        msg.body = memory.plaintext; msg._decrypted = true; msg._cacheHit = true; result.textHits += 1; continue;
+      }
+      if (db) {
+        try {
+          const record = await fbwIdbRequest(db.transaction('texts', 'readonly').objectStore('texts').get(key));
+          if (record && typeof record.plaintext === 'string') {
+            msg.body = record.plaintext; msg._decrypted = true; msg._cacheHit = true; result.textHits += 1;
+            state.feedback.textCache.set(key, { ...record, updatedAt: Date.now() }); continue;
+          }
+        } catch (error) { console.warn('读取文本缓存失败', error?.message || error); }
+      }
+      result.textMisses += 1;
+    }
+    if (msg.attachmentEncrypted) {
+      const key = fbwAttachmentCacheKey(threadId, msg);
+      let hit = state.feedback.attachmentCache.get(key);
+      if (hit && (hit.state === 'ready' || hit.state === 'failed')) {
+        hit.updatedAt = Date.now(); fbwStoreAttachmentMemory(threadId, msg, hit); msg._attachment = hit; msg._cacheHit = true; result.attachmentHits += 1; continue;
+      }
+      if (db) {
+        try {
+          const record = await fbwIdbRequest(db.transaction('attachments', 'readonly').objectStore('attachments').get(key));
+          if (record && record.blob instanceof Blob) {
+            const att = { state: 'ready', url: URL.createObjectURL(record.blob), blob: record.blob, name: record.name || '附件', mime: record.mime || '', type: record.type || msg.attachmentType || 'file', size: Number(record.size || record.blob.size || 0), keyId: record.keyId ?? null, persisted: true, updatedAt: Date.now() };
+            fbwStoreAttachmentMemory(threadId, msg, att); msg._attachment = att; msg._cacheHit = true; result.attachmentHits += 1;
+            fbwTouchAttachmentMeta(key).catch(() => {}); continue;
+          }
+        } catch (error) { console.warn('读取附件缓存失败', error?.message || error); }
+      }
+      result.attachmentMisses += 1;
+    }
+  }
+  return result;
+}
+
+async function fbwPurgeThreadCache(threadId) {
+  const tid = Number(threadId); if (!Number.isInteger(tid)) return { texts: 0, attachments: 0 };
+  let memoryTexts = 0; let memoryAttachments = 0;
+  for (const key of [...state.feedback.textCache.keys()]) if (key.startsWith(`${tid}:`)) { state.feedback.textCache.delete(key); memoryTexts += 1; }
+  for (const [key, att] of [...state.feedback.attachmentCache.entries()]) if (key.startsWith(`${tid}:`)) {
+    state.feedback.attachmentCache.delete(key);
+    if (att.state === 'ready') { state.feedback.attachmentCacheBytes -= Number(att.size || 0); fbwReleaseAttachmentUrl(att); }
+    memoryAttachments += 1;
+  }
+  let dbTexts = 0; let dbAttachments = 0;
+  const db = await fbwOpenCacheDb();
+  if (db) {
+    try {
+      const tx = db.transaction(['texts', 'attachments', 'attachmentMeta'], 'readwrite');
+      const deletesFor = (storeName, counterSetter) => {
+        const store = tx.objectStore(storeName);
+        const request = store.index('threadId').getAllKeys(IDBKeyRange.only(tid));
+        request.onsuccess = () => { for (const key of request.result || []) { store.delete(key); counterSetter(); } };
+      };
+      deletesFor('texts', () => { dbTexts += 1; });
+      deletesFor('attachments', () => { dbAttachments += 1; });
+      deletesFor('attachmentMeta', () => {});
+      await fbwTxDone(tx);
+    } catch (error) { console.warn('删除 thread 本地缓存失败', error?.message || error); }
+  }
+  return { texts: Math.max(memoryTexts, dbTexts), attachments: Math.max(memoryAttachments, dbAttachments) };
+}
+
+async function fbwPurgeCacheForKey(keyId) {
+  let memoryTexts = 0; let memoryAttachments = 0;
+  const id = Number(keyId);
+  for (const [key, record] of [...state.feedback.textCache.entries()]) if (Number(record.keyId) === id) { state.feedback.textCache.delete(key); memoryTexts += 1; }
+  for (const [key, att] of [...state.feedback.attachmentCache.entries()]) if (Number(att.keyId) === id) {
+    state.feedback.attachmentCache.delete(key);
+    if (att.state === 'ready') { state.feedback.attachmentCacheBytes -= Number(att.size || 0); if (!fbwAttachmentUrlInUse(att.url)) fbwReleaseAttachmentUrl(att); }
+    memoryAttachments += 1;
+  }
+  let dbTexts = 0; let dbAttachments = 0;
+  const db = await fbwOpenCacheDb();
+  if (db) {
+    try {
+      const tx = db.transaction(['texts', 'attachments', 'attachmentMeta'], 'readwrite');
+      const deletesFor = (storeName, counter) => {
+        const store = tx.objectStore(storeName);
+        const request = store.index('keyId').getAllKeys(IDBKeyRange.only(id));
+        request.onsuccess = () => { for (const key of request.result || []) { store.delete(key); if (counter) counter(); } };
+      };
+      deletesFor('texts', () => { dbTexts += 1; });
+      deletesFor('attachments', () => { dbAttachments += 1; });
+      deletesFor('attachmentMeta', null);
+      await fbwTxDone(tx);
+    } catch (error) { console.warn('清理密钥对应缓存失败', error?.message || error); }
+  }
+  return { texts: Math.max(memoryTexts, dbTexts), attachments: Math.max(memoryAttachments, dbAttachments) };
+}
+
+async function fbwClearAllDecryptCache() {
+  let memoryTexts = state.feedback.textCache.size; let memoryAttachments = state.feedback.attachmentCache.size;
+  for (const att of state.feedback.attachmentCache.values()) if (att.state === 'ready') fbwReleaseAttachmentUrl(att);
+  state.feedback.textCache.clear(); state.feedback.attachmentCache.clear(); state.feedback.attachmentCacheBytes = 0;
+  let texts = memoryTexts; let attachments = memoryAttachments;
+  const db = await fbwOpenCacheDb();
+  if (db) {
+    try {
+      const textCount = await fbwIdbRequest(db.transaction('texts', 'readonly').objectStore('texts').count());
+      const attCount = await fbwIdbRequest(db.transaction('attachments', 'readonly').objectStore('attachments').count());
+      const tx = db.transaction(['texts', 'attachments', 'attachmentMeta'], 'readwrite');
+      tx.objectStore('texts').clear(); tx.objectStore('attachments').clear(); tx.objectStore('attachmentMeta').clear();
+      await fbwTxDone(tx);
+      texts = textCount; attachments = attCount;
+    } catch (error) { console.warn('清空本地解密缓存失败', error?.message || error); }
+  }
+  return { texts, attachments };
+}
+
+async function fbwGetCachedThreadIds() {
+  const ids = new Set();
+  for (const key of state.feedback.attachmentCache.keys()) ids.add(Number(String(key).split(':')[0]));
+  for (const key of state.feedback.textCache.keys()) ids.add(Number(String(key).split(':')[0]));
+  const db = await fbwOpenCacheDb();
+  if (db) {
+    for (const storeName of ['texts', 'attachments']) {
+      try {
+        await new Promise((resolve, reject) => {
+          const request = db.transaction(storeName, 'readonly').objectStore(storeName).index('threadId').openKeyCursor();
+          request.onsuccess = () => { const cursor = request.result; if (!cursor) { resolve(); return; } ids.add(Number(cursor.key)); cursor.continue(); };
+          request.onerror = () => reject(request.error);
+        });
+      } catch {}
+    }
+  }
+  return [...ids].filter(Number.isFinite);
+}
+
+// 服务端列表已无该 thread（被清理删除）→ 立即清除该 thread 的文本与附件本地缓存
+async function fbwSyncCacheWithThreadList(threads) {
+  const alive = new Set((threads || []).map((row) => Number(row.id)));
+  const cached = await fbwGetCachedThreadIds();
+  for (const threadId of cached) if (!alive.has(threadId)) await fbwPurgeThreadCache(threadId);
+}
+
+async function fbwPruneDecryptCache() {
+  const days = Number(state.feedback.clientCacheDays);
+  if (!Number.isFinite(days) || days <= 0) return { days, pruned: false, texts: 0, attachments: 0 };
+  const cutoff = Date.now() - days * 86400000;
+  let texts = 0; let attachments = 0;
+  for (const [key, record] of [...state.feedback.textCache.entries()]) if (Number(record.updatedAt || 0) < cutoff) { state.feedback.textCache.delete(key); texts += 1; }
+  for (const [key, att] of [...state.feedback.attachmentCache.entries()]) if (Number(att.updatedAt || 0) < cutoff) {
+    state.feedback.attachmentCache.delete(key);
+    if (att.state === 'ready') { state.feedback.attachmentCacheBytes -= Number(att.size || 0); if (!fbwAttachmentUrlInUse(att.url)) fbwReleaseAttachmentUrl(att); }
+    attachments += 1;
+  }
+  const db = await fbwOpenCacheDb();
+  if (db) {
+    try {
+      const range = IDBKeyRange.upperBound(cutoff, true);
+      const tx = db.transaction(['texts', 'attachments', 'attachmentMeta'], 'readwrite');
+      const textStore = tx.objectStore('texts'); const attStore = tx.objectStore('attachments'); const metaStore = tx.objectStore('attachmentMeta');
+      const textCursor = textStore.index('updatedAt').openKeyCursor(range);
+      textCursor.onsuccess = () => { const cursor = textCursor.result; if (!cursor) return; textStore.delete(cursor.primaryKey); texts += 1; cursor.continue(); };
+      const attCursor = attStore.index('updatedAt').openKeyCursor(range);
+      attCursor.onsuccess = () => { const cursor = attCursor.result; if (!cursor) return; attStore.delete(cursor.primaryKey); metaStore.delete(cursor.primaryKey); attachments += 1; cursor.continue(); };
+      const metaCursor = metaStore.index('updatedAt').openKeyCursor(range);
+      metaCursor.onsuccess = () => { const cursor = metaCursor.result; if (!cursor) return; metaStore.delete(cursor.primaryKey); cursor.continue(); };
+      await fbwTxDone(tx);
+    } catch (error) { console.warn('按保留期清理本地解密缓存失败', error?.message || error); }
+  }
+  return { days, pruned: true, texts, attachments };
+}
+
+async function fbwLoadClientCachePolicy() {
+  try {
+    const config = await api('/client-config', { timeoutMs: 10000 });
+    const raw = config?.feedback?.feedbackClientCacheDays ?? config?.feedback?.clientCacheDays;
+    const days = Number(raw);
+    state.feedback.clientCacheDays = Number.isFinite(days) && days >= 0 ? Math.min(Math.floor(days), 3650) : 7;
+  } catch {
+    if (state.feedback.clientCacheDays === null || state.feedback.clientCacheDays === undefined) state.feedback.clientCacheDays = 7;
+  }
+  return state.feedback.clientCacheDays;
+}
+async function fbwRunCacheMaintenance() {
+  await fbwLoadClientCachePolicy();
+  await fbwPruneDecryptCache();
+  await fbwPrunePersistentAttachments();
+  await fbwPrunePersistentTexts();
+}
+function fbwEnsureCacheMaintenanceTimer() {
+  if (fbwCacheMaintenanceTimer) return;
+  fbwCacheMaintenanceTimer = setInterval(() => { if (state.view === 'feedback') fbwRunCacheMaintenance().catch(() => {}); }, FBW_CACHE_MAINTENANCE_INTERVAL_MS);
 }
 
 function fbwCancelActiveDecrypt() {
@@ -1877,8 +2251,9 @@ async function fbwDecryptEncryptedAttachment(msg, key, { signal, timeoutMs = FBW
   const att = fbwParseAttachmentBundle(plain);
   if (att.type !== msg.attachmentType) throw new Error('加密附件声明类型与解密内容不一致');
   const inlineSafe = (att.type === 'image' && FBW_ENCRYPTED_IMAGE_TYPES.has(att.mime)) || (att.type === 'video' && FBW_ENCRYPTED_VIDEO_TYPES.has(att.mime));
-  const objectUrl = URL.createObjectURL(new Blob([att.bytes], { type: inlineSafe ? att.mime : 'application/octet-stream' }));
-  return { state: 'ready', url: objectUrl, name: att.name, mime: att.mime, type: att.type, size: att.size };
+  const plainBlob = new Blob([att.bytes], { type: inlineSafe ? att.mime : 'application/octet-stream' });
+  const objectUrl = URL.createObjectURL(plainBlob);
+  return { state: 'ready', url: objectUrl, blob: plainBlob, name: att.name, mime: att.mime, type: att.type, size: att.size };
 }
 
 // 按每条消息/附件的实时状态汇总会话级状态；附件下载中不阻止文本显示，也不阻止已拿到线程密钥后的回复。
@@ -1908,6 +2283,36 @@ function fbwComputeE2eeSummary(active) {
   }
 }
 
+// 可观测性：每次切换缓存命中/解密/渲染耗时写入 console 与 window.__fbwPerfLogs
+function fbwPerfLog(active, stage, extra = {}) {
+  const perf = active?._perf;
+  if (!perf) return null;
+  const now = performance.now();
+  if (stage === 'text' || stage === 'error') perf.tDecryptText = now - Number(perf.decryptStartedAt || now);
+  if (stage === 'complete') perf.tAttachment = now - Number(perf.decryptStartedAt || now);
+  const totalText = (active.messages || []).filter((msg) => msg.ciphertext).length;
+  const totalAttachments = (active.messages || []).filter((msg) => msg.attachmentEncrypted).length;
+  const textHits = Number(perf.textHits || 0); const attachmentHits = Number(perf.attachmentHits || 0);
+  const textMisses = Number(perf.textMisses || 0); const attachmentMisses = Number(perf.attachmentMisses || 0);
+  const result = {
+    event: 'switch', stage, threadId: Number(active.thread?.id),
+    cacheHit: (textHits + attachmentHits) > 0 && textMisses === 0 && attachmentMisses === 0,
+    textCacheHit: `${textHits}/${totalText}`, attachmentCacheHit: `${attachmentHits}/${totalAttachments}`,
+    t_detail: Math.round(Number(perf.tDetail || 0)),
+    t_cache_hydrate: Math.round(Number(perf.hydrationMs || 0)),
+    t_decrypt_text: Math.round(Number(perf.tDecryptText || 0)),
+    t_attachment: Math.round(Number(perf.tAttachment || 0)),
+    t_render: Math.round(Number(perf.lastRenderMs || 0)),
+    t_render_first: Math.round(Number(perf.firstRenderMs || 0)),
+    t_switch: Math.round(now - Number(perf.switchStart || now)),
+    ...extra,
+  };
+  window.__fbwPerfLogs = window.__fbwPerfLogs || [];
+  window.__fbwPerfLogs.push(result); if (window.__fbwPerfLogs.length > 100) window.__fbwPerfLogs.shift();
+  console.info('[fbw-switch]', JSON.stringify(result));
+  return result;
+}
+
 async function decryptFeedbackE2EE(id, options = {}) {
   const active = state.feedback.active;
   if (!active || Number(active.thread?.id) !== Number(id)) return;
@@ -1915,21 +2320,25 @@ async function decryptFeedbackE2EE(id, options = {}) {
   fbwCancelActiveDecrypt();
   const seq = fbwDecryptSeq;
   const controller = new AbortController();
-  active._decrypt = { seq, controller, key: null };
+  active._decrypt = { seq, controller, key: null, keyId: null };
   active._decrypted = true;
   if (!fbwIsE2ee(active.thread)) { active._e2ee = { state: 'none' }; return; }
   const isCurrent = () => state.view === 'feedback' && state.feedback.active === active && active._decrypt?.seq === seq && !controller.signal.aborted;
+  if (active._perf) active._perf.decryptStartedAt = performance.now();
   // 重试/首次解密时重置未成功的条目为进行中；已成功的文本/缓存附件保留，避免重复下载
+  let resetChanged = false;
   for (const msg of active.messages || []) {
-    if (msg.ciphertext && !msg.body) delete msg._undecrypted;
+    if (msg.ciphertext && !msg.body && msg._undecrypted) { delete msg._undecrypted; resetChanged = true; }
     if (msg.attachmentEncrypted && msg._attachment?.state !== 'ready') {
       const cacheKey = fbwAttachmentCacheKey(active.thread.id, msg);
       const cached = state.feedback.attachmentCache.get(cacheKey);
-      if (options.retryFailed && cached?.state === 'failed') state.feedback.attachmentCache.delete(cacheKey);
-      msg._attachment = (!options.retryFailed && cached?.state === 'failed') ? cached : { state: 'decrypting' };
+      if (options.retryFailed && cached?.state === 'failed') { state.feedback.attachmentCache.delete(cacheKey); resetChanged = true; }
+      const nextAttachment = (!options.retryFailed && cached?.state === 'failed') ? cached : { state: 'decrypting' };
+      if (msg._attachment?.state !== nextAttachment.state) resetChanged = true;
+      msg._attachment = nextAttachment;
     }
   }
-  if (isCurrent()) renderFeedbackActive();
+  if (resetChanged && isCurrent()) renderFeedbackActive();
   try {
     let threadKey;
     try { threadKey = await e2eeUnwrapThreadKey(active); }
@@ -1937,34 +2346,47 @@ async function decryptFeedbackE2EE(id, options = {}) {
       if (!isCurrent()) return;
       const code = error instanceof E2eeError ? error.code : 'unwrap-failed';
       active._e2ee = { state: code === 'unwrap-failed' ? 'error' : 'no-key', reason: code, message: error?.message || '无法解密该会话' };
-      // 缺密钥/无信封：立即进入锁定态（可重试/管理密钥），绝不保留无限解密中
+      // 缺密钥/无信封/解不开：立即进入锁定态，同时清除该会话本地明文缓存，绝不显示无法验证密钥的缓存明文
+      fbwPurgeThreadCache(active.thread.id).catch(() => {});
       for (const msg of active.messages || []) {
-        if (msg.ciphertext && !msg.body) msg._undecrypted = true;
-        if (msg.attachmentEncrypted && msg._attachment?.state !== 'ready') msg._attachment = { state: 'failed', message: '会话密钥不可用，无法解密加密附件' };
+        if (msg.ciphertext) { msg.body = ''; delete msg._decrypted; delete msg._cacheHit; msg._undecrypted = true; }
+        if (msg.attachmentEncrypted) msg._attachment = { state: 'failed', message: '会话密钥不可用，无法解密加密附件' };
       }
       renderFeedbackActive();
+      fbwPerfLog(active, 'error', { error: code });
       return;
     }
     if (!isCurrent()) return;
     active._decrypt.key = threadKey.key;
+    active._decrypt.keyId = threadKey.keyId ?? null;
+    const decryptKeyId = active._decrypt.keyId;
     fbwBackfillEnvelopes(active, threadKey.raw, controller.signal).catch(() => {});
-    // 1) 先逐条独立解密文本消息（每条独立 try/catch），成功/失败立即可见
+    // 1) 先并行独立解密文本消息（每条独立 try/catch，互不阻塞），成功/失败立即可见
+    const textTasks = [];
     for (const msg of active.messages || []) {
       if (!msg.ciphertext) continue;
       if (msg.body) { msg._decrypted = true; continue; }
-      try {
-        const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(msg.nonce) }, threadKey.key, unb64(msg.ciphertext));
-        if (!isCurrent()) return;
-        msg.body = new TextDecoder().decode(plain); msg._decrypted = true; delete msg._undecrypted;
-      } catch {
-        if (!isCurrent()) return;
-        msg.body = ''; msg._undecrypted = true;
-      }
+      textTasks.push((async () => {
+        try {
+          const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(msg.nonce) }, threadKey.key, unb64(msg.ciphertext));
+          if (!isCurrent()) return;
+          const plaintext = new TextDecoder().decode(plain);
+          msg.body = plaintext; msg._decrypted = true; delete msg._undecrypted; msg._cacheHit = false;
+          fbwStoreTextCache(active.thread.id, msg, plaintext, decryptKeyId);
+        } catch {
+          if (!isCurrent()) return;
+          msg.body = ''; msg._undecrypted = true;
+        }
+      })());
     }
+    await Promise.all(textTasks);
     if (!isCurrent()) return;
     // 关键：不等附件下载，文本消息立即渲染；会话状态 ready/partial，回复不被附件阻塞
     fbwComputeE2eeSummary(active);
+    const textRenderStart = performance.now();
     renderFeedbackActive();
+    if (active._perf) active._perf.lastRenderMs = performance.now() - textRenderStart;
+    fbwPerfLog(active, 'text');
     // 2) 附件独立并行下载/解密：每条独立 try/catch + 20s 超时 + 可取消；完成/失败/超时逐个更新界面，不阻塞其它消息
     const tasks = [];
     for (const msg of active.messages || []) {
@@ -1975,25 +2397,28 @@ async function decryptFeedbackE2EE(id, options = {}) {
         try {
           const att = await fbwDecryptEncryptedAttachment(msg, threadKey.key, { signal: controller.signal, timeoutMs: FBW_ATTACHMENT_TIMEOUT_MS });
           if (!isCurrent()) { try { URL.revokeObjectURL(att.url); } catch {} return; }
-          fbwStoreAttachment(active.thread.id, msg, att);
+          fbwStoreAttachment(active.thread.id, msg, att, decryptKeyId);
           msg._attachment = att;
         } catch (error) {
           if (!isCurrent() || error?.code === 'ABORTED') return;
           msg._attachment = { state: 'failed', message: error?.message || '加密附件无法解密' };
           fbwStoreAttachment(active.thread.id, msg, msg._attachment);
         }
-        if (isCurrent()) { fbwComputeE2eeSummary(active); renderFeedbackActive(); }
+        if (isCurrent()) { fbwComputeE2eeSummary(active); const renderStart = performance.now(); renderFeedbackActive(); if (active._perf) active._perf.lastRenderMs = performance.now() - renderStart; }
       })());
     }
     await Promise.allSettled(tasks);
+    if (isCurrent()) fbwPerfLog(active, 'complete');
   } catch (error) {
     if (!isCurrent()) return;
+    fbwPurgeThreadCache(active.thread.id).catch(() => {});
     active._e2ee = { state: 'error', reason: 'unexpected', message: `解密会话时出现异常：${error?.message || '未知错误'}` };
     for (const msg of active.messages || []) {
       if (msg.ciphertext && !msg.body) msg._undecrypted = true;
-      if (msg.attachmentEncrypted && msg._attachment?.state !== 'ready') msg._attachment = { state: 'failed', message: '解密会话时出现异常，无法解密加密附件' };
+      if (msg.attachmentEncrypted) msg._attachment = { state: 'failed', message: '解密会话时出现异常，无法解密加密附件' };
     }
     renderFeedbackActive();
+    fbwPerfLog(active, 'error', { error: 'unexpected' });
   }
 }
 
@@ -2009,7 +2434,7 @@ async function retryFeedbackAttachment(active, msgId) {
   try {
     const att = await fbwDecryptEncryptedAttachment(msg, key, { signal, timeoutMs: FBW_ATTACHMENT_TIMEOUT_MS });
     if (!isCurrent()) { try { URL.revokeObjectURL(att.url); } catch {} return; }
-    fbwStoreAttachment(active.thread.id, msg, att); msg._attachment = att;
+    fbwStoreAttachment(active.thread.id, msg, att, active._decrypt?.keyId); msg._attachment = att;
   } catch (error) {
     if (!isCurrent() || error?.code === 'ABORTED') return;
     msg._attachment = { state: 'failed', message: error?.message || '加密附件无法解密' };
@@ -2030,7 +2455,9 @@ async function retryFeedbackTextMessage(active, msgId) {
   try {
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(msg.nonce) }, key, unb64(msg.ciphertext));
     if (!isCurrent()) return;
-    msg.body = new TextDecoder().decode(plain); msg._decrypted = true; delete msg._undecrypted;
+    const plaintext = new TextDecoder().decode(plain);
+    msg.body = plaintext; msg._decrypted = true; delete msg._undecrypted; msg._cacheHit = false;
+    fbwStoreTextCache(active.thread.id, msg, plaintext, active._decrypt?.keyId);
   } catch {
     if (!isCurrent()) return;
     msg.body = ''; msg._undecrypted = true;
@@ -2108,7 +2535,8 @@ async function openAdminE2eeModal() {
     button.disabled = true;
     try {
       await api(`/admin/feedback/e2ee/keys/${id}`, { method: 'DELETE' });
-      toast(`管理员密钥 #${id} 已吊销`);
+      const cleared = await fbwPurgeCacheForKey(id).catch(() => ({ texts: 0, attachments: 0 }));
+      toast(`管理员密钥 #${id} 已吊销，已清除对应本地解密缓存（文本 ${cleared.texts} 条、附件 ${cleared.attachments} 个）`);
       modal.close();
       openAdminE2eeModal().catch((error) => toast(error.message, 'error'));
     } catch (error) { button.disabled = false; toast(error.message, 'error'); }
@@ -2116,6 +2544,7 @@ async function openAdminE2eeModal() {
 }
 
 async function init() {
+  try { console.info('[myvpn-admin] build', document.querySelector('[data-testid="admin-build"]')?.textContent?.trim() || 'unknown'); } catch {}
   if (!state.accessToken || !state.refreshToken) { showLogin(); return; }
   try { const { user } = await api('/auth/me'); state.user = user; showShell(); }
   catch { if (!state.refreshToken) showLogin(); }
