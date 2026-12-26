@@ -168,24 +168,49 @@ final class SingBoxConfigBuilderTests: XCTestCase {
         XCTAssertTrue(dnsRules.contains { ($0["rule_set"] as? [String]) == [RuleSetInstaller.geositeCN] })
     }
 
-    func testPrivateNetworkUsesDirectRulesAndExcludedCIDRs() throws {
-        let config = try build(makeVLESSReality(), .rule, options(ipv6: true))
-        let route = try XCTUnwrap(config["route"] as? [String: Any])
-        let rules = try XCTUnwrap(route["rules"] as? [[String: Any]])
-        let privateRule = try XCTUnwrap(rules.first { ($0["ip_is_private"] as? Bool) == true })
-        XCTAssertEqual(privateRule["outbound"] as? String, "direct")
+    func testPrivateNetworkBypassDoesNotExcludeTunOrChangeDNSRules() throws {
+        // 全局模式（用户复现场景）+ 规则模式都验证：bypass 只影响 route ip_is_private→direct，
+        // 不再排除 TUN 自身 172.19.0.0/30 / DNS 网段，也不再添加 ip_is_private→dns-direct。
+        for mode in [RoutingMode.global, RoutingMode.rule] {
+            let on = try build(makeVLESSReality(), mode, options(ipv6: true, bypassPrivateNetwork: true))
+            let off = try build(makeVLESSReality(), mode, options(ipv6: true, bypassPrivateNetwork: false))
 
-        let inbounds = try XCTUnwrap(config["inbounds"] as? [[String: Any]])
-        let tun = try XCTUnwrap(inbounds.first)
-        let excluded = try XCTUnwrap(tun["route_exclude_address"] as? [String])
-        for cidr in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7", "fe80::/10"] {
-            XCTAssertTrue(excluded.contains(cidr), "私有网段排除列表缺少 \(cidr)")
+            let routeOn = try XCTUnwrap(on["route"] as? [String: Any])
+            let routeRulesOn = try XCTUnwrap(routeOn["rules"] as? [[String: Any]])
+            let privateRule = try XCTUnwrap(routeRulesOn.first { ($0["ip_is_private"] as? Bool) == true })
+            XCTAssertEqual(privateRule["outbound"] as? String, "direct")
+            XCTAssertTrue(routeRulesOn.contains { ($0["protocol"] as? String) == "dns" && ($0["action"] as? String) == "hijack-dns" })
+
+            let routeOff = try XCTUnwrap(off["route"] as? [String: Any])
+            let routeRulesOff = try XCTUnwrap(routeOff["rules"] as? [[String: Any]])
+            XCTAssertFalse(routeRulesOff.contains { ($0["ip_is_private"] as? Bool) == true })
+
+            let tunOn = try XCTUnwrap((on["inbounds"] as? [[String: Any]])?.first)
+            let tunOff = try XCTUnwrap((off["inbounds"] as? [[String: Any]])?.first)
+            XCTAssertNil(tunOn["route_exclude_address"], "开启 bypass 也不能排除 TUN 自身/DNS 网段")
+            XCTAssertNil(tunOff["route_exclude_address"])
+            XCTAssertEqual(tunOn["address"] as? [String], tunOff["address"] as? [String])
+            let tunAddresses = try XCTUnwrap(tunOn["address"] as? [String])
+            XCTAssertTrue(tunAddresses.contains("172.19.0.1/30"))
+
+            let dnsOn = try XCTUnwrap(on["dns"] as? [String: Any])
+            let dnsOff = try XCTUnwrap(off["dns"] as? [String: Any])
+            XCTAssertEqual(dnsOn["final"] as? String, "dns-remote", "全局/规则模式 DNS 最终解析必须走远程 DoH")
+            XCTAssertEqual(dnsOff["final"] as? String, "dns-remote")
+            let rulesOn = try XCTUnwrap(dnsOn["rules"] as? [[String: Any]])
+            let rulesOff = try XCTUnwrap(dnsOff["rules"] as? [[String: Any]])
+            XCTAssertEqual(rulesOn.count, rulesOff.count, "bypass 开关不能改变 DNS 规则数量")
+            let dataOn = try JSONSerialization.data(withJSONObject: rulesOn, options: [.sortedKeys])
+            let dataOff = try JSONSerialization.data(withJSONObject: rulesOff, options: [.sortedKeys])
+            XCTAssertEqual(dataOn, dataOff, "bypass=true/false 的 DNS rules 必须完全一致")
+            XCTAssertFalse(rulesOn.contains { ($0["ip_is_private"] as? Bool) == true }, "不得再有 ip_is_private→dns-direct")
+            XCTAssertTrue(rulesOn.contains { ($0["domain"] as? [String]) == ["vpn.sunshuaibo.online"] && ($0["server"] as? String) == "dns-direct" })
+
+            let servers = try XCTUnwrap(dnsOn["servers"] as? [[String: Any]])
+            let remote = try XCTUnwrap(servers.first { ($0["tag"] as? String) == "dns-remote" })
+            XCTAssertEqual(remote["type"] as? String, "https")
+            XCTAssertEqual(remote["detour"] as? String, "proxy", "DoH 必须经代理出站")
         }
-
-        let dns = try XCTUnwrap(config["dns"] as? [String: Any])
-        let dnsRules = try XCTUnwrap(dns["rules"] as? [[String: Any]])
-        let privateDNSRule = try XCTUnwrap(dnsRules.first { ($0["ip_is_private"] as? Bool) == true })
-        XCTAssertEqual(privateDNSRule["server"] as? String, "dns-direct")
     }
 
     func testPrivateNetworkBypassCanBeDisabled() throws {

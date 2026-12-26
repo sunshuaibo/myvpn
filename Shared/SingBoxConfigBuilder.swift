@@ -78,10 +78,10 @@ public enum SingBoxConfigBuilder {
             "strict_route": false,
             "stack": "gvisor",
         ]
-        if options.bypassPrivateNetwork {
-            // 让 sing-box 不劫持私有网段，交由系统直连
-            tun["route_exclude_address"] = privateCIDRs(enableIPv6: options.enableIPv6)
-        }
+        // 不再设置 tun.route_exclude_address：TUN 地址/DNS 虚拟网段位于 172.19.0.0/30，
+        // 若排除 172.16.0.0/12 或 192.168.0.0/16，iOS 发往 VPN DNS 与本地网络的查询会绕过 TUN，
+        // 回退到路由器/运营商 DHCP DNS 造成泄漏。bypassPrivateNetwork 仅通过 route 规则
+        // ip_is_private → direct 直连私有目标 IP，不改变 DNS 走向。
         root["inbounds"] = [tun]
 
         root["outbounds"] = [
@@ -205,9 +205,7 @@ public enum SingBoxConfigBuilder {
             rules.append(["domain_suffix": chinaDomainSuffixes, "server": "dns-direct"])
         }
         rules.append(["domain": ["vpn.sunshuaibo.online"], "server": "dns-direct"])
-        if options.bypassPrivateNetwork {
-            rules.append(["ip_is_private": true, "server": "dns-direct"])
-        }
+        // 注意：bypassPrivateNetwork 绝不能改变 DNS 规则（旧 ip_is_private → dns-direct 会在全局模式泄漏国内 DNS）。
 
         var dns: [String: Any] = [
             "servers": [remote, direct],
@@ -295,27 +293,6 @@ public enum SingBoxConfigBuilder {
             addresses.append("fdfe:dcba:9876::1/126")
         }
         return addresses
-    }
-
-    private static func privateCIDRs(enableIPv6: Bool) -> [String] {
-        var cidrs = [
-            "10.0.0.0/8",
-            "100.64.0.0/10",
-            "127.0.0.0/8",
-            "169.254.0.0/16",
-            "172.16.0.0/12",
-            "192.168.0.0/16",
-            "224.0.0.0/4",
-            "255.255.255.255/32",
-        ]
-        if enableIPv6 {
-            cidrs.append(contentsOf: [
-                "::1/128",
-                "fc00::/7",
-                "fe80::/10",
-            ])
-        }
-        return cidrs
     }
 
     // MARK: - Outbound
