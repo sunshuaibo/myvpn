@@ -90,18 +90,26 @@ function formatFullDate(value) {
   return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(date);
 }
 
+function formatClock(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+}
+
 // 设备列表「软件状态 / VPN 状态」：离线显示最后离线时间（显式上报/超时估算），在线保留历史上次离线；悬停显示完整时间与来源。
 function deviceStatusCell(online, onlineLabel, offlineAt, source, estimated) {
+  const clockAt = offlineAt ? formatClock(offlineAt) : '';
   const shortAt = offlineAt ? formatDate(offlineAt, true) : '';
   const fullAt = offlineAt ? formatFullDate(offlineAt) : '';
   const sourceLabel = estimated || source === 'timeout' ? '超时估算（最后心跳 + 有效超时）' : (source === 'explicit' ? '即时上报' : '');
   const tip = fullAt ? `${fullAt}${sourceLabel ? ` · ${sourceLabel}` : ''}` : '';
   if (online) {
-    return `<span class="chip">${esc(onlineLabel)}</span>${offlineAt ? `<div class="cell-sub" title="${esc(tip)}">上次离线 ${esc(shortAt)}${estimated ? '（估算）' : ''}</div>` : ''}`;
+    return `<span class="chip" style="white-space:nowrap">${esc(onlineLabel)}</span>${offlineAt ? `<div class="cell-sub" title="${esc(tip)}">上次离线 ${esc(shortAt)}${estimated ? '（估算）' : ''}</div>` : ''}`;
   }
-  if (!offlineAt) return '<span class="chip">离线</span>';
+  if (!offlineAt) return '<span class="chip" style="white-space:nowrap">离线</span>';
   const shortSource = estimated || source === 'timeout' ? '超时估算' : (source === 'explicit' ? '即时上报' : '');
-  return `<span class="chip">离线 · 最后 ${esc(shortAt)}</span><div class="cell-sub" title="${esc(tip)}">${esc(shortSource || '离线')}</div>`;
+  return `<span class="chip" style="white-space:nowrap">离线 · 最后 ${esc(clockAt)}</span><div class="cell-sub" title="${esc(tip)}">${esc(shortSource || '离线')}</div>`;
 }
 
 function formatBytes(value) {
