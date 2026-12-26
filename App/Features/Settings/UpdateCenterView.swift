@@ -90,6 +90,24 @@ struct UpdateCenterView: View {
         .onReceive(NotificationCenter.default.publisher(for: .triggerUpdateCheck)) { _ in
             check()
         }
+#if DEBUG
+        // UI 测试演示（仅 Debug + -uiTesting + MYVPN_UITEST_UPDATE_DEMO=latest）：走与真实检查相同的展示逻辑，
+        // 不访问网络；用于截图/断言“已是最新版时不展开更新说明、不显示下载按钮”。
+        .onAppear {
+            guard isUITestingBypass(), latest == nil, message == nil,
+                  ProcessInfo.processInfo.environment["MYVPN_UITEST_UPDATE_DEMO"] == "latest" else { return }
+            applyCheckResult(PatchMetadata(
+                version: currentVersion,
+                url: ServiceEndpoint.releasesPage,
+                sha256: "",
+                size: nil,
+                notes: "已知限制：本机无真机测试媒体预览交互。",
+                channel: "stable",
+                kind: "ipa",
+                minAppVersion: nil
+            ))
+        }
+#endif
     }
 
     private func savePreferences() {
@@ -109,34 +127,37 @@ struct UpdateCenterView: View {
                     channel: channel,
                     currentVersion: currentVersion
                 )
-                if result.isConfig {
-                    if UpdateService.shouldOffer(result,
-                                                 currentVersion: currentVersion,
-                                                 lastAppliedConfig: lastApplied) {
-                        latest = result
-                        message = "发现配置补丁 v\(result.version)"
-                    } else {
-                        latest = nil
-                        message = "当前配置补丁已经应用"
-                    }
-                } else {
-                    // 安装包：始终展示最近一个含 IPA 的 iOS release（即使当前测试版号已不小于它），
-                    // 绝不展示 Android-only release；有更新版本时提示发现新版本。
-                    latest = result
-                    if UpdateService.shouldOffer(result,
-                                                 currentVersion: currentVersion,
-                                                 lastAppliedConfig: lastApplied) {
-                        message = "发现新版本 v\(result.version)"
-                    } else {
-                        message = "当前已是最新版本 v\(currentVersion)"
-                    }
-                }
+                applyCheckResult(result)
             } catch {
                 latest = nil
                 isError = true
                 message = error.localizedDescription
             }
             isChecking = false
+        }
+    }
+
+    /// 检查结果展示：只有确实有可安装的新版本时才展开 release 说明与下载按钮；
+    /// 已是最新版本时只显示「当前已是最新版本 vX.Y.Z」，不展开 notes、不显示「下载更新包」。
+    private func applyCheckResult(_ result: PatchMetadata) {
+        if result.isConfig {
+            if UpdateService.shouldOffer(result,
+                                         currentVersion: currentVersion,
+                                         lastAppliedConfig: lastApplied) {
+                latest = result
+                message = "发现配置补丁 v\(result.version)"
+            } else {
+                latest = nil
+                message = "当前配置补丁已经应用"
+            }
+        } else if UpdateService.shouldOffer(result,
+                                            currentVersion: currentVersion,
+                                            lastAppliedConfig: lastApplied) {
+            latest = result
+            message = "发现新版本 v\(result.version)"
+        } else {
+            latest = nil
+            message = "当前已是最新版本 v\(currentVersion)"
         }
     }
 

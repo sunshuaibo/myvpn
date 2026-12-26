@@ -321,4 +321,28 @@ final class MyVPUITests: XCTestCase {
         sleep(1)
         attachScreenshot(named: "feedback-thread-list-user-closed")
     }
+
+    // 1.0.45：检查更新结果为“已是最新版本”时，只显示提示与 GitHub Releases 入口，
+    // 不展开 release notes、不显示版本卡片/下载更新包按钮（Debug 演示走同一个 applyCheckResult 逻辑，不访问网络）。
+    func testSettingsUpdateCenterLatestDoesNotExpandNotes() {
+        app.launchEnvironment["MYVPN_UITEST_SEED"] = "1"
+        app.launchEnvironment["MYVPN_UITEST_UPDATE_DEMO"] = "latest"
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["设置"].waitForExistence(timeout: 30))
+        app.tabBars.buttons["设置"].tap()
+        let latestMessage = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "当前已是最新版本 v1.0.45")).firstMatch
+        var scrolls = 0
+        while !latestMessage.exists && scrolls < 9 {
+            app.swipeUp()
+            scrolls += 1
+            _ = latestMessage.waitForExistence(timeout: 1)
+        }
+        XCTAssertTrue(latestMessage.waitForExistence(timeout: 5), "检查更新已是最新状态未显示当前版本提示")
+        XCTAssertFalse(app.staticTexts["已知限制：本机无真机测试媒体预览交互。"].exists, "已是最新版不应展开更新说明")
+        XCTAssertFalse(app.buttons["下载更新包"].exists, "已是最新版不应显示下载更新包按钮")
+        XCTAssertFalse(app.staticTexts["v1.0.45"].exists, "已是最新版不应展开版本卡片")
+        XCTAssertTrue(app.buttons["GitHub Releases"].exists || app.staticTexts["GitHub Releases"].exists, "缺少 GitHub Releases 入口")
+        sleep(1)
+        attachScreenshot(named: "settings-update-latest")
+    }
 }
