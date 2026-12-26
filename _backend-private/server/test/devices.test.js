@@ -113,3 +113,96 @@ test('VPN 在线安全余量：有效阈值=max(onlineTimeoutSeconds, vpnHeartbe
   stats = await live();
   assert.equal(stats.vpnOnline, 0); assert.equal(await nodeOnline(), 0); assert.equal(await feedbackDeviceOnline(), false);
 });
+
+test('显式下线即时生效：vpnExplicitOff/appExplicitOff 立即清时间戳；普通 vpnConnected:false / appForeground:false 不清；无信号仍按有效阈值超时', async (t) => {
+  const { app } = await createTestContext(t);
+  const admin = await login(app);
+  const auth = bearer(admin);
+  const deviceId = 'device-explicit-off-0001';
+  const post = (payload) => app.inject({ method: 'POST', url: '/api/telemetry/device', payload: { deviceId, platform: 'android', appVersion: '1.0.49', deviceModel: 'Explicit Off Phone', deviceName: '初始设备名', ...payload } });
+  const row = () => app.db.prepare('SELECT * FROM client_devices WHERE device_id = ?').get(deviceId);
+  const item = async () => { const res = await app.inject({ method: 'GET', url: '/api/admin/devices', headers: auth }); assert.equal(res.statusCode, 200, res.body); return res.json().items.find((d) => d.deviceId === deviceId); };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // 初始：VPN + App 都在线
+  let res = await post({ appForeground: true, vpnConnected: true, nodeKey: 'hk.example.com:443', nodeName: '香港 VLESS' });
+  assert.equal(res.statusCode, 201, res.body);
+  let r = row();
+  assert.equal(r.vpn_connected, 1); assert.ok(r.last_vpn_at); assert.ok(r.last_app_at);
+  const firstVpnAt = r.last_vpn_at;
+  let d = await item();
+  assert.equal(d.vpnOnline, true); assert.equal(d.softwareOnline, true); assert.equal(d.nodeName, '香港 VLESS');
+
+  // 1) 普通 vpnConnected:false（iOS 前台 App 心跳）不得清 last_vpn_at / vpn_connected；普通 appForeground:false 不得清 last_app_at
+  await wait(10);
+  res = await post({ appForeground: true, vpnConnected: false });
+  assert.equal(res.statusCode, 201, res.body);
+  r = row();
+  assert.equal(r.last_vpn_at, firstVpnAt, '普通 vpnConnected:false 不得清 last_vpn_at');
+  assert.equal(r.vpn_connected, 1, '普通 vpnConnected:false 不得把 vpn_connected 置 0');
+  assert.notEqual(r.last_app_at, null);
+  const secondAppAt = r.last_app_at;
+  d = await item();
+  assert.equal(d.vpnOnline, true, 'iOS 前台 App 心跳 vpnConnected:false 时 VPN 仍在线'); assert.equal(d.softwareOnline, true);
+  await wait(10);
+  res = await post({ appForeground: false, vpnConnected: false });
+  assert.equal(res.statusCode, 201, res.body);
+  r = row();
+  assert.equal(r.last_vpn_at, firstVpnAt, '普通 vpnConnected:false 仍不得清 last_vpn_at');
+  assert.equal(r.last_app_at, secondAppAt, '普通 appForeground:false 不得清 last_app_at');
+  assert.equal(r.vpn_connected, 1);
+  d = await item();
+  assert.equal(d.vpnOnline, true); assert.equal(d.softwareOnline, true);
+
+  // 2) vpnExplicitOff=true：立即清 last_vpn_at → NULL、vpn_connected=0；App 在线状态不受影响
+  res = await post({ appForeground: true, vpnConnected: false, vpnExplicitOff: true });
+  assert.equal(res.statusCode, 201, res.body);
+  r = row();
+  assert.equal(r.last_vpn_at, null, 'vpnExplicitOff 立即把 last_vpn_at 置 NULL');
+  assert.equal(r.vpn_connected, 0, 'vpnExplicitOff 立即把 vpn_connected 置 0');
+  assert.notEqual(r.last_app_at, null, '未传 appExplicitOff 时 last_app_at 保持/正常更新');
+  d = await item();
+  assert.equal(d.vpnOnline, false, '显式 VPN 下线立即生效'); assert.equal(d.softwareOnline, true); assert.equal(d.nodeName, ''); assert.equal(d.nodeKey, '');
+  // 普通 vpnConnected:true 重新连接：立即恢复在线
+  res = await post({ appForeground: true, vpnConnected: true, nodeKey: 'hk.example.com:443', nodeName: '香港 VLESS' });
+  assert.equal(res.statusCode, 201, res.body);
+  r = row(); assert.ok(r.last_vpn_at); assert.equal(r.vpn_connected, 1);
+  d = await item(); assert.equal(d.vpnOnline, true); assert.equal(d.nodeName, '香港 VLESS');
+  const vpnAt = r.last_vpn_at;
+
+  // 3) appExplicitOff=true 且同时 appForeground:true：显式下线优先，立即清 last_app_at；VPN 在线不受影响
+  await wait(10);
+  res = await post({ appForeground: true, vpnConnected: false, appExplicitOff: true });
+  assert.equal(res.statusCode, 201, res.body);
+  r = row();
+  assert.equal(r.last_app_at, null, 'appExplicitOff 立即把 last_app_at 置 NULL（即使同时带 appForeground:true）');
+  assert.equal(r.last_vpn_at, vpnAt, '未传 vpnExplicitOff 时 last_vpn_at 不变');
+  assert.equal(r.vpn_connected, 1);
+  d = await item(); assert.equal(d.softwareOnline, false, '显式 App 离线立即生效'); assert.equal(d.vpnOnline, true);
+  // 正常 appForeground:true 心跳恢复软件在线（普通 vpnConnected:false 仍不影响 VPN）
+  res = await post({ appForeground: true, vpnConnected: false });
+  assert.equal(res.statusCode, 201, res.body);
+  r = row(); assert.ok(r.last_app_at); assert.equal(r.last_vpn_at, vpnAt);
+  d = await item(); assert.equal(d.softwareOnline, true); assert.equal(d.vpnOnline, true);
+
+  // 4) 两个显式标记同时为 true（即使同时带 vpnConnected:true/appForeground:true，显式下线优先）；其它字段照常更新
+  res = await post({ appForeground: true, vpnConnected: true, vpnExplicitOff: true, appExplicitOff: true, appVersion: '1.0.50', deviceModel: 'Explicit Off Phone v2', deviceName: '更新后的设备名', nodeKey: 'hk.example.com:443', nodeName: '香港 VLESS', uploadBytes: 1234, downloadBytes: 5678 });
+  assert.equal(res.statusCode, 201, res.body);
+  r = row();
+  assert.equal(r.last_vpn_at, null); assert.equal(r.last_app_at, null); assert.equal(r.vpn_connected, 0);
+  assert.equal(r.app_version, '1.0.50'); assert.equal(r.device_model, 'Explicit Off Phone v2'); assert.equal(r.device_name, '更新后的设备名');
+  assert.equal(r.last_upload_bytes, 1234); assert.equal(r.last_download_bytes, 5678); assert.ok(r.last_seen_at);
+  d = await item(); assert.equal(d.vpnOnline, false); assert.equal(d.softwareOnline, false);
+
+  // 5) 无信号超时兜底不变：重新上线后不再发心跳，超过有效阈值后自动离线
+  res = await post({ appForeground: true, vpnConnected: true, nodeKey: 'hk.example.com:443', nodeName: '香港 VLESS' });
+  assert.equal(res.statusCode, 201, res.body);
+  d = await item(); assert.equal(d.vpnOnline, true); assert.equal(d.softwareOnline, true);
+  const isoAgo = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
+  // 默认 onlineTimeoutSeconds=60、vpnHeartbeatIntervalSeconds=15 → VPN 有效阈值 60s；App 心跳 30s、阈值 60s
+  app.db.prepare('UPDATE client_devices SET last_vpn_at = ?, last_app_at = ? WHERE device_id = ?').run(isoAgo(70), isoAgo(70), deviceId);
+  d = await item();
+  assert.equal(d.vpnOnline, false, '无信号 70s > 有效阈值 60s → 自动离线');
+  assert.equal(d.softwareOnline, false, '无信号 70s > onlineTimeoutSeconds 60s → 软件离线');
+  assert.equal(row().vpn_connected, 1, '超时离线不改写 vpn_connected 列（显示统一基于可靠时间戳阈值）');
+});

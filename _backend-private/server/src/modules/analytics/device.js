@@ -29,8 +29,13 @@ export async function publicDeviceRoutes(app) {
     const lastIp = text(request.ip, 64);
     const nodeName = text(body.nodeName, 255) || null;
     const appForeground = body.appForeground === true;
+    // 显式下线标记：只有客户端明确告知“VPN 已断开”/“App 已离开前台”才立即清时间戳；
+    // 普通 vpnConnected:false / appForeground:false 可能只是 App 前台心跳或省略字段，不能当作下线。
+    const vpnExplicitOff = body.vpnExplicitOff === true;
+    const appExplicitOff = body.appExplicitOff === true;
+    const appActive = appForeground && !appExplicitOff;
     const isPlaceholderNode = Boolean((nodeName && nodeName.includes('请升级到最新版')) || (nodeKey && /^127\.0\.0\.1:1(?:$|[/?#])/.test(nodeKey)));
-    const vpnConnected = body.vpnConnected === true && !isPlaceholderNode;
+    const vpnConnected = body.vpnConnected === true && !isPlaceholderNode && !vpnExplicitOff;
     const sessionSeconds = Math.min(number(body.sessionSeconds), 86400);
     const uploadBytes = Math.min(number(body.uploadBytes), 9_000_000_000_000);
     const downloadBytes = Math.min(number(body.downloadBytes), 9_000_000_000_000);
@@ -51,11 +56,11 @@ export async function publicDeviceRoutes(app) {
         platform = excluded.platform,
         app_version = excluded.app_version,
         last_seen_at = excluded.last_seen_at,
-        last_app_at = COALESCE(excluded.last_app_at, client_devices.last_app_at),
-        last_vpn_at = COALESCE(excluded.last_vpn_at, client_devices.last_vpn_at),
+        last_app_at = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(excluded.last_app_at, client_devices.last_app_at) END,
+        last_vpn_at = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(excluded.last_vpn_at, client_devices.last_vpn_at) END,
         vpn_connected = CASE
-          WHEN excluded.vpn_connected = 1 THEN 1
           WHEN ? = 1 THEN 0
+          WHEN excluded.vpn_connected = 1 THEN 1
           ELSE client_devices.vpn_connected END,
         node_key = COALESCE(excluded.node_key, client_devices.node_key),
         node_name = COALESCE(excluded.node_name, client_devices.node_name),
@@ -68,9 +73,9 @@ export async function publicDeviceRoutes(app) {
         last_ip = excluded.last_ip
     `).run(
       deviceId, platform, appVersion, now, now,
-      appForeground ? now : null, vpnConnected ? now : null,
+      appActive ? now : null, vpnConnected ? now : null,
       vpnConnected ? 1 : 0, nodeKey, nodeName, day, uploadBytes, downloadBytes, deviceModel, deviceName, fingerprint, lastIp, initialCursor,
-      body.vpnConnected === false ? 1 : 0
+      appExplicitOff ? 1 : 0, vpnExplicitOff ? 1 : 0, vpnExplicitOff ? 1 : 0
     );
 
     app.db.prepare(`
@@ -87,7 +92,7 @@ export async function publicDeviceRoutes(app) {
         download_bytes = client_device_daily.download_bytes + excluded.download_bytes
     `).run(
       deviceId, day, platform, appVersion,
-      appForeground ? 1 : 0, vpnConnected ? 1 : 0,
+      appActive ? 1 : 0, vpnConnected ? 1 : 0,
       sessionSeconds, uploadBytes, downloadBytes
     );
 
