@@ -13,6 +13,8 @@ const state = {
 let deviceRefreshTimer = null;
 let nodeRefreshTimer = null;
 let deviceListTimer = null;
+let nodeLoadBusy = 0; let deviceListBusy = 0; let devicesBusy = 0;
+let nodeReqSeq = 0; let deviceListReqSeq = 0; let devicesReqSeq = 0; let observedReqSeq = 0;
 let feedbackTypingTimer = null;
 const titles = { overview: ['DASHBOARD', '概览'], 'device-list': ['DEVICES', '设备列表'], devices: ['DEVICES', '设备在线'], users: ['IDENTITIES', '用户管理'], nodes: ['INFRASTRUCTURE', '节点管理'], subscriptions: ['ACCESS', '订阅管理'], patches: ['DISTRIBUTION', '补丁通道'], audit: ['TRACEABILITY', '审计日志'], analytics: ['INSIGHTS', '访问排行'], announcements: ['BROADCAST', '公告通知'], 'client-config': ['CLIENT', '客户端配置'], downloads: ['DISTRIBUTION', '软件下载'], crashes: ['DIAGNOSTICS', '诊断日志'], feedback: ['SUPPORT', '问题反馈'], 'domain-categories': ['CLASSIFY', '域名分类'] };
 
@@ -159,6 +161,54 @@ function statusBadge(active, activeText = '正常', disabledText = '禁用') { r
 function emptyRow(columns, text = '暂无数据') { return `<tr><td colspan="${columns}" class="empty-row">${esc(text)}</td></tr>`; }
 function loadingRow(columns) { return `<tr><td colspan="${columns}" class="loading-row">正在加载真实数据…</td></tr>`; }
 
+// 静默刷新/局部更新工具：内容相同完全不碰 DOM；只替换变化的区块/行，保留滚动位置与焦点
+function setHtmlIfChanged(element, html) {
+  if (!element) return false;
+  if (element.innerHTML === html) return false;
+  element.innerHTML = html; return true;
+}
+function createRowFromHtml(html) {
+  const holder = document.createElement('tbody'); holder.innerHTML = String(html).trim();
+  return holder.firstElementChild;
+}
+function renderKeyedRows(body, rows, { diff = false, emptyHtml = '' } = {}) {
+  if (!body) return false;
+  if (!rows.length) {
+    if (diff && body.__emptyHtml === emptyHtml && body.children.length <= 1) return false;
+    if (!diff || body.innerHTML !== emptyHtml) body.innerHTML = emptyHtml;
+    body.__emptyHtml = emptyHtml; return true;
+  }
+  const canDiff = diff && body.children.length > 0 && [...body.children].every((row) => row.dataset.rowKey !== undefined && row.__rowHtml !== undefined);
+  if (!canDiff) {
+    body.innerHTML = rows.map((row) => row.html).join('');
+    [...body.children].forEach((element, index) => { element.__rowHtml = rows[index].html; });
+    body.__emptyHtml = null; return true;
+  }
+  let changed = false;
+  const existing = new Map([...body.children].map((element) => [String(element.dataset.rowKey), element]));
+  const desired = [];
+  for (const row of rows) {
+    let element = existing.get(String(row.key));
+    if (!element) { element = createRowFromHtml(row.html); element.__rowHtml = row.html; changed = true; }
+    else if (element.__rowHtml !== row.html) { const replacement = createRowFromHtml(row.html); replacement.__rowHtml = row.html; element.replaceWith(replacement); element = replacement; changed = true; }
+    desired.push(element);
+  }
+  const wanted = new Set(desired);
+  for (const old of [...body.children]) if (!wanted.has(old)) { old.remove(); changed = true; }
+  for (let index = 0; index < desired.length; index += 1) {
+    const current = body.children[index];
+    if (current !== desired[index]) { body.insertBefore(desired[index], current || null); changed = true; }
+  }
+  body.__emptyHtml = null; return changed;
+}
+function isAutoRefreshBlocked(viewSelector) {
+  if (document.hidden) return true;
+  if (document.querySelector('#modal')?.open) return true;
+  const active = document.activeElement;
+  if (active && active.closest?.(viewSelector) && ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'A'].includes(active.tagName)) return true;
+  return false;
+}
+
 function showLogin() {
   $('#app-shell').hidden = true; $('#login-view').hidden = false;
   $('#login-error').textContent = '';
@@ -186,19 +236,25 @@ const loaders = { overview: loadOverview, 'device-list': loadDeviceList, devices
   if (deviceRefreshTimer) { clearInterval(deviceRefreshTimer); deviceRefreshTimer = null; }
   if (nodeRefreshTimer) { clearInterval(nodeRefreshTimer); nodeRefreshTimer = null; }
   if (deviceListTimer) { clearInterval(deviceListTimer); deviceListTimer = null; }
-  if (view === 'device-list') {
-    deviceListTimer = setInterval(() => { if (state.view === 'device-list') loadDeviceList().catch(() => {}); }, 5000);
-  }
-  if (view === 'nodes') {
-    nodeRefreshTimer = setInterval(() => {
-      if (state.view === 'nodes' && !document.querySelector('#modal')?.open) loadNodes().catch(() => {});
-    }, 5000);
-  }
-  if (view === 'devices') {
-    deviceRefreshTimer = setInterval(() => {
-      if (state.view === 'devices') loadDevices().catch(() => {});
-    }, 5000);
-  }
+if (view === 'device-list') {
+  deviceListTimer = setInterval(() => {
+    if (state.view !== 'device-list' || deviceListBusy > 0 || isAutoRefreshBlocked('#view-device-list')) return;
+    loadDeviceList({ auto: true }).catch(() => {});
+  }, 5000);
+}
+if (view === 'nodes') {
+  nodeRefreshTimer = setInterval(() => {
+    // 自动刷新静默：不显示 loading、不刷新「用户使用过的节点」、不打断正在操作的下拉/输入/按钮焦点
+    if (state.view !== 'nodes' || nodeLoadBusy > 0 || isAutoRefreshBlocked('#view-nodes')) return;
+    loadNodes({ auto: true }).catch(() => {});
+  }, 5000);
+}
+if (view === 'devices') {
+  deviceRefreshTimer = setInterval(() => {
+    if (state.view !== 'devices' || devicesBusy > 0 || isAutoRefreshBlocked('#view-devices')) return;
+    loadDevices({ auto: true }).catch(() => {});
+  }, 5000);
+}
 }
 
 function openModal({ title, subtitle = '', body, submitText = '保存', testid = 'modal-form', onSubmit }) {
@@ -227,9 +283,12 @@ function confirmAction(title, message, confirmText = '确认') {
 }
 
 function pagination(target, data, kind) {
-  const element = $(target);
-  if (!data || data.totalPages <= 1) { element.innerHTML = data ? `<span>共 ${data.total} 条</span>` : ''; return; }
-  element.innerHTML = `<span>共 ${data.total} 条 · ${data.page}/${data.totalPages} 页</span><button class="button secondary small" data-page-kind="${kind}" data-page="${data.page - 1}" ${data.page <= 1 ? 'disabled' : ''}>上一页</button><button class="button secondary small" data-page-kind="${kind}" data-page="${data.page + 1}" ${data.page >= data.totalPages ? 'disabled' : ''}>下一页</button>`;
+  const element = $(target); if (!element) return;
+  const html = !data ? '' : data.totalPages <= 1
+    ? `<span>共 ${data.total} 条</span>`
+    : `<span>共 ${data.total} 条 · ${data.page}/${data.totalPages} 页</span><button class="button secondary small" data-page-kind="${kind}" data-page="${data.page - 1}" ${data.page <= 1 ? 'disabled' : ''}>上一页</button><button class="button secondary small" data-page-kind="${kind}" data-page="${data.page + 1}" ${data.page >= data.totalPages ? 'disabled' : ''}>下一页</button>`;
+  if (element.__paginationHtml === html) return;
+  element.innerHTML = html; element.__paginationHtml = html;
 }
 
 async function loadOverview() {
@@ -290,19 +349,32 @@ function renderChart(items) {
 
 function auditRowShort(row) { return `<tr><td>${formatDate(row.createdAt)}</td><td>${esc(row.actorEmail || '系统')}</td><td><span class="chip">${esc(row.action)}</span></td><td>${esc(row.targetType)} #${esc(row.targetId || '—')}</td><td class="mono">${esc(row.ip || '—')}</td></tr>`; }
 
-async function loadDeviceList() {
+function deviceListRowHtml(row) {
+  const softwareStatus = deviceStatusCell(row.softwareOnline, '软件在线', row.lastAppOfflineAt, row.lastAppOfflineSource, row.lastAppOfflineEstimated);
+  const vpnStatus = deviceStatusCell(row.vpnOnline, 'VPN 在线', row.lastVpnOfflineAt, row.lastVpnOfflineSource, row.lastVpnOfflineEstimated);
+  const policy = row.banned ? '<div class="cell-sub">已封禁</div>' : (row.note ? `<div class="cell-sub">${esc(row.note)}</div>` : '');
+  return `<tr data-row-key="${esc(row.deviceId)}" data-device-row="${esc(row.deviceId)}" class="${(state.feedback.deviceHighlight === row.deviceId) ? 'device-row-highlight' : ''}"><td class="mono">${esc(row.deviceId)}</td><td>${esc(row.deviceModel || '未知型号')}<div class="cell-sub">${esc(row.deviceName || '')}</div>${policy}</td><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td class="mono">${esc(row.lastIp || '—')}${row.ipLocation ? `<div class="cell-sub">IP属地：${esc(row.ipLocation)}</div>` : ''}</td><td>${softwareStatus}</td><td>${vpnStatus}</td><td>${row.vpnOnline ? esc(row.nodeName || row.nodeKey || '未连接') : '未连接'}</td><td class="mono" title="${esc(row.fingerprint)}">${esc(row.fingerprint ? row.fingerprint.slice(0, 12) + '…' : '—')}</td><td>${formatDate(row.firstSeenAt)}</td><td>${formatDate(row.lastSeenAt)}</td><td class="align-right"><div class="actions"><button class="button secondary small" data-action="device-history" data-id="${esc(row.deviceId)}" data-testid="device-history-button">访问历史</button><button class="button secondary small" data-action="device-policy" data-id="${esc(row.deviceId)}">设置</button><button class="button secondary small" data-action="device-notify" data-id="${esc(row.deviceId)}">发通知</button><button class="button ghost small" data-action="device-delete" data-id="${esc(row.deviceId)}">删除</button></div></td></tr>`;
+}
+
+async function loadDeviceList(options = {}) {
+  const auto = options.auto === true; const body = $('#device-list-body');
+  if (auto && (deviceListBusy > 0 || state.view !== 'device-list')) return;
+  const seq = ++deviceListReqSeq; deviceListBusy += 1;
   try {
+    if (!auto && body && state.view === 'device-list') body.innerHTML = loadingRow(11);
     const search = (state.deviceListSearch || '').trim();
     const data = await api(`/admin/devices?page=${state.pages['device-list'] || 1}&pageSize=30&search=${encodeURIComponent(search)}`);
+    if (seq !== deviceListReqSeq) return;
+    if (auto && state.view !== 'device-list') return;
     state.deviceList = data.items;
-    $('#device-list-body').innerHTML = data.items.length ? data.items.map((row) => {
-      const softwareStatus = deviceStatusCell(row.softwareOnline, '软件在线', row.lastAppOfflineAt, row.lastAppOfflineSource, row.lastAppOfflineEstimated);
-      const vpnStatus = deviceStatusCell(row.vpnOnline, 'VPN 在线', row.lastVpnOfflineAt, row.lastVpnOfflineSource, row.lastVpnOfflineEstimated);
-      const policy = row.banned ? '<div class="cell-sub">已封禁</div>' : (row.note ? `<div class="cell-sub">${esc(row.note)}</div>` : '');
-      return `<tr data-device-row="${esc(row.deviceId)}" class="${(state.feedback.deviceHighlight === row.deviceId) ? 'device-row-highlight' : ''}"><td class="mono">${esc(row.deviceId)}</td><td>${esc(row.deviceModel || '未知型号')}<div class="cell-sub">${esc(row.deviceName || '')}</div>${policy}</td><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td class="mono">${esc(row.lastIp || '—')}${row.ipLocation ? `<div class="cell-sub">IP属地：${esc(row.ipLocation)}</div>` : ''}</td><td>${softwareStatus}</td><td>${vpnStatus}</td><td>${row.vpnOnline ? esc(row.nodeName || row.nodeKey || '未连接') : '未连接'}</td><td class="mono" title="${esc(row.fingerprint)}">${esc(row.fingerprint ? row.fingerprint.slice(0, 12) + '…' : '—')}</td><td>${formatDate(row.firstSeenAt)}</td><td>${formatDate(row.lastSeenAt)}</td><td class="align-right"><div class="actions"><button class="button secondary small" data-action="device-history" data-id="${esc(row.deviceId)}" data-testid="device-history-button">访问历史</button><button class="button secondary small" data-action="device-policy" data-id="${esc(row.deviceId)}">设置</button><button class="button secondary small" data-action="device-notify" data-id="${esc(row.deviceId)}">发通知</button><button class="button ghost small" data-action="device-delete" data-id="${esc(row.deviceId)}">删除</button></div></td></tr>`;
-    }).join('') : emptyRow(11, '暂无设备');
+    const rows = data.items.map((row) => ({ key: String(row.deviceId), html: deviceListRowHtml(row) }));
+    renderKeyedRows(body, rows, { diff: auto, emptyHtml: emptyRow(11, '暂无设备') });
     pagination('#device-list-pagination', data.pagination, 'device-list');
-  } catch (error) { $('#device-list-body').innerHTML = emptyRow(9, error.message); throw error; }
+  } catch (error) {
+    if (auto) return;
+    if (seq === deviceListReqSeq && body && state.view === 'device-list') body.innerHTML = emptyRow(11, error.message);
+    throw error;
+  } finally { deviceListBusy = Math.max(0, deviceListBusy - 1); }
 }
 
 let trafficChartInstance = null;
@@ -379,17 +451,22 @@ function renderTrafficChart(items, bucketMinutes = 1, resetZoom = false) {
 
 window.addEventListener('resize', () => trafficChartInstance?.resize());
 
-async function loadDevices() {
+async function loadDevices(options = {}) {
+  const auto = options.auto === true;
+  if (auto && (devicesBusy > 0 || state.view !== 'devices')) return;
+  const seq = ++devicesReqSeq; devicesBusy += 1;
   try {
     const [live, history, candidates] = await Promise.all([api('/stats/live'), api('/stats/device-history'), api('/admin/devices/candidates')]);
-    $('#device-live-cards').innerHTML = [
+    if (seq !== devicesReqSeq) return;
+    if (auto && state.view !== 'devices') return;
+    setHtmlIfChanged($('#device-live-cards'), [
       ['软件在线', live.softwareOnline, 'App 前台心跳有效', '◉'],
       ['VPN 在线', live.vpnOnline, '当前已连接 VPN', '⇄'],
       ['今日新增设备', live.todayNew, '今日首次上报', '＋'],
       ['设备总数', live.totalDevices, '匿名安装设备', '◈'],
       ['当前连接流量', formatBytes(live.currentTraffic.total), `↑ ${formatBytes(live.currentTraffic.upload)} · ↓ ${formatBytes(live.currentTraffic.download)}`, '↕'],
-    ].map(([label, value, note, icon]) => `<article class="stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-note">${note}</div></article>`).join('');
-    $('#live-node-body').innerHTML = live.byNode.length ? live.byNode.map((row) => `<tr><td>${esc(row.nodeName || row.nodeKey)}<div class="cell-sub mono">${esc(row.nodeKey)}</div></td><td>${row.devices}</td></tr>`).join('') : emptyRow(2, '当前没有 VPN 在线设备');
+    ].map(([label, value, note, icon]) => `<article class="stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-note">${note}</div></article>`).join(''));
+    renderKeyedRows($('#live-node-body'), live.byNode.map((row) => ({ key: String(row.nodeKey || row.nodeName || ''), html: `<tr data-row-key="${esc(row.nodeKey || row.nodeName || '')}"><td>${esc(row.nodeName || row.nodeKey)}<div class="cell-sub mono">${esc(row.nodeKey)}</div></td><td>${row.devices}</td></tr>` })), { diff: auto, emptyHtml: emptyRow(2, '当前没有 VPN 在线设备') });
     const versions = new Map();
     for (const row of live.byVersion.software) {
       const key = `${row.platform}|${row.appVersion}`;
@@ -401,15 +478,20 @@ async function loadDevices() {
       const item = versions.get(key) || { platform: row.platform, appVersion: row.appVersion, software: 0, vpn: 0 };
       item.vpn = row.devices; versions.set(key, item);
     }
-    $('#live-version-body').innerHTML = versions.size ? [...versions.values()].map((row) => `<tr><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td>${row.software}</td><td>${row.vpn}</td></tr>`).join('') : emptyRow(3, '暂无在线版本数据');
-    $('#live-device-body').innerHTML = live.devices.length ? live.devices.map((row) => `<tr><td class="mono">${esc(row.deviceId)}</td><td>${esc(row.deviceModel || '未知型号')}<div class="cell-sub">${esc(row.deviceName || '')}</div></td><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td>${row.vpnConnected ? '<span class="chip">VPN 在线</span>' : '<span class="chip">软件在线</span>'}</td><td>${esc(row.nodeName || row.nodeKey || '—')}</td><td>${formatDate(row.lastSeenAt)}</td></tr>`).join('') : emptyRow(6, '当前没有在线设备');
-    $('#device-history-body').innerHTML = history.daily.length ? history.daily.map((row) => `<tr><td>${esc(row.day)}</td><td>${row.newDevices}</td><td>${row.activeDevices}</td><td>${row.vpnDevices}</td></tr>`).join('') : emptyRow(4, '暂无设备历史数据');
-    $('#merge-candidates-body').innerHTML = candidates.items.length ? candidates.items.flatMap((group) => {
+    renderKeyedRows($('#live-version-body'), [...versions.values()].map((row) => ({ key: `${row.platform}|${row.appVersion}`, html: `<tr data-row-key="${esc(row.platform)}|${esc(row.appVersion)}"><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td>${row.software}</td><td>${row.vpn}</td></tr>` })), { diff: auto, emptyHtml: emptyRow(3, '暂无在线版本数据') });
+    renderKeyedRows($('#live-device-body'), live.devices.map((row) => ({ key: String(row.deviceId), html: `<tr data-row-key="${esc(row.deviceId)}"><td class="mono">${esc(row.deviceId)}</td><td>${esc(row.deviceModel || '未知型号')}<div class="cell-sub">${esc(row.deviceName || '')}</div></td><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td>${row.vpnConnected ? '<span class="chip">VPN 在线</span>' : '<span class="chip">软件在线</span>'}</td><td>${esc(row.nodeName || row.nodeKey || '—')}</td><td>${formatDate(row.lastSeenAt)}</td></tr>` })), { diff: auto, emptyHtml: emptyRow(6, '当前没有在线设备') });
+    renderKeyedRows($('#device-history-body'), history.daily.map((row) => ({ key: String(row.day), html: `<tr data-row-key="${esc(row.day)}"><td>${esc(row.day)}</td><td>${row.newDevices}</td><td>${row.activeDevices}</td><td>${row.vpnDevices}</td></tr>` })), { diff: auto, emptyHtml: emptyRow(4, '暂无设备历史数据') });
+    const mergeRows = candidates.items.flatMap((group) => {
       const target = group.devices[0];
-      return group.devices.slice(1).map((source) => `<tr><td class="mono">${esc(group.fingerprint.slice(0, 16))}…</td><td class="mono">${esc(source.deviceId)}<div class="cell-sub">合并目标：${esc(target.deviceId)}</div></td><td>${esc(source.platform)} / ${esc(source.appVersion)}</td><td>${formatDate(source.lastSeenAt)}</td><td class="align-right"><button class="button secondary small" data-action="device-merge" data-source="${esc(source.deviceId)}" data-target="${esc(target.deviceId)}">合并到最新设备</button></td></tr>`);
-    }).join('') : emptyRow(5, '暂无重复设备候选');
-    await loadTrafficChart().catch(() => {});
-  } catch (error) { toast(error.message, 'error'); throw error; }
+      return group.devices.slice(1).map((source) => ({ key: String(source.deviceId), html: `<tr data-row-key="${esc(source.deviceId)}"><td class="mono">${esc(group.fingerprint.slice(0, 16))}…</td><td class="mono">${esc(source.deviceId)}<div class="cell-sub">合并目标：${esc(target.deviceId)}</div></td><td>${esc(source.platform)} / ${esc(source.appVersion)}</td><td>${formatDate(source.lastSeenAt)}</td><td class="align-right"><button class="button secondary small" data-action="device-merge" data-source="${esc(source.deviceId)}" data-target="${esc(target.deviceId)}">合并到最新设备</button></td></tr>` })) ;
+    });
+    renderKeyedRows($('#merge-candidates-body'), mergeRows, { diff: auto, emptyHtml: emptyRow(5, '暂无重复设备候选') });
+    // 自动静默刷新不重绘图表 canvas，避免闪烁；图表在进入页面/手动刷新时加载
+    if (!auto) await loadTrafficChart().catch(() => {});
+  } catch (error) {
+    if (auto) return;
+    toast(error.message, 'error'); throw error;
+  } finally { devicesBusy = Math.max(0, devicesBusy - 1); }
 }
 
 let trafficMode = 'preset';
@@ -579,17 +661,34 @@ function openPasswordForm(user) {
   openModal({ title: '重置密码', subtitle: `${user.email} 的刷新会话将全部失效`, testid: 'user-password-form', submitText: '重置密码', body: '<label class="field"><span>新密码</span><input name="password" type="password" minlength="8" required autocomplete="new-password" data-testid="user-new-password"></label>', onSubmit: async (form) => { await api(`/users/${user.id}/password`, { method: 'POST', body: { password: form.get('password') } }); toast('密码已重置'); } });
 }
 
-async function loadNodes() {
-  $('#nodes-body').innerHTML = loadingRow(6);
+function nodeRowHtml(node) {
+  return `<tr data-row-key="${node.id}" data-testid="node-row-${node.id}"><td><div class="cell-title">${esc(node.name)}${node.isFree ? ' <span class="chip">平台免费</span>' : ''}</div><div class="cell-sub">${esc(node.remarks || node.shareLink || '')}</div></td><td><span class="chip">${esc(node.protocol)}</span></td><td><span class="mono">${esc(node.server)}:${node.port}</span></td><td>${node.sortOrder}</td><td>${node.onlineDevices ?? 0}</td><td>${statusBadge(node.enabled, '已启用', '已停用')}</td><td><div class="actions"><button class="button secondary small" data-action="node-edit" data-id="${node.id}" data-testid="node-edit-${node.id}">编辑</button><button class="button secondary small" data-action="node-toggle" data-id="${node.id}" data-testid="node-toggle-${node.id}">${node.enabled ? '停用' : '启用'}</button><button class="button ghost small" data-action="node-delete" data-id="${node.id}">删除</button></div></td></tr>`;
+}
+
+async function loadNodes(options = {}) {
+  const auto = options.auto === true; const body = $('#nodes-body');
+  if (auto && (nodeLoadBusy > 0 || state.view !== 'nodes')) return;
+  const seq = ++nodeReqSeq; nodeLoadBusy += 1;
   try {
+    if (!auto && body && state.view === 'nodes') body.innerHTML = loadingRow(6);
     const query = new URLSearchParams(new FormData($('#node-filter')));
     for (const [key, value] of [...query]) if (!value) query.delete(key);
     query.set('page', state.pages.nodes); query.set('pageSize', 50);
-    const data = await api(`/nodes?${query}`); state.nodes = data.items;
-    $('#nodes-body').innerHTML = data.items.length ? data.items.map((node) => `<tr data-testid="node-row-${node.id}"><td><div class="cell-title">${esc(node.name)}${node.isFree ? ' <span class="chip">平台免费</span>' : ''}</div><div class="cell-sub">${esc(node.remarks || node.shareLink || '')}</div></td><td><span class="chip">${esc(node.protocol)}</span></td><td><span class="mono">${esc(node.server)}:${node.port}</span></td><td>${node.sortOrder}</td><td>${node.onlineDevices ?? 0}</td><td>${statusBadge(node.enabled, '已启用', '已停用')}</td><td><div class="actions"><button class="button secondary small" data-action="node-edit" data-id="${node.id}" data-testid="node-edit-${node.id}">编辑</button><button class="button secondary small" data-action="node-toggle" data-id="${node.id}" data-testid="node-toggle-${node.id}">${node.enabled ? '停用' : '启用'}</button><button class="button ghost small" data-action="node-delete" data-id="${node.id}">删除</button></div></td></tr>`).join('') : emptyRow(8, '没有匹配的节点');
+    const data = await api(`/nodes?${query}`);
+    if (seq !== nodeReqSeq) return;
+    if (auto && state.view !== 'nodes') return;
+    state.nodes = data.items;
+    const rows = data.items.map((node) => ({ key: String(node.id), html: nodeRowHtml(node) }));
+    renderKeyedRows(body, rows, { diff: auto, emptyHtml: emptyRow(8, '没有匹配的节点') });
     pagination('#nodes-pagination', data.pagination, 'nodes');
-    loadObservedNodes().catch(() => {});
-  } catch (error) { $('#nodes-body').innerHTML = emptyRow(6, error.message); throw error; }
+    // 自动刷新只静默更新平台节点表（有变化才局部替换行）；不刷新「用户使用过的节点」，不重显 loading
+    if (!auto) loadObservedNodes().catch(() => {});
+  } catch (error) {
+    if (seq !== nodeReqSeq) return;
+    if (auto) return;
+    if (body && state.view === 'nodes') body.innerHTML = emptyRow(8, error.message);
+    throw error;
+  } finally { nodeLoadBusy = Math.max(0, nodeLoadBusy - 1); }
 }
 
 function observedNodeRowHtml(item) {
@@ -604,28 +703,35 @@ function observedNodeRowHtml(item) {
   if (!item.inLibrary && !item.ignored && item.parseable) actions.push(`<button class="button primary small" type="button" data-action="observed-node-collect" data-observed-key="${key}" data-testid="observed-collect">收录为平台节点</button>`);
   if (!item.inLibrary && !item.ignored) actions.push(`<button class="button secondary small" type="button" data-action="observed-node-ignore" data-observed-key="${key}" data-testid="observed-ignore">忽略</button>`);
   if (item.ignored) actions.push(`<button class="button secondary small" type="button" data-action="observed-node-restore" data-observed-key="${key}" data-testid="observed-restore">恢复</button>`);
-  return `<tr data-observed-row="${key}" data-testid="observed-node-row"><td><div class="cell-title">${esc(displayName)}</div><div class="cell-sub mono">${key}</div></td><td>${Number(item.deviceCount || 0)} 台</td><td>${Number(item.usageCount || 0)} 次 / ${Number(item.daysUsed || 0)} 天</td><td><div>会话 ${esc(fbwHistoryDuration(item.totalSessionSeconds))}</div><div class="cell-sub">↑ ${formatBytes(item.totalUpload || 0)} · ↓ ${formatBytes(item.totalDownload || 0)}</div></td><td>${esc(item.lastUsedDay || '—')}<div class="cell-sub">首次 ${esc(item.firstUsedDay || '—')}</div></td><td>${status}${item.parseable === false ? '<div class="cell-sub">地址无法解析，暂不可直接收录</div>' : ''}</td><td><div class="actions">${actions.join('')}</div></td></tr>`;
+  return `<tr data-row-key="${key}" data-observed-row="${key}" data-testid="observed-node-row"><td><div class="cell-title">${esc(displayName)}</div><div class="cell-sub mono">${key}</div></td><td>${Number(item.deviceCount || 0)} 台</td><td>${Number(item.usageCount || 0)} 次 / ${Number(item.daysUsed || 0)} 天</td><td><div>会话 ${esc(fbwHistoryDuration(item.totalSessionSeconds))}</div><div class="cell-sub">↑ ${formatBytes(item.totalUpload || 0)} · ↓ ${formatBytes(item.totalDownload || 0)}</div></td><td>${esc(item.lastUsedDay || '—')}<div class="cell-sub">首次 ${esc(item.firstUsedDay || '—')}</div></td><td>${status}${item.parseable === false ? '<div class="cell-sub">地址无法解析，暂不可直接收录</div>' : ''}</td><td><div class="actions">${actions.join('')}</div></td></tr>`;
 }
 
-async function loadObservedNodes() {
+function observedSummaryHtml(data) {
+  return `<span class="chip">近 ${esc(String(data.days))} 天</span><span class="chip observed-chip pending">待收录 ${esc(String(data.summary?.pending ?? 0))}</span><span class="chip observed-chip lib">已在节点库 ${esc(String(data.summary?.inLibrary ?? 0))}</span><span class="chip observed-chip ignored">已忽略 ${esc(String(data.summary?.ignored ?? 0))}</span><span class="cell-sub">数据来自客户端心跳日汇总；心跳不含凭证，收录前请手动补全协议参数</span>`;
+}
+
+async function loadObservedNodes(options = {}) {
   const body = $('#observed-nodes-body'); if (!body) return;
-  if (!state.observedNodes) state.observedNodes = { items: [], summary: null, days: 30, includeIgnored: false };
+  if (!state.observedNodes) state.observedNodes = { items: [], summary: null, days: 30, includeIgnored: false, loaded: false };
   const daysSelect = $('#observed-days'); const showIgnored = $('#observed-show-ignored');
   const days = Math.min(365, Math.max(1, Number(daysSelect?.value || state.observedNodes.days || 30)));
   const includeIgnored = Boolean(showIgnored?.checked);
   state.observedNodes.days = days; state.observedNodes.includeIgnored = includeIgnored;
-  body.innerHTML = loadingRow(7);
-  const summaryEl = $('#observed-summary'); if (summaryEl) summaryEl.textContent = '正在读取用户心跳节点…';
+  const showLoading = options.forceLoading === true || state.observedNodes.loaded !== true;
+  const seq = ++observedReqSeq;
+  const summaryEl = $('#observed-summary');
+  if (showLoading) { body.innerHTML = loadingRow(7); if (summaryEl) summaryEl.textContent = '正在读取用户心跳节点…'; }
   try {
     const data = await api(`/admin/nodes/observed?days=${days}&includeIgnored=${includeIgnored ? '1' : '0'}`);
-    state.observedNodes.items = data.items || []; state.observedNodes.summary = data.summary || null; state.observedNodes.loaded = data;
-    if (summaryEl) summaryEl.innerHTML = `<span class="chip">近 ${esc(String(data.days))} 天</span><span class="chip observed-chip pending">待收录 ${esc(String(data.summary?.pending ?? 0))}</span><span class="chip observed-chip lib">已在节点库 ${esc(String(data.summary?.inLibrary ?? 0))}</span><span class="chip observed-chip ignored">已忽略 ${esc(String(data.summary?.ignored ?? 0))}</span><span class="cell-sub">数据来自客户端心跳日汇总；心跳不含凭证，收录前请手动补全协议参数</span>`;
-    if (data.items?.length) body.innerHTML = data.items.map(observedNodeRowHtml).join('');
-    else {
-      const ignoredHint = !includeIgnored && Number(data.summary?.ignored || 0) > 0 ? `存在 ${Number(data.summary.ignored)} 个已忽略候选，可勾选「显示已忽略」查看并恢复` : '暂无用户使用过的节点记录（客户端升级并携带 nodeKey/nodeName 后出现）';
-      body.innerHTML = emptyRow(7, ignoredHint);
-    }
+    if (seq !== observedReqSeq) return;
+    state.observedNodes.items = data.items || []; state.observedNodes.summary = data.summary || null; state.observedNodes.loaded = true; state.observedNodes.loadedData = data;
+    if (summaryEl) setHtmlIfChanged(summaryEl, observedSummaryHtml(data));
+    const rows = (data.items || []).map((item) => ({ key: item.nodeKey, html: observedNodeRowHtml(item) }));
+    const ignoredHint = !includeIgnored && Number(data.summary?.ignored || 0) > 0 ? `存在 ${Number(data.summary.ignored)} 个已忽略候选，可勾选「显示已忽略」查看并恢复` : '暂无用户使用过的节点记录（客户端升级并携带 nodeKey/nodeName 后出现）';
+    // 首次加载/手动点刷新显示 loading；切天数、忽略/恢复等操作静默做行级 diff，不整表重绘
+    renderKeyedRows(body, rows, { diff: !showLoading, emptyHtml: emptyRow(7, ignoredHint) });
   } catch (error) {
+    if (seq !== observedReqSeq) return;
     if (summaryEl) summaryEl.textContent = '候选节点加载失败';
     body.innerHTML = `<tr><td colspan="7" class="empty-row" data-testid="observed-nodes-error">加载失败：${esc(error.message)} <button class="fbw-retry-btn" type="button" data-action="refresh-observed-nodes">点击重试</button></td></tr>`;
   }
@@ -1213,7 +1319,7 @@ $('#content').addEventListener('click', async (event) => {
       await api('/admin/nodes/observed/restore', { method: 'POST', body: { nodeKey: key } });
       toast('已恢复该候选节点'); await loadObservedNodes(); return;
     }
-    if (action === 'refresh-observed-nodes') { await loadObservedNodes(); return; }
+    if (action === 'refresh-observed-nodes') { await loadObservedNodes({ forceLoading: true }); return; }
     if (action === 'node-toggle') {
       const node = state.nodes.find((item) => item.id === itemId);
       if (node.enabled) {
