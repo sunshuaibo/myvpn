@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -14,6 +16,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,6 +42,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.MailOutline
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -69,11 +75,14 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -87,6 +96,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -126,6 +136,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 // ───────────────────────── 视觉规范（design/feedback-chat-ui） ─────────────────────────
 
@@ -281,6 +292,7 @@ private fun fbServerError(text: String, fallback: String): String {
     if (!L.en) return text
     return when {
         text.contains("管理员尚未配置加密密钥") -> "Support hasn't configured an encryption key yet"
+        text.contains("暂不支持用户自行结束") -> "Ending conversations yourself isn't available right now."
         text.contains("反馈会话不存在") -> "This conversation no longer exists"
         text.contains("密钥服务") || text.contains("暂不可用") -> "The key service is temporarily unavailable. Please try again later."
         text.contains("不能超过") || text.contains("超过") && Regex("(\\d+)\\s*MB").containsMatchIn(text) -> {
@@ -404,7 +416,9 @@ private fun fbLocalizeReason(raw: String): String {
 // ───────────────────────── 数据与接口 ─────────────────────────
 
 private data class FbType(val id: Int, val name: String)
-private data class FbThread(
+/** 公开 client-config 的 feedback 段（task-19 契约）：userCloseEnabled 默认 true；feedbackClientCacheDays 默认 7，0=永久保留。 */
+private data class FbClientConfig(val userCloseEnabled: Boolean = true, val cacheDays: Int = 7)
+internal data class FbThread(
     val id: Int, val categoryName: String, val deviceModel: String, val status: String,
     val filePermissionImage: Boolean, val filePermissionFile: Boolean, val filePermissionVideo: Boolean,
     val fileMaxMB: Int, val videoMaxMB: Int,
@@ -448,6 +462,47 @@ private object FeedbackApi {
 
     fun types(): List<FbType> = JSONObject(get("/api/feedback/types")).optJSONArray("items").objects().map { FbType(it.optInt("id"), it.optString("name")) }
     fun threads(deviceId: String): List<FbThread> = JSONObject(get("/api/feedback/threads?deviceId=${enc(deviceId)}")).optJSONArray("items").objects().map(::thread)
+    /** 读取后台公开 client-config：data.feedback.feedbackClientCacheDays / userCloseEnabled（不写死；仅字段缺失/请求失败时按契约默认值兜底）。 */
+    fun clientConfig(): FbClientConfig {
+        val root = JSONObject(get("/api/client-config"))
+        val fb = root.optJSONObject("data")?.optJSONObject("feedback") ?: root.optJSONObject("feedback") ?: JSONObject()
+        val days = when {
+            fb.has("feedbackClientCacheDays") && !fb.isNull("feedbackClientCacheDays") -> fb.optInt("feedbackClientCacheDays", 7)
+            fb.has("clientCacheDays") && !fb.isNull("clientCacheDays") -> fb.optInt("clientCacheDays", 7)
+            fb.has("feedbackLocalCacheDays") && !fb.isNull("feedbackLocalCacheDays") -> fb.optInt("feedbackLocalCacheDays", 7)
+            else -> 7
+        }.coerceIn(0, 3650)
+        val enabled = if (fb.has("userCloseEnabled") && !fb.isNull("userCloseEnabled")) fb.optBoolean("userCloseEnabled", true) else true
+        return FbClientConfig(userCloseEnabled = enabled, cacheDays = days)
+    }
+    /** 用户端「结束会话」：POST /api/feedback/threads/:id/close，JSON body {deviceId}；成功/幂等均返回权威 thread。 */
+    fun closeThread(id: Int, deviceId: String): FbThread {
+        val payload = JSONObject().put("deviceId", deviceId).toString().toRequestBody(json)
+        val request = Request.Builder().url(Net.BACKEND + "/api/feedback/threads/$id/close").post(payload).build()
+        val text = http.newCall(request).execute().use { res ->
+            val body = res.body?.string() ?: "{}"
+            if (!res.isSuccessful) error(errorMessage(body, L.t("结束失败（${res.code}）", "Couldn't end (${res.code})")))
+            body
+        }
+        val root = runCatching { JSONObject(text) }.getOrNull()
+        val t = root?.optJSONObject("thread") ?: error(L.t("结束失败：服务端返回异常", "Couldn't end: unexpected server response"))
+        return thread(t)
+    }
+    fun encodeThread(t: FbThread): JSONObject = JSONObject().apply {
+        put("id", t.id); put("categoryName", t.categoryName); put("deviceModel", t.deviceModel); put("status", t.status)
+        put("filePermissionImage", t.filePermissionImage); put("filePermissionFile", t.filePermissionFile); put("filePermissionVideo", t.filePermissionVideo)
+        put("fileMaxMB", t.fileMaxMB); put("videoMaxMB", t.videoMaxMB); put("lastMessage", t.lastMessage); put("unreadAdmin", t.unreadAdmin)
+        put("updatedAt", t.updatedAt); put("encryptionMode", t.encryptionMode); put("appVersion", t.appVersion); put("lastError", t.lastError); put("nodeName", t.nodeName)
+        put("closedAt", t.closedAt); put("closedBy", t.closedBy ?: JSONObject.NULL); put("closeReason", t.closeReason)
+    }
+    fun encodeMessage(m: FbMessage): JSONObject = JSONObject().apply {
+        put("id", m.id); put("sender", m.sender); put("body", m.body); put("attachmentUrl", m.attachmentUrl); put("attachmentName", m.attachmentName)
+        put("attachmentType", m.attachmentType); put("createdAt", m.createdAt); put("userReadAt", m.userReadAt ?: JSONObject.NULL)
+        put("ciphertext", m.ciphertext); put("nonce", m.nonce); put("adminReadAt", m.adminReadAt ?: JSONObject.NULL)
+        put("attachmentNonce", m.attachmentNonce); put("attachmentEncrypted", m.attachmentEncrypted); put("attachmentSize", m.attachmentSize)
+    }
+    fun decodeThread(o: JSONObject): FbThread = thread(o)
+    fun decodeMessage(o: JSONObject): FbMessage = message(o)
     fun ticket(deviceId: String): String {
         val body = JSONObject().put("deviceId", deviceId).toString().toRequestBody(json)
         val request = Request.Builder().url(Net.BACKEND + "/api/feedback/ws-ticket").post(body).build()
@@ -696,7 +751,19 @@ object E2EECrypto {
     }
     fun decrypt(context: Context, threadId: Int, list: List<FbMessage>): List<FbMessage> {
         val key = keyFor(context, threadId); if (key == null) return list.map { if (it.ciphertext.isNotEmpty()) it.copy(body = NO_KEY_BODY) else it }
-        return list.map { m -> if (m.ciphertext.isEmpty()) m else runCatching { val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, b64d.decode(m.nonce))); m.copy(body = String(c.doFinal(b64d.decode(m.ciphertext)), Charsets.UTF_8)) }.getOrElse { m.copy(body = DECRYPT_FAILED_BODY) } }
+        return list.map { m ->
+            if (m.ciphertext.isEmpty()) m else {
+                // 首次解密后驻留进程内存（LRU）；再次进入会话/加载本地缓存时直接复用明文，不重复 AES-GCM 解密
+                val cacheKey = "$threadId:${m.id}:${m.nonce}:${m.ciphertext.hashCode()}"
+                val cached = E2EEMessageCache.get(cacheKey)
+                if (cached != null) m.copy(body = cached) else runCatching {
+                    val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, b64d.decode(m.nonce)))
+                    val plain = String(c.doFinal(b64d.decode(m.ciphertext)), Charsets.UTF_8)
+                    E2EEMessageCache.put(cacheKey, plain)
+                    m.copy(body = plain)
+                }.getOrElse { m.copy(body = DECRYPT_FAILED_BODY) }
+            }
+        }
     }
 
     /** 附件解密/解析失败（缺密钥、GCM tag 不匹配、MVFB 非法、type 不一致等）→ UI 统一提示「无法解密附件」。 */
@@ -819,8 +886,17 @@ private object FeedbackAttachmentCache {
     private val cache = object : android.util.LruCache<String, FbPlainAttachment>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: FbPlainAttachment): Int = value.bytes.size.coerceAtLeast(1)
     }
-    fun get(key: String): FbPlainAttachment? = cache.get(key)
-    fun put(key: String, value: FbPlainAttachment) { cache.put(key, value) }
+    fun get(key: String): FbPlainAttachment? = cache.get(key)?.also { android.util.Log.d("MyVPN", "e2ee-attachment-cache hit key=$key bytes=${it.bytes.size}") }
+    fun put(key: String, value: FbPlainAttachment) { cache.put(key, value); android.util.Log.d("MyVPN", "e2ee-attachment-cache put key=$key bytes=${value.bytes.size}") }
+}
+
+/** E2EE 文本消息首次解密后的内存缓存（LRU 约 2M 字符；不落盘，进程退出即失效）。 */
+private object E2EEMessageCache {
+    private val cache = object : android.util.LruCache<String, String>(2 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: String): Int = (value.length + key.length).coerceAtLeast(1)
+    }
+    fun get(key: String): String? = cache.get(key)
+    fun put(key: String, value: String) { cache.put(key, value) }
 }
 
 /**
@@ -838,6 +914,166 @@ private suspend fun loadDecryptedAttachment(context: Context, threadId: Int, mes
     return plain
 }
 
+// ───────────────────────── 反馈本地缓存（先展示缓存，再后台刷新；按后台配置保留天数清理） ─────────────────────────
+
+internal data class FbCachedDetail(val thread: FbThread, val messages: List<FbMessage>, val cachedAt: Long)
+internal data class FbCachedDevice(val threads: List<FbThread>, val details: Map<Int, FbCachedDetail>)
+
+/** 缓存策略来自后台公开 client-config（GET /api/client-config → data.feedback）；本地仅保存上次成功读取的值，缺省按契约默认 7 天 / 允许用户结束。 */
+private object FeedbackCachePolicy {
+    private const val PREFS = "feedback_cache_policy"
+    private const val KEY_DAYS = "cache_days"
+    private const val KEY_CLOSE = "user_close_enabled"
+    private const val KEY_PRUNE = "last_prune_ms"
+    fun load(context: Context): FbClientConfig {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return FbClientConfig(
+            userCloseEnabled = p.getBoolean(KEY_CLOSE, true),
+            cacheDays = p.getInt(KEY_DAYS, 7).coerceIn(0, 3650),
+        )
+    }
+    fun apply(context: Context, cfg: FbClientConfig) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_DAYS, cfg.cacheDays.coerceIn(0, 3650)).putBoolean(KEY_CLOSE, cfg.userCloseEnabled).apply()
+    }
+    fun shouldPrune(context: Context, now: Long): Boolean = now - context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_PRUNE, 0L) >= 3_600_000L
+    fun notePrune(context: Context, now: Long) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_PRUNE, now).apply() }
+}
+
+/**
+ * 反馈会话本地缓存（filesDir/feedback_cache.json，仅 App 私有目录）：
+ * - 按 deviceId 保存 threads 列表 + 每个会话的原始消息（E2EE 消息保存密文/nonce，展示时用本机线程密钥解密；解密后的附件仅内存缓存，不落盘）。
+ * - 保留天数完全由后台 feedbackClientCacheDays 决定：>0 时清理 cachedAt 早于 N 天的会话详情与过期列表；0=永久不清理。
+ */
+internal object FeedbackLocalCache {
+    private const val FILE = "feedback_cache.json"
+    private val lock = Any()
+    private fun file(context: Context) = File(context.filesDir, FILE)
+    private fun blankRoot() = JSONObject().put("version", 1).put("devices", JSONObject())
+    private fun readRoot(context: Context): JSONObject = runCatching { JSONObject(file(context).readText()) }.getOrNull() ?: blankRoot()
+    private fun writeRoot(context: Context, root: JSONObject) {
+        runCatching {
+            val dir = context.filesDir
+            val tmp = File(dir, "$FILE.tmp")
+            tmp.writeText(root.toString())
+            if (!tmp.renameTo(file(context))) { file(context).writeText(root.toString()); tmp.delete() }
+        }
+    }
+    private fun pruneRoot(root: JSONObject, days: Int, now: Long): Int {
+        if (days <= 0) return 0
+        val cutoff = now - days * 86_400_000L
+        val devices = root.optJSONObject("devices") ?: return 0
+        var removed = 0
+        for (dev in devices.keys().asSequence().toList()) {
+            val d = devices.optJSONObject(dev) ?: continue
+            val details = d.optJSONObject("details") ?: JSONObject()
+            for (tid in details.keys().asSequence().toList()) {
+                val det = details.optJSONObject(tid)
+                if (det == null || det.optLong("cachedAt", 0L) < cutoff) { details.remove(tid); removed++ }
+            }
+            d.put("details", details)
+            if (d.optLong("threadsCachedAt", 0L) < cutoff) {
+                val list = d.optJSONArray("threads")
+                if (list != null && list.length() > 0) removed += list.length()
+                d.put("threads", JSONArray()); d.put("threadsCachedAt", 0L)
+            }
+            if (details.length() == 0 && (d.optJSONArray("threads")?.length() ?: 0) == 0) devices.remove(dev)
+        }
+        root.put("devices", devices)
+        return removed
+    }
+    private fun deviceObj(root: JSONObject, deviceId: String): JSONObject {
+        val devices = root.optJSONObject("devices") ?: JSONObject().also { root.put("devices", it) }
+        return devices.optJSONObject(deviceId) ?: JSONObject().also { devices.put(deviceId, it) }
+    }
+    private fun upsertThread(d: JSONObject, thread: FbThread) {
+        val old = d.optJSONArray("threads") ?: JSONArray()
+        val list = JSONArray()
+        // 最近打开/更新的会话排在最前，离线冷启动优先展示它（与后台 threads 的 updatedAt DESC 顺序一致）
+        list.put(FeedbackApi.encodeThread(thread))
+        for (i in 0 until old.length()) {
+            val o = old.optJSONObject(i) ?: continue
+            if (o.optInt("id") != thread.id) list.put(o)
+        }
+        d.put("threads", list)
+        if (d.optLong("threadsCachedAt", 0L) == 0L) d.put("threadsCachedAt", System.currentTimeMillis())
+    }
+    /** 定期清理（由 FeedbackNotifier 周期任务按后台配置的 cacheDays 调用；0=永久不清理）。 */
+    fun runScheduledPrune(context: Context, now: Long = System.currentTimeMillis()): Int { return synchronized(lock) {
+        val cfg = FeedbackCachePolicy.load(context)
+        if (!FeedbackCachePolicy.shouldPrune(context, now)) return 0
+        FeedbackCachePolicy.notePrune(context, now)
+        if (cfg.cacheDays <= 0) return 0
+        val root = readRoot(context)
+        val removed = pruneRoot(root, cfg.cacheDays, now)
+        if (removed > 0) { writeRoot(context, root); android.util.Log.d("MyVPN", "feedback-cache pruned removed=$removed days=${cfg.cacheDays}") }
+        removed
+    } }
+    fun prune(context: Context, cacheDays: Int, now: Long = System.currentTimeMillis()): Int { return synchronized(lock) {
+        if (cacheDays <= 0) return 0
+        val root = readRoot(context)
+        val removed = pruneRoot(root, cacheDays, now)
+        if (removed > 0) { writeRoot(context, root); android.util.Log.d("MyVPN", "feedback-cache pruned removed=$removed days=$cacheDays") }
+        removed
+    } }
+    fun load(context: Context, deviceId: String, cacheDays: Int, now: Long = System.currentTimeMillis()): FbCachedDevice { return synchronized(lock) {
+        val root = readRoot(context)
+        val removed = pruneRoot(root, cacheDays, now)
+        if (removed > 0) writeRoot(context, root)
+        val d = root.optJSONObject("devices")?.optJSONObject(deviceId) ?: return FbCachedDevice(emptyList(), emptyMap())
+        val threads = d.optJSONArray("threads")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { o -> runCatching { FeedbackApi.decodeThread(o) }.getOrNull() } }
+        } ?: emptyList()
+        val details = mutableMapOf<Int, FbCachedDetail>()
+        d.optJSONObject("details")?.let { dets ->
+            for (key in dets.keys()) {
+                val det = dets.optJSONObject(key) ?: continue
+                val t = det.optJSONObject("thread")?.let { runCatching { FeedbackApi.decodeThread(it) }.getOrNull() } ?: continue
+                val msgs = det.optJSONArray("messages")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { o -> runCatching { FeedbackApi.decodeMessage(o) }.getOrNull() } }
+                } ?: emptyList()
+                details[t.id] = FbCachedDetail(t, msgs, det.optLong("cachedAt", 0L))
+            }
+        }
+        FbCachedDevice(threads, details)
+    } }
+    fun saveThreads(context: Context, deviceId: String, threads: List<FbThread>, cacheDays: Int) = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        val root = readRoot(context)
+        pruneRoot(root, cacheDays, now)
+        val d = deviceObj(root, deviceId)
+        val arr = JSONArray(); threads.forEach { arr.put(FeedbackApi.encodeThread(it)) }
+        d.put("threads", arr); d.put("threadsCachedAt", now)
+        pruneRoot(root, cacheDays, now)
+        writeRoot(context, root)
+    }
+    fun saveDetail(context: Context, deviceId: String, threadId: Int, thread: FbThread, rawMessages: List<FbMessage>, cacheDays: Int) = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        val root = readRoot(context)
+        pruneRoot(root, cacheDays, now)
+        val d = deviceObj(root, deviceId)
+        val dets = d.optJSONObject("details") ?: JSONObject().also { d.put("details", it) }
+        val msgs = JSONArray(); rawMessages.forEach { msgs.put(FeedbackApi.encodeMessage(it)) }
+        dets.put(threadId.toString(), JSONObject().put("cachedAt", now).put("thread", FeedbackApi.encodeThread(thread)).put("messages", msgs))
+        d.put("details", dets)
+        upsertThread(d, thread)
+        writeRoot(context, root)
+    }
+    fun updateThread(context: Context, deviceId: String, threadId: Int, thread: FbThread, cacheDays: Int) { synchronized(lock) {
+        val root = readRoot(context)
+        val d = root.optJSONObject("devices")?.optJSONObject(deviceId) ?: return
+        val dets = d.optJSONObject("details")
+        dets?.optJSONObject(threadId.toString())?.let { det -> det.put("thread", FeedbackApi.encodeThread(thread)) }
+        upsertThread(d, thread)
+        pruneRoot(root, cacheDays, System.currentTimeMillis())
+        writeRoot(context, root)
+    } }
+    fun clear(context: Context) {
+        synchronized(lock) { runCatching { file(context).delete() } }
+        runCatching { context.getSharedPreferences("feedback_cache_policy", Context.MODE_PRIVATE).edit().clear().apply() }
+    }
+}
+
 // ───────────────────────── 会话页 ─────────────────────────
 
 @Composable
@@ -845,7 +1081,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     val context = LocalContext.current
     val deviceId = remember { DeviceHeartbeat.deviceId(context) }
     val appVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.48"
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.49"
     }
     var types by remember { mutableStateOf<List<FbType>>(emptyList()) }
     var threads by remember { mutableStateOf<List<FbThread>>(emptyList()) }
@@ -877,6 +1113,10 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     var reconnectTick by remember { mutableIntStateOf(0) }
     var diagnosticsOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // task-18：后台配置（userCloseEnabled / feedbackClientCacheDays）先读本地上次成功值，进入页面立即用 /api/client-config 刷新
+    var fbConfig by remember { mutableStateOf(FeedbackCachePolicy.load(context)) }
+    var showEndConfirm by remember { mutableStateOf(false) }
+    var ending by remember { mutableStateOf(false) }
 
     fun clearAttachment() { attachedImage = null; attachedFile = null; attachedVideo = null; attachedMime = "" }
 
@@ -903,8 +1143,13 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
             if (isClosedNow) {
                 clearAttachment()
                 adminTyping = false
+                showEndConfirm = false
                 runCatching { socket?.send(JSONObject().put("type", "typing").put("threadId", id).put("isTyping", false).toString()) }
             }
+        }
+        val updated = if (current != null && current.id == id) activeThread else threads.firstOrNull { it.id == id }
+        if (updated != null) scope.launch {
+            withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.updateThread(context, deviceId, id, updated, fbConfig.cacheDays) } }
         }
     }
 
@@ -917,34 +1162,45 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
         e2eeChecked = true
     }
 
+    /** 把一份会话详情（来自服务端或本地缓存）应用到界面；加密会话用本机线程密钥解密文本（有内存缓存），附件仅内存缓存解密。 */
+    suspend fun applyThreadDetail(serverThread: FbThread, rawItems: List<FbMessage>, markRead: Boolean) {
+        val id = serverThread.id
+        // 加密标识以服务端 encryptionMode 为准；若历史数据漏标但消息已带密文，同样按端到端加密处理并显示标识
+        val encrypted = serverThread.encryptionMode == "e2ee" || rawItems.any { it.ciphertext.isNotBlank() }
+        val thread = if (encrypted && serverThread.encryptionMode != "e2ee") serverThread.copy(encryptionMode = "e2ee") else serverThread
+        val plain = withContext(Dispatchers.IO) { if (encrypted) E2EECrypto.decrypt(context, id, rawItems) else rawItems }
+        val switched = activeId != id
+        if (switched) { reply = ""; clearAttachment() }
+        activeId = id; activeThread = thread; messages = plain; showNew = false; loading = false; loadFailed = false; error = null
+        adminTyping = false
+        // 列表态同步（含 closedAt/closedBy/closeReason/权限位等完整字段）；closed 直接由 status 得出
+        threads = threads.map {
+            if (it.id == id) it.copy(
+                status = thread.status, closedAt = thread.closedAt, closedBy = thread.closedBy, closeReason = thread.closeReason,
+                lastMessage = thread.lastMessage, updatedAt = thread.updatedAt, unreadAdmin = thread.unreadAdmin, encryptionMode = thread.encryptionMode,
+                filePermissionImage = thread.filePermissionImage, filePermissionFile = thread.filePermissionFile, filePermissionVideo = thread.filePermissionVideo,
+                fileMaxMB = thread.fileMaxMB, videoMaxMB = thread.videoMaxMB,
+            ) else it
+        }
+        // 已结束：只读。丢弃待发附件，不允许再发送/上传；草稿文字保留在本机内存（重开后可继续发送）
+        if (thread.isClosed) { clearAttachment(); showEndConfirm = false }
+        // 普通（服务器加密）会话：如果创建时是用户确认过「不使用端到端加密」的，保留当时的原因，在流末尾说明。
+        plainReason = if (encrypted) null else runCatching {
+            context.getSharedPreferences("feedback_plain", Context.MODE_PRIVATE).getString("reason_$id", null)
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        // 权限被回收时丢弃不再允许发送的待发附件（E2EE 会话同样按权限位放开；附件会加密后上传）
+        if (!thread.filePermissionImage) attachedImage = null
+        if (!thread.filePermissionFile) attachedFile = null
+        if (!thread.filePermissionVideo) attachedVideo = null
+        if (markRead) withContext(Dispatchers.IO) { runCatching { FeedbackApi.read(id, deviceId) } }
+    }
+
     suspend fun openThread(id: Int) {
         val result = withContext(Dispatchers.IO) { runCatching { FeedbackApi.threadDetail(id, deviceId) } }
         result.onSuccess { (serverThread, items) ->
-            // 加密标识以服务端 encryptionMode 为准；若历史数据漏标但消息已带密文，同样按端到端加密处理并显示标识
-            val encrypted = serverThread.encryptionMode == "e2ee" || items.any { it.ciphertext.isNotBlank() }
-            val thread = if (encrypted && serverThread.encryptionMode != "e2ee") serverThread.copy(encryptionMode = "e2ee") else serverThread
-            val plain = withContext(Dispatchers.IO) { if (encrypted) E2EECrypto.decrypt(context, id, items) else items }
-            val switched = activeId != id
-            if (switched) { reply = ""; clearAttachment() }
-            activeId = id; activeThread = thread; messages = plain; showNew = false; loading = false; loadFailed = false; error = null
-            adminTyping = false
-            // 列表态同步（最新的 status / 未读 / 最近消息）；会话列表用同一份 FbThread 模型，closed 直接由 status 得出
-            threads = threads.map {
-                if (it.id == id) it.copy(status = thread.status, lastMessage = thread.lastMessage, updatedAt = thread.updatedAt, unreadAdmin = thread.unreadAdmin, encryptionMode = thread.encryptionMode) else it
-            }
-            // 已结束：只读。丢弃待发附件，不允许再发送/上传；草稿文字保留在本机内存（重开后可继续发送）
-            if (thread.isClosed) {
-                clearAttachment()
-            }
-            // 普通（服务器加密）会话：如果创建时是用户确认过「不使用端到端加密」的，保留当时的原因，在流末尾说明。
-            plainReason = if (encrypted) null else runCatching {
-                context.getSharedPreferences("feedback_plain", Context.MODE_PRIVATE).getString("reason_$id", null)
-            }.getOrNull()?.takeIf { it.isNotBlank() }
-            // 权限被回收时丢弃不再允许发送的待发附件（E2EE 会话同样按权限位放开；附件会加密后上传）
-            if (!thread.filePermissionImage) attachedImage = null
-            if (!thread.filePermissionFile) attachedFile = null
-            if (!thread.filePermissionVideo) attachedVideo = null
-            withContext(Dispatchers.IO) { runCatching { FeedbackApi.read(id, deviceId) } }
+            // 原始（未解密）详情写入本地缓存：E2EE 仅存密文/nonce，解密后的附件明文只驻留内存，不写缓存文件
+            withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.saveDetail(context, deviceId, id, serverThread, items, fbConfig.cacheDays) } }
+            applyThreadDetail(serverThread, items, markRead = true)
         }.onFailure {
             loading = false
             error = fbHumanError(it)
@@ -1031,6 +1287,50 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
         }
     }
 
+    /**
+     * 用户端结束会话（task-19 契约）：POST /api/feedback/threads/:id/close，JSON {deviceId}。
+     * 成功后用返回的权威 thread 立即切只读（closeReason=user, closedBy=null），WS thread.closed 同步所有端；幂等重复调用也返回当前 thread。
+     */
+    fun endConversation() {
+        val thread = activeThread ?: return
+        if (ending) return
+        if (thread.isClosed) { showEndConfirm = false; return }
+        if (!fbConfig.userCloseEnabled) {
+            showEndConfirm = false
+            error = L.t("当前暂不支持用户自行结束反馈会话", "Ending conversations yourself isn't available right now.")
+            return
+        }
+        ending = true; error = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { FeedbackApi.closeThread(thread.id, deviceId) } }
+            ending = false
+            result.onSuccess { closedThread ->
+                showEndConfirm = false
+                val authoritative = if (closedThread.encryptionMode.isBlank()) closedThread.copy(encryptionMode = thread.encryptionMode) else closedThread
+                threads = threads.map { if (it.id == thread.id) authoritative else it }
+                if (activeThread?.id == thread.id) {
+                    activeThread = authoritative
+                    if (authoritative.isClosed) {
+                        clearAttachment(); adminTyping = false
+                        runCatching { socket?.send(JSONObject().put("type", "typing").put("threadId", thread.id).put("isTyping", false).toString()) }
+                    }
+                }
+                withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.updateThread(context, deviceId, thread.id, authoritative, fbConfig.cacheDays) } }
+                android.util.Log.d("MyVPN", "feedback thread closed by user id=${thread.id} status=${authoritative.status} closeReason=${authoritative.closeReason}")
+                // 重新拉一次详情/已读状态（失败也不影响已切到只读的权威 thread 状态）
+                openThread(thread.id)
+            }.onFailure { t ->
+                val raw = t.message.orEmpty()
+                if (raw.contains("暂不支持用户自行结束") || raw.contains("USER_CLOSE_DISABLED")) {
+                    fbConfig = fbConfig.copy(userCloseEnabled = false)
+                    withContext(Dispatchers.IO) { runCatching { FeedbackCachePolicy.apply(context, fbConfig) } }
+                }
+                showEndConfirm = false
+                error = fbStageError("结束失败：", "Couldn't end: ", t)
+            }
+        }
+    }
+
     // 系统照片选择器（单张，只读用户选中的那一张）；不再用宽泛的 GetContent("image/*")
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) scope.launch {
@@ -1084,12 +1384,59 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
 
     suspend fun loadInitial() {
         loading = true; slowLoad = false; loadFailed = false; error = null
+        // 1) 先读后台公开 client-config：feedbackClientCacheDays / userCloseEnabled（不写死；请求失败时退回上次成功值，再退回契约默认）
+        val cfgResult = withContext(Dispatchers.IO) { runCatching { FeedbackApi.clientConfig() } }
+        cfgResult.onSuccess { cfg ->
+            fbConfig = cfg
+            withContext(Dispatchers.IO) {
+                FeedbackCachePolicy.apply(context, cfg)
+                FeedbackLocalCache.prune(context, cfg.cacheDays)
+            }
+            android.util.Log.d("MyVPN", "feedback client-config userCloseEnabled=${cfg.userCloseEnabled} feedbackClientCacheDays=${cfg.cacheDays}")
+        }.onFailure {
+            fbConfig = FeedbackCachePolicy.load(context)
+            android.util.Log.w("MyVPN", "feedback client-config failed, using cached/default policy: userCloseEnabled=${fbConfig.userCloseEnabled} feedbackClientCacheDays=${fbConfig.cacheDays}")
+        }
+        // 2) 本地缓存先展示（不等待网络）：有缓存时立即退出全屏 loading，随后在后台刷新服务端数据
+        val cached = withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.load(context, deviceId, fbConfig.cacheDays) }.getOrNull() }
+        var displayedFromCache = false
+        if (cached != null && cached.threads.isNotEmpty()) {
+            val mostRecentDetail = cached.details.values.maxByOrNull { it.cachedAt }
+            val wanted = when {
+                initialThreadId > 0 -> initialThreadId
+                mostRecentDetail != null -> mostRecentDetail.thread.id
+                else -> cached.threads.first().id
+            }
+            val detail = cached.details[wanted] ?: cached.details[cached.threads.first().id]
+            if (detail != null) {
+                threads = cached.threads
+                applyThreadDetail(detail.thread, detail.messages, markRead = false)
+                displayedFromCache = true
+                android.util.Log.d("MyVPN", "feedback-cache displayed thread=${detail.thread.id} messages=${detail.messages.size} cachedAt=${detail.cachedAt}")
+            } else if (initialThreadId <= 0) {
+                threads = cached.threads
+            }
+        }
+        // 3) 后台刷新（始终执行，成功后覆盖缓存与界面）
         val typesResult = withContext(Dispatchers.IO) { runCatching { FeedbackApi.types() } }
         val threadsResult = withContext(Dispatchers.IO) { runCatching { FeedbackApi.threads(deviceId) } }
         typesResult.onSuccess { types = it }
-        threadsResult.onSuccess { threads = it }
-        if (typesResult.isFailure || threadsResult.isFailure) {
-            error = fbHumanError(typesResult.exceptionOrNull() ?: threadsResult.exceptionOrNull())
+        if (threadsResult.isSuccess) {
+            val fresh = threadsResult.getOrThrow()
+            threads = fresh
+            withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.saveThreads(context, deviceId, fresh, fbConfig.cacheDays) } }
+            if (fresh.isEmpty()) {
+                // 服务端确实没有会话：显示欢迎空态（即使之前展示过旧缓存，也以服务端为准清空当前会话视图）
+                showNew = false; activeId = 0; activeThread = null; messages = emptyList(); loading = false; loadFailed = false; error = null
+                return
+            }
+        } else if (displayedFromCache) {
+            // 缓存先展示成功、后台刷新失败：保留缓存内容，仅提示刷新失败（不把页面打成加载失败）
+            loading = false; loadFailed = false
+            error = fbHumanError(threadsResult.exceptionOrNull())
+            return
+        } else {
+            error = fbHumanError(threadsResult.exceptionOrNull() ?: typesResult.exceptionOrNull())
             loading = false; loadFailed = true
             return
         }
@@ -1156,6 +1503,10 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     LaunchedEffect(Unit) {
         loadInitial()
         refreshE2EEStatus()
+    }
+    // 后台关闭用户结束开关 / 会话已被关闭 / 切到新建页时，自动收起确认框
+    LaunchedEffect(fbConfig.userCloseEnabled, activeThread?.isClosed, showNew, loading) {
+        if (!fbConfig.userCloseEnabled || activeThread?.isClosed == true || showNew || loading) showEndConfirm = false
     }
     LaunchedEffect(loading) {
         if (loading) {
@@ -1312,6 +1663,9 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                     dotColor = if (thread.isClosed) Color(0xFF8FA39B) else liveDot,
                     pill = thread.categoryName.takeIf { it.isNotBlank() }?.let(::fbTypeLabel),
                     showNewAction = true,
+                    showEndAction = !thread.isClosed && fbConfig.userCloseEnabled,
+                    ending = ending,
+                    onEnd = { if (!thread.isClosed && fbConfig.userCloseEnabled) showEndConfirm = true },
                     onBack = goBack,
                     onNew = { openNewFeedback() },
                 )
@@ -1412,6 +1766,9 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                 onContinue = { pendingPlain = null; performSubmit(request, useE2EE = false) },
             )
         }
+        if (showEndConfirm && activeThread?.isClosed != true && !showNew) {
+            EndConversationDialog(ending = ending, onCancel = { if (!ending) showEndConfirm = false }, onConfirm = { endConversation() })
+        }
     }
 }
 
@@ -1438,6 +1795,7 @@ private fun FbRoundIconButton(
 private fun FeedbackHeader(
     subtitle: String, dotColor: Color?, pill: String?, showNewAction: Boolean,
     onBack: () -> Unit, onNew: () -> Unit,
+    showEndAction: Boolean = false, ending: Boolean = false, onEnd: () -> Unit = {},
 ) {
     Row(
         Modifier.fillMaxWidth().background(Color(0x8C060C0A)).padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 4.dp),
@@ -1466,6 +1824,21 @@ private fun FeedbackHeader(
             val round = RoundedCornerShape(999.dp)
             Box(Modifier.clip(round).background(Color(0x143BE3A4)).border(1.dp, Color(0x2E3BE3A4), round).padding(horizontal = 10.dp, vertical = 5.dp)) {
                 Text(pill, color = Color(0xFFB9E9D5), fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (showEndAction) {
+            // task-18：用户端「结束会话」入口（仅未结束且后台 client-config.userCloseEnabled=true 时显示）
+            val endShape = RoundedCornerShape(999.dp)
+            Box(
+                Modifier.padding(start = 5.dp).height(32.dp).clip(endShape)
+                    .background(Color(0x1AFF8B8B)).border(1.dp, Color(0x40FF8B8B), endShape)
+                    .clickable(enabled = !ending, role = Role.Button, onClick = onEnd).padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (ending) L.t("结束中…", "Ending…") else L.t("结束会话", "End chat"),
+                    color = Color(0xFFFFB3B3), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                )
             }
         }
         if (showNewAction) {
@@ -1975,16 +2348,23 @@ private fun InlineAttachment(message: FbMessage, mine: Boolean, threadId: Int) {
     val isVideo = message.attachmentType == "video"
     val label = (if (isVideo) L.t("视频：", "Video: ") else L.t("附件：", "Attachment: ")) + message.attachmentName.ifBlank { L.t("未命名文件", "Unnamed file") }
     val uri = fbAttachmentUrl(message.attachmentUrl)
+    var showVideo by remember(message.id) { mutableStateOf(false) }
     Row(
         Modifier.padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).clickable {
-            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(uri))) }
+            if (isVideo) showVideo = true
+            else runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(uri))) }
         }.padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.AttachFile, contentDescription = null, tint = if (mine) FUserInk else Color(0xFF8FD5FF), modifier = Modifier.size(15.dp))
+        Icon(if (isVideo) Icons.Rounded.PlayArrow else Icons.Outlined.AttachFile, contentDescription = if (isVideo) L.t("播放视频", "Play video") else null, tint = if (mine) FUserInk else Color(0xFF8FD5FF), modifier = Modifier.size(if (isVideo) 19.dp else 15.dp))
         Spacer(Modifier.width(5.dp))
         Text(label, color = if (mine) FUserInk else Color(0xFFB9D8FF), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (isVideo) {
+            Spacer(Modifier.width(5.dp))
+            Text(L.t("点击全屏播放", "Tap to play"), color = if (mine) FUserInk.copy(alpha = 0.65f) else Color(0xFF7FA7C9), fontSize = 10.sp)
+        }
     }
+    if (showVideo) FullScreenVideoPlayer(FbVideoSource.Url(uri), onClose = { showVideo = false })
 }
 
 /** v2 加密图片气泡：拉签名 URL 密文 → 线程密钥 AES-GCM 解密 → MVFB 校验 → 解码原图；失败区分「无法解密附件」与网络重试。 */
@@ -1996,6 +2376,7 @@ private fun EncryptedImage(message: FbMessage, threadId: Int, modifier: Modifier
     var decryptFailed by remember(message.id) { mutableStateOf(false) }
     var netFailed by remember(message.id) { mutableStateOf(false) }
     var attempt by remember(message.id) { mutableIntStateOf(0) }
+    var showFull by remember(message.id) { mutableStateOf(false) }
     LaunchedEffect(message.id, attempt) {
         if (bitmap != null) return@LaunchedEffect
         decryptFailed = false; netFailed = false
@@ -2016,7 +2397,7 @@ private fun EncryptedImage(message: FbMessage, threadId: Int, modifier: Modifier
     when {
         loaded != null -> Image(
             bitmap = loaded.asImageBitmap(), contentDescription = L.t("加密的反馈图片附件", "Encrypted feedback image attachment"),
-            modifier = modifier, contentScale = ContentScale.Fit,
+            modifier = modifier.clickable { showFull = true }, contentScale = ContentScale.Fit,
         )
         decryptFailed -> Box(placeholder.border(1.dp, Color(0x1CB0E0D0), shape), contentAlignment = Alignment.Center) {
             Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -2036,6 +2417,9 @@ private fun EncryptedImage(message: FbMessage, threadId: Int, modifier: Modifier
             CircularProgressIndicator(color = FAccent.copy(alpha = 0.65f), strokeWidth = 1.5.dp, modifier = Modifier.size(18.dp))
         }
     }
+    if (showFull && loaded != null) {
+        FullScreenImageViewer(loaded, L.t("加密的反馈图片附件", "Encrypted feedback image attachment"), onClose = { showFull = false })
+    }
 }
 
 /**
@@ -2052,6 +2436,7 @@ private fun EncryptedInlineAttachment(message: FbMessage, threadId: Int, mine: B
     var attempt by remember(message.id) { mutableIntStateOf(0) }
     var opening by remember(message.id) { mutableStateOf(false) }
     var openError by remember(message.id) { mutableStateOf<String?>(null) }
+    var showVideo by remember(message.id) { mutableStateOf(false) }
     LaunchedEffect(message.id, attempt) {
         if (plain != null) return@LaunchedEffect
         decryptFailed = false; netFailed = false
@@ -2086,7 +2471,10 @@ private fun EncryptedInlineAttachment(message: FbMessage, threadId: Int, mine: B
             Modifier.clip(RoundedCornerShape(10.dp))
                 .clickable(enabled = !opening && (plain != null || netFailed)) {
                     val p = plain
-                    if (p != null) openDecrypted(p) else if (netFailed) attempt++
+                    if (p != null) {
+                        val isVideo = p.type == "video" || message.attachmentType == "video"
+                        if (isVideo) showVideo = true else openDecrypted(p)
+                    } else if (netFailed) attempt++
                 }.padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2094,12 +2482,16 @@ private fun EncryptedInlineAttachment(message: FbMessage, threadId: Int, mine: B
             when {
                 p != null -> {
                     val isVideo = p.type == "video" || message.attachmentType == "video"
-                    Icon(if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.AttachFile, contentDescription = null, tint = iconTint, modifier = Modifier.size(15.dp))
+                    Icon(if (isVideo) Icons.Rounded.PlayArrow else Icons.Outlined.AttachFile, contentDescription = if (isVideo) L.t("播放视频", "Play video") else null, tint = iconTint, modifier = Modifier.size(if (isVideo) 19.dp else 15.dp))
                     Spacer(Modifier.width(5.dp))
                     Text(
                         (if (isVideo) L.t("视频：", "Video: ") else L.t("附件：", "Attachment: ")) + p.name,
                         color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
+                    if (isVideo) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(L.t("点击全屏播放", "Tap to play"), color = tint.copy(alpha = 0.65f), fontSize = 10.sp)
+                    }
                     Spacer(Modifier.width(5.dp))
                     Icon(Icons.Rounded.Lock, contentDescription = L.t("已端到端加密", "End-to-end encrypted"), tint = tint.copy(alpha = 0.6f), modifier = Modifier.size(10.dp))
                 }
@@ -2122,6 +2514,134 @@ private fun EncryptedInlineAttachment(message: FbMessage, threadId: Int, mine: B
         }
         openError?.let { Text(it, color = errTint, fontSize = 10.5.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 2.dp)) }
     }
+    val videoPlain = plain
+    if (showVideo && videoPlain != null) {
+        FullScreenVideoPlayer(FbVideoSource.Bytes(videoPlain.bytes, videoPlain.name, videoPlain.mime, "${threadId}_${message.id}"), onClose = { showVideo = false })
+    }
+}
+
+/** 视频来源：明文会话直接播放签名 URL；E2EE 会话播放内存缓存里的解密明文（临时文件仅用于播放，关闭即删）。 */
+private sealed class FbVideoSource {
+    data class Url(val url: String) : FbVideoSource()
+    data class Bytes(val bytes: ByteArray, val name: String, val mime: String, val key: String) : FbVideoSource()
+}
+
+/** 图片全屏预览：黑底沉浸式 Dialog；双指缩放（1–5x）、拖动平移、双击快速放大/还原、右上角关闭。 */
+@Composable
+private fun FullScreenImageViewer(bitmap: Bitmap, description: String, onClose: () -> Unit) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        var scale by remember { mutableFloatStateOf(1f) }
+        var offset by remember { mutableStateOf(Offset.Zero) }
+        val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+            val next = (scale * zoomChange).coerceIn(1f, 5f)
+            scale = next
+            offset = if (next <= 1f) Offset.Zero else Offset(
+                (offset.x + panChange.x).coerceIn(-1200f, 1200f),
+                (offset.y + panChange.y).coerceIn(-1600f, 1600f),
+            )
+        }
+        Box(
+            Modifier.fillMaxSize().background(Color.Black)
+                .transformable(transformState)
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = {
+                        if (scale > 1f) { scale = 1f; offset = Offset.Zero } else { scale = 2.5f }
+                    })
+                },
+        ) {
+            Image(
+                bitmap = bitmap.asImageBitmap(), contentDescription = description, contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
+                },
+            )
+            FbRoundIconButton(
+                Icons.Rounded.Close, L.t("关闭", "Close"), 36.dp, Color.White, onClose,
+                Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 6.dp, end = 10.dp),
+            )
+            Text(
+                L.t("双指缩放 · 双击放大 · 点 × 关闭", "Pinch to zoom · Double-tap to enlarge"),
+                color = Color(0x99FFFFFF), fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 20.dp),
+            )
+        }
+    }
+}
+
+/** 视频全屏播放：黑底 Dialog + 系统 VideoView/MediaController（播放/暂停/进度拖拽）。E2EE 明文只写临时播放文件，关闭 Dialog 即删除。 */
+@Composable
+private fun FullScreenVideoPlayer(source: FbVideoSource, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var tempFile by remember(source) { mutableStateOf<File?>(null) }
+    var prepareError by remember(source) { mutableStateOf<String?>(null) }
+    var preparing by remember(source) { mutableStateOf(source is FbVideoSource.Bytes) }
+    LaunchedEffect(source) {
+        if (source is FbVideoSource.Bytes) {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.cacheDir, "feedback").apply { mkdirs() }
+                    val ext = when (source.mime.lowercase(Locale.ROOT)) { "video/mp4" -> "mp4"; "video/webm" -> "webm"; else -> "mov" }
+                    val f = File(dir, "preview_${source.key.hashCode()}_${System.nanoTime()}.$ext")
+                    f.writeBytes(source.bytes)
+                    f
+                }
+            }
+            res.onSuccess { tempFile = it; preparing = false }.onFailure {
+                prepareError = L.t("视频加载失败，请重试", "Couldn't load this video. Please try again."); preparing = false
+            }
+        }
+    }
+    DisposableEffect(source) {
+        onDispose { runCatching { tempFile?.delete() } }
+    }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            val uri: Uri? = when (source) {
+                is FbVideoSource.Url -> Uri.parse(source.url)
+                is FbVideoSource.Bytes -> tempFile?.let { Uri.fromFile(it) }
+            }
+            val errorText = prepareError
+            when {
+                uri != null -> key(uri) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                setVideoURI(uri)
+                                val controller = MediaController(ctx).also { it.setAnchorView(this) }
+                                setMediaController(controller)
+                                setOnPreparedListener { mp -> mp.isLooping = false; start(); controller.show(0) }
+                                setOnErrorListener { _, _, _ ->
+                                    prepareError = L.t("视频播放失败，可能格式不受支持", "Couldn't play this video. The format may not be supported."); true
+                                }
+                                setOnCompletionListener { controller.show(0) }
+                                requestFocus()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        onRelease = { it.stopPlayback() },
+                    )
+                    if (errorText != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(errorText, color = Color(0xFFFFB3B3), fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 28.dp))
+                    }
+                }
+                errorText != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(errorText, color = Color(0xFFFFB3B3), fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 28.dp))
+                }
+                preparing -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = FAccent, strokeWidth = 1.8.dp, modifier = Modifier.size(24.dp))
+                }
+            }
+            FbRoundIconButton(
+                Icons.Rounded.Close, L.t("关闭播放器", "Close player"), 36.dp, Color.White, onClose,
+                Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 6.dp, end = 10.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -2129,6 +2649,7 @@ private fun FeedbackImage(url: String, modifier: Modifier = Modifier) {
     var attempt by remember(url) { mutableStateOf(0) }
     var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(url) { mutableStateOf(false) }
+    var showFull by remember(url) { mutableStateOf(false) }
     LaunchedEffect(url, attempt) {
         val cached = FeedbackImageCache.get(url)
         if (cached != null) { bitmap = cached; failed = false; return@LaunchedEffect }
@@ -2142,7 +2663,7 @@ private fun FeedbackImage(url: String, modifier: Modifier = Modifier) {
     when {
         loaded != null -> Image(
             bitmap = loaded.asImageBitmap(), contentDescription = L.t("反馈图片附件", "Feedback image attachment"),
-            modifier = modifier, contentScale = ContentScale.Fit,
+            modifier = modifier.clickable { showFull = true }, contentScale = ContentScale.Fit,
         )
         // 失败卡（C-11e）：圆角 12、底 #0D1412、描边 line、警告图标 14 + 文案 11 #FF9999；整卡可点重试，不出现破图图标/文件名
         failed -> Box(placeholder.border(1.dp, Color(0x1CB0E0D0), shape).clickable { attempt++ }, contentAlignment = Alignment.Center) {
@@ -2155,6 +2676,9 @@ private fun FeedbackImage(url: String, modifier: Modifier = Modifier) {
         else -> Box(placeholder, contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = FAccent.copy(alpha = 0.65f), strokeWidth = 1.5.dp, modifier = Modifier.size(18.dp))
         }
+    }
+    if (showFull && loaded != null) {
+        FullScreenImageViewer(loaded, L.t("反馈图片附件", "Feedback image attachment"), onClose = { showFull = false })
     }
 }
 
@@ -2370,6 +2894,71 @@ private fun ToolButton(icon: ImageVector, description: String, active: Boolean, 
  * 文案对齐 iOS：标题「本次不使用端到端加密」，正文「{原因}。继续提交后，消息会以服务器加密存储，管理员可读。」，
  * 按钮「取消 / 继续提交」。默认安全选项「取消」用 accent 描边强调，「继续提交」用琥珀警示色。
  */
+/** 用户端结束会话确认框：确认后调用用户 close 接口并立即切只读；结束中按钮显示进度并禁用关闭/重复点击。 */
+@Composable
+private fun EndConversationDialog(ending: Boolean, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    Dialog(
+        onDismissRequest = { if (!ending) onCancel() },
+        properties = DialogProperties(dismissOnBackPress = !ending, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
+    ) {
+        val shape = RoundedCornerShape(20.dp)
+        val buttonShape = RoundedCornerShape(13.dp)
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 28.dp).clip(shape)
+                .background(Brush.linearGradient(listOf(Color(0xFF15211D), Color(0xFF0A110F))))
+                .border(1.dp, Color(0x3DFF8B8B), shape)
+                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(Color(0x26FF8B8B)).border(1.dp, Color(0x47FF8B8B), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = Color(0xFFFF9A9A), modifier = Modifier.size(17.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    L.t("结束本次会话？", "End this conversation?"),
+                    color = Color(0xFFEEF7F3), fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                L.t(
+                    "结束后将无法继续发送消息，如有新问题请新建反馈。",
+                    "Once ended, you won't be able to send more messages. Start a new feedback if you have another question.",
+                ),
+                color = Color(0xFFB9CEC4), fontSize = 13.sp, lineHeight = 20.5.sp,
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier.weight(1f).height(48.dp).clip(buttonShape).background(Color(0x1A3BE3A4)).border(1.dp, Color(0x4D3BE3A4), buttonShape)
+                        .clickable(enabled = !ending, onClick = onCancel),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(L.t("取消", "Cancel"), color = Color(0xFFA9F5D8), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(
+                    Modifier.weight(1f).height(48.dp).clip(buttonShape).background(Color(0x2EFF8B8B)).border(1.dp, Color(0x66FF8B8B), buttonShape)
+                        .clickable(enabled = !ending, onClick = onConfirm),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (ending) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(color = Color(0xFFFFB3B3), strokeWidth = 1.8.dp, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(L.t("结束中…", "Ending…"), color = Color(0xFFFFB3B3), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Text(L.t("结束会话", "End conversation"), color = Color(0xFFFFB3B3), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlaintextConfirmDialog(reason: String, onCancel: () -> Unit, onContinue: () -> Unit) {
     Dialog(
@@ -3010,6 +3599,8 @@ private fun applyExifOrientation(source: Bitmap, orientation: Int): Bitmap {
 object FeedbackNotifier {
     fun poll(context: Context) {
         val app = context.applicationContext
+        // task-18：客户端反馈本地缓存定期清理（保留天数来自后台 feedbackClientCacheDays；0=永久不清理）
+        runCatching { FeedbackLocalCache.runScheduledPrune(app) }
         runCatching {
             val deviceId = DeviceHeartbeat.deviceId(app)
             val request = Request.Builder().url(Net.BACKEND + "/api/feedback/unread?deviceId=" + java.net.URLEncoder.encode(deviceId, "UTF-8")).build()
@@ -3027,8 +3618,8 @@ object FeedbackNotifier {
                 val nestedStatus = item.optJSONObject("thread")?.optString("status").orEmpty()
                 val itemClosed = itemStatus.trim().equals("closed", true) || item.optBoolean("closed", false) || nestedStatus.trim().equals("closed", true)
                 if (itemClosed) continue
-                val threadId = item.optInt("threadId"); val body = item.optString("body").ifBlank { "[图片或附件]" }
-                Notifications.post(app, (60000 + (id % 10000)).toInt(), Notifications.CHANNEL_ANNOUNCEMENTS, "MyVPN 管理员回复", body.take(120), feedbackThreadId = threadId)
+                val threadId = item.optInt("threadId"); val body = item.optString("body").ifBlank { L.t("[图片或附件]", "[Image or attachment]") }
+                Notifications.post(app, (60000 + (id % 10000)).toInt(), Notifications.CHANNEL_ANNOUNCEMENTS, L.t("MyVPN 管理员回复", "MyVPN Support replied"), body.take(120), feedbackThreadId = threadId)
             }
             prefs.edit().putLong("last_id", last).apply()
         }

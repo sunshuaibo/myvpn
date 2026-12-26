@@ -462,6 +462,7 @@ internal fun MyVpnUi(
     updateRequest: Int = 0,
     onOpenFeedback: () -> Unit = {},
     onDownloadUpdate: (Net.AndroidUpdate) -> Unit = {},
+    onRestartVpn: () -> Unit = {},
 ) {
     // 语言在根组合里按 Store 当前值实时求值：清除本地数据 / 切换语言后立即生效
     L.en = Store.settings.language == "en" || (Store.settings.language == "system" && Locale.getDefault().language == "en")
@@ -487,6 +488,7 @@ internal fun MyVpnUi(
                         UiSettingsScreen(
                             revision, onRefresh, running, updateRequest = updateRequest,
                             onOpenFeedback = onOpenFeedback, message = onMessage,
+                            starting = starting, onRestartVpn = onRestartVpn,
                         )
                     }
                 }
@@ -1059,7 +1061,7 @@ private fun UiNodeCard(node: Node, selected: Boolean, onSelect: () -> Unit, onDe
                 shape,
             )
             .pressScale(interaction, 0.985f)
-            .clickable(interactionSource = interaction, indication = null, role = Role.RadioButton, onClick = onSelect)
+            .clickable(interactionSource = interaction, indication = null, role = Role.RadioButton, onClickLabel = L.t("选择该节点", "Select this node"), onClick = onSelect)
             .padding(start = 14.dp, end = if (onDelete != null) 2.dp else 12.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1254,6 +1256,7 @@ private fun UiSubscriptionScreen(revision: Int, refresh: () -> Unit, message: (S
 private fun UiSettingsScreen(
     revision: Int, refresh: () -> Unit, running: Boolean, updateRequest: Int = 0,
     onOpenFeedback: () -> Unit = {}, message: (String) -> Unit,
+    starting: Boolean = false, onRestartVpn: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1328,7 +1331,13 @@ private fun UiSettingsScreen(
                     if (Store.settings.mode != mode) {
                         Store.settings.mode = mode; Store.save(); refresh()
                         val modeName = L.t(mode.label, when (mode) { RoutingMode.RULE -> "Rule"; RoutingMode.GLOBAL -> "Global"; RoutingMode.DIRECT -> "Direct" })
-                        message(L.t("分流已切换为「$modeName」，重连后生效", "Routing set to $modeName · Reconnect to apply"))
+                        if (running || starting) {
+                            // 已连接/正在连接时切换分流模式：自动重启隧道以应用新配置，无需用户手动断开再连
+                            message(L.t("正在应用「$modeName」并重启 VPN…", "Applying $modeName · Restarting VPN…"))
+                            onRestartVpn()
+                        } else {
+                            message(L.t("分流已切换为「$modeName」，连接后生效", "Routing set to $modeName · Applies when you connect"))
+                        }
                     }
                 },
             )
@@ -1432,8 +1441,6 @@ private fun UiSettingsScreen(
                     Spacer(Modifier.height(2.dp))
                     val appVersion = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).let { "${it.versionName} (${it.longVersionCode})" } }.getOrDefault("")
                     Text(L.t("版本 $appVersion", "Version $appVersion"), color = Color(0xFF8FA39B), fontSize = 11.5.sp)
-                    Spacer(Modifier.height(1.dp))
-                    Text(L.t("sing-box Libbox · Android", "sing-box Libbox · Android"), color = Color(0xFF6F857B), fontSize = 11.sp)
                 }
                 Spacer(Modifier.width(8.dp))
                 Box(
@@ -1448,7 +1455,7 @@ private fun UiSettingsScreen(
             onCancel = { showClear = false },
             onConfirm = {
                 if (running) MyVpnService.stop(context)
-                Store.clear(); refresh(); showClear = false
+                Store.clear(); FeedbackLocalCache.clear(context); refresh(); showClear = false
                 message(L.t("本地数据已清除", "Local data cleared"))
             },
         )

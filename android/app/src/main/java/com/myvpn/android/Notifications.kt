@@ -21,9 +21,9 @@ object Notifications {
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL_STATUS, "VPN 状态", NotificationManager.IMPORTANCE_DEFAULT))
-        manager.createNotificationChannel(NotificationChannel(CHANNEL_ANNOUNCEMENTS, "公告通知", NotificationManager.IMPORTANCE_HIGH))
-        manager.createNotificationChannel(NotificationChannel(CHANNEL_UPDATE, "版本更新", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_STATUS, L.t("VPN 状态", "VPN status"), NotificationManager.IMPORTANCE_DEFAULT))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ANNOUNCEMENTS, L.t("公告通知", "Announcements"), NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_UPDATE, L.t("版本更新", "App updates"), NotificationManager.IMPORTANCE_HIGH))
     }
 
     fun cancel(context: Context, id: Int) {
@@ -75,8 +75,8 @@ object ClientConfig {
     @Volatile var forceAndroidMinVersion: String = ""
     @Volatile var connectGateEnabled: Boolean = false
     @Volatile var connectGateMinAndroidVersion: String = ""
-    @Volatile var connectGateNoticeTitle: String = "请升级后使用"
-    @Volatile var connectGateNoticeBody: String = "当前版本已停止支持，请更新到最新版后再连接"
+    @Volatile var connectGateNoticeTitle: String = ""
+    @Volatile var connectGateNoticeBody: String = ""
     @Volatile var announcementPollIntervalSeconds: Int = 60
     @Volatile var uiHideAddNode: Boolean = false
     @Volatile var uiHideScanQr: Boolean = false
@@ -103,10 +103,13 @@ object ConnectGatePolicy {
     fun notifyBlocked(context: Context) {
         Notifications.post(
             context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE,
-            ClientConfig.connectGateNoticeTitle, ClientConfig.connectGateNoticeBody,
+            noticeTitle(), noticeBody(),
             openUpdate = true
         )
     }
+    /** 后台未下发自定义文案时按当前界面语言给默认提示（后台下发则原样展示）。 */
+    fun noticeTitle(): String = ClientConfig.connectGateNoticeTitle.ifBlank { L.t("请升级后使用", "Please update to continue") }
+    fun noticeBody(): String = ClientConfig.connectGateNoticeBody.ifBlank { L.t("当前版本已停止支持，请更新到最新版后再连接", "This version is no longer supported. Update to the latest version to connect.") }
 }
 
 object ForceUpdatePolicy {
@@ -156,8 +159,8 @@ object Announcements {
             val gate = root.optJSONObject("connectGate")
             ClientConfig.connectGateEnabled = gate?.optBoolean("enabled", false) == true
             ClientConfig.connectGateMinAndroidVersion = gate?.optString("minAndroidVersion", "") ?: ""
-            ClientConfig.connectGateNoticeTitle = gate?.optString("noticeTitle", "").orEmpty().ifBlank { "请升级后使用" }
-            ClientConfig.connectGateNoticeBody = gate?.optString("noticeBody", "").orEmpty().ifBlank { "当前版本已停止支持，请更新到最新版后再连接" }
+        ClientConfig.connectGateNoticeTitle = gate?.optString("noticeTitle", "").orEmpty()
+        ClientConfig.connectGateNoticeBody = gate?.optString("noticeBody", "").orEmpty()
             val items = root.optJSONArray("items") ?: return
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val lastId = prefs.getLong(LAST_ID, 0)
@@ -175,7 +178,7 @@ object Announcements {
                     context,
                     channel = Notifications.CHANNEL_ANNOUNCEMENTS,
                     id = 2000 + (id % 1000),
-                    title = item.optString("title", "MyVPN 公告"),
+            title = item.optString("title").ifBlank { L.t("MyVPN 公告", "MyVPN announcement") },
                     body = item.optString("body", ""),
                     announcementId = id
                 )
@@ -235,8 +238,8 @@ object SystemNotifications {
                     context,
                     Notifications.STATUS_DISCONNECTED_ID,
                     Notifications.CHANNEL_ANNOUNCEMENTS,
-                    item.optString("title", "节点已停用"),
-                    item.optString("body", "节点已停用，请切换其他节点")
+            item.optString("title").ifBlank { L.t("节点已停用", "Node disabled") },
+            item.optString("body").ifBlank { L.t("节点已停用，请切换其他节点", "This node is no longer available. Please switch to another node.") }
                 )
                 runCatching {
                     val connection = (java.net.URL("${Net.BACKEND}/api/system-notifications/$id/receipt").openConnection() as java.net.HttpURLConnection).apply {
@@ -247,7 +250,7 @@ object SystemNotifications {
                     val body = org.json.JSONObject().put("deviceId", DeviceHeartbeat.deviceId(context)).toString().toByteArray(Charsets.UTF_8)
                     try { connection.outputStream.use { it.write(body) }; connection.responseCode } finally { connection.disconnect() }
                 }
-                onNodeDisabled?.invoke(item.optString("body", "节点已停用，请切换其他节点"))
+            onNodeDisabled?.invoke(item.optString("body").ifBlank { L.t("节点已停用，请切换其他节点", "This node is no longer available. Please switch to another node.") })
             }
         }
     }

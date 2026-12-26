@@ -1,5 +1,6 @@
 package com.myvpn.android
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
@@ -62,6 +63,11 @@ private val Warning = Color(0xFFFFC661)
 
 object L {
     var en = false
+    /** 后台 Service / Worker 等没有经过 Compose 的进程路径也按已保存语言刷新，避免英文模式下发中文通知/错误。 */
+    fun syncLanguage(context: Context) {
+        val lang = runCatching { context.getSharedPreferences("myvpn", Context.MODE_PRIVATE).getString("language", "system") }.getOrNull() ?: "system"
+        en = lang == "en" || (lang == "system" && Locale.getDefault().language == "en")
+    }
     fun t(zh: String, enText: String) = if (en) enText else zh
 }
 
@@ -146,6 +152,8 @@ private fun MyVpnApp() {
     var freeLoading by remember { mutableStateOf(false) }
     var pendingConnect by remember { mutableStateOf(false) }
     var freeFetchDoneTick by remember { mutableIntStateOf(0) }
+    // 分流模式已连接时切换：等待停止旧隧道后自动以新配置重启（用户无需手动重连）
+    var pendingRoutingRestart by remember { mutableStateOf(false) }
     val currentVersion = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0" }.getOrDefault("0")
     }
@@ -190,13 +198,13 @@ private fun MyVpnApp() {
     }
     fun startVpn() {
         if (ClientConfig.deviceBlocked) {
-            Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, "设备已被禁用", "该设备已被后台禁止连接")
-            message = "该设备已被后台禁止连接"
+            Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, L.t("设备已被禁用", "Device disabled"), L.t("该设备已被后台禁止连接", "This device has been blocked by the administrator"))
+            message = L.t("该设备已被后台禁止连接", "This device has been blocked by the administrator")
             return
         }
         if (ConnectGatePolicy.blocked(context)) {
             ConnectGatePolicy.notifyBlocked(context)
-            message = ClientConfig.connectGateNoticeBody
+            message = ConnectGatePolicy.noticeBody()
             return
         }
         val node = Store.selected()
@@ -234,13 +242,13 @@ private fun MyVpnApp() {
             return
         }
         if (!running && ClientConfig.deviceBlocked) {
-            Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, "设备已被禁用", "该设备已被后台禁止连接")
-            message = "该设备已被后台禁止连接"
+            Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, L.t("设备已被禁用", "Device disabled"), L.t("该设备已被后台禁止连接", "This device has been blocked by the administrator"))
+            message = L.t("该设备已被后台禁止连接", "This device has been blocked by the administrator")
             return
         }
         if (!running && ConnectGatePolicy.blocked(context)) {
             ConnectGatePolicy.notifyBlocked(context)
-            message = ClientConfig.connectGateNoticeBody
+            message = ConnectGatePolicy.noticeBody()
             return
         }
         // 等待节点期间用户可能已经连上/已有启动在进行中：不重复授权、不重复启动
@@ -259,13 +267,13 @@ private fun MyVpnApp() {
             return
         }
         if (!running && ClientConfig.deviceBlocked) {
-            Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, "设备已被禁用", "该设备已被后台禁止连接")
-            message = "该设备已被后台禁止连接"
+            Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, L.t("设备已被禁用", "Device disabled"), L.t("该设备已被后台禁止连接", "This device has been blocked by the administrator"))
+            message = L.t("该设备已被后台禁止连接", "This device has been blocked by the administrator")
             return
         }
         if (!running && ConnectGatePolicy.blocked(context)) {
             ConnectGatePolicy.notifyBlocked(context)
-            message = ClientConfig.connectGateNoticeBody
+            message = ConnectGatePolicy.noticeBody()
             return
         }
         CrashReporter.event(context, "connect_click", "node=${Store.selected()?.name ?: "none"} running=$running")
@@ -286,6 +294,13 @@ private fun MyVpnApp() {
     LaunchedEffect(tab) { if (tab == 1) fetchFreeNodes() }
     // 开箱即连：pendingConnect 的免费节点拉取成功后自动走授权/启动（主线程），不要求用户第二次点击
     LaunchedEffect(freeFetchDoneTick) { if (freeFetchDoneTick > 0) continuePendingConnect() }
+    // 分流模式自动重启：stopVpn 把 running/starting 置 false 后，以最新 Store.settings.mode 重新构建配置并启动同一节点
+    LaunchedEffect(pendingRoutingRestart, running, starting) {
+        if (pendingRoutingRestart && !running && !starting) {
+            pendingRoutingRestart = false
+            startVpn()
+        }
+    }
     LaunchedEffect(Unit) {
         var lastUpdateCheck = 0L
         while (true) {
@@ -300,7 +315,7 @@ private fun MyVpnApp() {
                     if (policyRequired || newer) {
                         forceUpdate = update
                         if (newer) {
-                            Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, "MyVPN 新版本", "发现新版本 ${update.version}，请更新后连接")
+                            Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, L.t("MyVPN 新版本", "MyVPN update"), L.t("发现新版本 ${update.version}，请更新后连接", "Version ${update.version} is available. Update to connect."))
                         }
                     } else {
                         forceUpdate = null
@@ -310,7 +325,7 @@ private fun MyVpnApp() {
             }
             if (policyRequired && forceUpdate == null) {
                 forceUpdate = Net.AndroidUpdate(ForceUpdatePolicy.minimumVersion().ifBlank { "latest" }, "https://github.com/sunshuaibo/myvpn/releases/latest")
-                Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, "MyVPN 需要更新", "当前版本已停止支持，请更新后连接")
+                Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, L.t("MyVPN 需要更新", "MyVPN update required"), L.t("当前版本已停止支持，请更新后连接", "This version is no longer supported. Update to connect."))
             }
             delay(maxOf(5, ClientConfig.announcementPollIntervalSeconds).coerceAtMost(3600) * 1000L)
         }
@@ -347,6 +362,12 @@ private fun MyVpnApp() {
             updateRequest = updateRequest,
             onOpenFeedback = { showFeedback = true },
             onDownloadUpdate = { update -> UpdateInstaller.start(context, update.url, update.version) },
+            onRestartVpn = {
+                if (running || starting) {
+                    pendingRoutingRestart = true
+                    runCatching { MyVpnService.stop(context) }
+                }
+            },
         )
     }
 }

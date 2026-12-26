@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit
 /** App 未打开时的后台检查：公告和版本更新，系统允许的最短周期为 15 分钟。 */
 class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
+        L.syncLanguage(applicationContext)
         DeviceHeartbeat.send(applicationContext)
         Announcements.poll(applicationContext)
         val current = runCatching {
@@ -24,8 +25,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, p
                     applicationContext,
                     Notifications.UPDATE_ID,
                     Notifications.CHANNEL_UPDATE,
-                    "MyVPN 新版本",
-                    "发现新版本 ${update.version}，请更新后连接"
+                    L.t("MyVPN 新版本", "MyVPN update"),
+                    L.t("发现新版本 ${update.version}，请更新后连接", "Version ${update.version} is available. Update to connect.")
                 )
             } else {
                 Notifications.cancel(applicationContext, Notifications.UPDATE_ID)

@@ -1,4 +1,4 @@
-﻿package com.myvpn.android
+package com.myvpn.android
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -40,12 +40,14 @@ class MyVpnService : VpnService(), CommandServerHandler {
     private var commandServer: CommandServer? = null
     private var commandClient: io.nekohasekai.libbox.CommandClient? = null
     private var coreThread: Thread? = null
+    @Volatile private var coreGeneration = 0
     private var tun: ParcelFileDescriptor? = null
     private var platform: AndroidPlatform? = null
 
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
+        L.syncLanguage(this)
         createChannel()
     }
 
@@ -59,7 +61,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
         val config = intent?.getStringExtra(EXTRA_CONFIG)
         val name = intent?.getStringExtra(EXTRA_NAME) ?: "MyVPN"
         if (config.isNullOrBlank()) {
-            VpnState.error.value = "缺少节点配置"
+            VpnState.error.value = L.t("缺少节点配置", "Node configuration is missing")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -68,8 +70,20 @@ class MyVpnService : VpnService(), CommandServerHandler {
     }
 
     private fun startCore(config: String, name: String) {
-        if (coreThread?.isAlive == true) return
-        coreThread = kotlin.concurrent.thread(name = "myvpn-core") {
+        val previous = coreThread
+        if (previous?.isAlive == true) {
+            // 分流模式切换自动重启 / 快速重连：上一轮核心已在 stopVpn() 里 closeService 关闭，等旧线程退出再启动新实例
+            runCatching { previous.join(1500) }
+        }
+        if (previous?.isAlive == true) {
+            VpnState.starting.value = false
+            VpnState.running.value = false
+            VpnState.error.value = L.t("VPN 正在重启，请稍后重试", "VPN is restarting. Please try again in a moment.")
+            CrashReporter.event(this, "core_restart_busy", "")
+            return
+        }
+        val generation = ++coreGeneration
+        coreThread = kotlin.concurrent.thread(name = "myvpn-core-$generation") {
             try {
                 CrashReporter.event(this, "core_loading")
                 Libbox.touch()
@@ -99,28 +113,33 @@ class MyVpnService : VpnService(), CommandServerHandler {
                 commandServer?.start()
                 CrashReporter.event(this, "core_server_started")
                 commandServer?.startOrReloadService(config, OverrideOptions())
-                CrashReporter.event(this, "core_service_started")
-                startTrafficClient()
-                DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), true)
-                android.util.Log.d("MyVPN", "core started")
-                VpnState.running.value = true
-                VpnState.starting.value = false
-                VpnState.error.value = null
-                CrashReporter.event(this, "connect_success", "node=$name")
-                updateNotification(name)
+                // 已被 stopVpn()/新一次重启取代：旧线程不得把 running 改回 true 或启动流量线程
+                if (generation == coreGeneration) {
+                    CrashReporter.event(this, "core_service_started")
+                    startTrafficClient()
+                    DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), true)
+                    android.util.Log.d("MyVPN", "core started")
+                    VpnState.running.value = true
+                    VpnState.starting.value = false
+                    VpnState.error.value = null
+                    CrashReporter.event(this, "connect_success", "node=$name")
+                    updateNotification(name)
+                }
             } catch (e: Throwable) {
-                CrashReporter.report(this, "vpn_start", e)
-                VpnState.running.value = false
-                VpnState.starting.value = false
-                VpnState.error.value = e.localizedMessage ?: "VPN 启动失败"
-                CrashReporter.event(this, "connect_failed", e.localizedMessage ?: "VPN 启动失败")
-                android.os.Handler(mainLooper).post { stopVpn() }
+                if (generation == coreGeneration) {
+                    CrashReporter.report(this, "vpn_start", e)
+                    VpnState.running.value = false
+                    VpnState.starting.value = false
+                    VpnState.error.value = e.localizedMessage ?: L.t("VPN 启动失败", "VPN failed to start")
+                    CrashReporter.event(this, "connect_failed", e.localizedMessage ?: "VPN 启动失败")
+                    android.os.Handler(mainLooper).post { stopVpn() }
+                }
             }
         }
         android.os.Handler(mainLooper).postDelayed({
-            if (VpnState.starting.value && !VpnState.running.value) {
+            if (generation == coreGeneration && VpnState.starting.value && !VpnState.running.value) {
                 VpnState.starting.value = false
-                VpnState.error.value = "VPN 核心启动超时（20 秒），请查看后台事件"
+                VpnState.error.value = L.t("VPN 核心启动超时（20 秒），请查看后台事件", "VPN core startup timed out (20s). Check background events.")
                 CrashReporter.event(this, "core_timeout", "starting still true")
                 CrashReporter.event(this, "connect_failed", "VPN 核心启动超时（20 秒）")
                 stopVpn()
@@ -164,8 +183,8 @@ class MyVpnService : VpnService(), CommandServerHandler {
                                 applicationContext,
                                 Notifications.UPDATE_ID,
                                 Notifications.CHANNEL_UPDATE,
-                                "MyVPN 需要更新",
-                                "当前版本低于最低支持版本 ${ForceUpdatePolicy.minimumVersion()}"
+                            L.t("MyVPN 需要更新", "MyVPN update required"),
+                            L.t("当前版本低于最低支持版本 ${ForceUpdatePolicy.minimumVersion()}", "This version is below the minimum supported version ${ForceUpdatePolicy.minimumVersion()}")
                             )
                             stopVpn()
                         }
@@ -178,6 +197,8 @@ class MyVpnService : VpnService(), CommandServerHandler {
     }
 
     private fun stopVpn() {
+        // 使正在启动/在途的核心线程失效（重启/断开后旧线程不能再把状态置为已连接）
+        coreGeneration++
         val wasRunning = VpnState.running.value
         DomainStats.stop(applicationContext)
         runCatching { commandClient?.disconnect() }
@@ -193,7 +214,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
         VpnState.starting.value = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (wasRunning) {
-            Notifications.post(this, Notifications.STATUS_DISCONNECTED_ID, Notifications.CHANNEL_STATUS, "MyVPN", "VPN 已断开")
+            Notifications.post(this, Notifications.STATUS_DISCONNECTED_ID, Notifications.CHANNEL_STATUS, "MyVPN", L.t("VPN 已断开", "VPN disconnected"))
         }
         stopSelf()
     }
@@ -219,7 +240,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL, "VPN 连接", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(CHANNEL, L.t("VPN 连接", "VPN connection"), NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         Notifications.ensureChannels(this)
@@ -241,7 +262,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
     }
 
     private fun startForegroundCompat() {
-        val n = notification("正在连接…")
+        val n = notification(L.t("正在连接…", "Connecting…"))
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIFICATION_ID, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -250,8 +271,8 @@ class MyVpnService : VpnService(), CommandServerHandler {
     }
 
     private fun updateNotification(name: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification("已连接 · $name"))
-        Notifications.post(this, Notifications.STATUS_CONNECTED_ID, Notifications.CHANNEL_STATUS, "MyVPN", "VPN 已连接 · $name")
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(L.t("已连接 · $name", "Connected · $name")))
+        Notifications.post(this, Notifications.STATUS_CONNECTED_ID, Notifications.CHANNEL_STATUS, "MyVPN", L.t("VPN 已连接 · $name", "VPN connected · $name"))
     }
 
     override fun serviceReload() {}
@@ -276,6 +297,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
             val config = ConfigBuilder.build(node, Store.settings.mode, context.filesDir.absolutePath + "/singbox.log")
             Store.selectedId = node.id
             Store.save()
+            android.util.Log.d("MyVPN", "start config routing=${Store.settings.mode.name} node=${node.name}")
             VpnState.starting.value = true
             VpnState.error.value = null
             val intent = Intent(context, MyVpnService::class.java)
@@ -289,7 +311,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
                 }
             } catch (e: Throwable) {
                 VpnState.starting.value = false
-                VpnState.error.value = e.localizedMessage ?: "无法启动 VPN 服务"
+                VpnState.error.value = e.localizedMessage ?: L.t("无法启动 VPN 服务", "Couldn't start the VPN service")
                 CrashReporter.report(context, "service_start", e)
                 throw e
             }
@@ -330,7 +352,7 @@ private class AndroidPlatform(private val service: MyVpnService) : PlatformInter
                 }
             }
         }
-        val pfd = builder.establish() ?: throw IllegalStateException("VpnService.establish 失败")
+            val pfd = builder.establish() ?: throw IllegalStateException(L.t("VpnService.establish 失败", "VpnService.establish failed"))
         service.attachTun(pfd)
         return pfd.fd
     }

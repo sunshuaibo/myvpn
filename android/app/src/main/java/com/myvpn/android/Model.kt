@@ -79,6 +79,10 @@ object Store {
             val array = org.json.JSONArray(raw)
             for (i in 0 until array.length()) NodeJson.from(array.getJSONObject(i))?.let(nodes::add)
         }
+        // 旧数据可能 selected 为空/失效：在内存中归一到第一台，保证首页与节点页选中态一致（不改用户数据文件，下一次保存落盘）
+        if (selectedId.isNullOrBlank() || (nodes.isNotEmpty() && nodes.none { it.id == selectedId })) {
+            selectedId = nodes.firstOrNull()?.id
+        }
     }
 
     fun save() {
@@ -96,16 +100,29 @@ object Store {
 
     fun selected(): Node? = nodes.firstOrNull { it.id == selectedId } ?: nodes.firstOrNull()
 
+    /** 拉取/刷新后保持节点身份稳定：同一线路沿用旧 id，已选中的免费/订阅节点不会因切页刷新被重置回第一台。 */
+    private fun stableNodeKey(n: Node): String = listOf(n.proto.name, n.server, n.port.toString(), n.name, n.uuid.orEmpty(), n.password.orEmpty()).joinToString("|")
+
     fun replaceFree(list: List<Node>) {
+        val oldFree = nodes.filter { it.free }.associateBy { stableNodeKey(it) }
         nodes.removeAll { it.free }
-        nodes.addAll(0, list.map { it.copy(free = true, sourceName = "平台免费") })
+        nodes.addAll(0, list.map { fresh ->
+            val normalized = fresh.copy(free = true, sourceName = "平台免费")
+            val previous = oldFree[stableNodeKey(normalized)]
+            if (previous != null) normalized.copy(id = previous.id) else normalized
+        })
         if (selectedId == null || nodes.none { it.id == selectedId }) selectedId = nodes.firstOrNull()?.id
         save()
     }
 
     fun replaceSubscription(list: List<Node>) {
+        val oldSub = nodes.filter { it.sourceName == "订阅" }.associateBy { stableNodeKey(it) }
         nodes.removeAll { it.sourceName == "订阅" }
-        val tagged = list.map { it.copy(sourceName = "订阅") }
+        val tagged = list.map { fresh ->
+            val normalized = fresh.copy(sourceName = "订阅")
+            val previous = oldSub[stableNodeKey(normalized)]
+            if (previous != null) normalized.copy(id = previous.id) else normalized
+        }
         nodes.addAll(0, tagged)
         if (selectedId == null || nodes.none { it.id == selectedId }) selectedId = nodes.firstOrNull()?.id
         save()

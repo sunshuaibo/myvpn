@@ -80,8 +80,8 @@ object UpdateInstaller {
                     app,
                     Notifications.UPDATE_ID,
                     Notifications.CHANNEL_UPDATE,
-                    "MyVPN 更新下载失败",
-                    error.localizedMessage ?: "请检查网络后重试"
+            L.t("MyVPN 更新下载失败", "MyVPN update download failed"),
+            error.localizedMessage ?: L.t("请检查网络后重试", "Check your connection and try again.")
                 )
             } finally {
                 downloading.set(false)
@@ -103,10 +103,11 @@ object UpdateInstaller {
     }
 
     private fun showProgress(context: Context, percent: Int) {
+        L.syncLanguage(context)
         val builder = NotificationCompat.Builder(context, Notifications.CHANNEL_UPDATE)
             .setSmallIcon(R.drawable.appicon)
-            .setContentTitle("MyVPN 正在下载更新")
-            .setContentText(if (percent >= 0) "已完成 $percent%" else "正在下载…")
+            .setContentTitle(L.t("MyVPN 正在下载更新", "Downloading MyVPN update"))
+            .setContentText(if (percent >= 0) L.t("已完成 $percent%", "$percent% complete") else L.t("正在下载…", "Downloading…"))
             .setProgress(100, percent.coerceAtLeast(0), percent < 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
