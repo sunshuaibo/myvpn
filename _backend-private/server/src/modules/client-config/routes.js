@@ -1,0 +1,174 @@
+import { badRequest } from '../../lib/errors.js';
+
+const KEYS = [
+  ['node_check_interval_seconds', 'nodeCheckIntervalSeconds', 5, 3, 3600],
+  ['app_heartbeat_interval_seconds', 'appHeartbeatIntervalSeconds', 30, 15, 3600],
+  ['vpn_heartbeat_interval_seconds', 'vpnHeartbeatIntervalSeconds', 15, 5, 3600],
+  ['online_timeout_seconds', 'onlineTimeoutSeconds', 60, 15, 7200],
+  ['device_retention_days', 'deviceRetentionDays', 90, 1, 3650],
+  ['live_retention_hours', 'liveRetentionHours', 24, 1, 168],
+];
+
+function clamp(value, min, max, fallback) {
+  const number = Math.round(Number(value));
+  return Number.isFinite(number) ? Math.min(Math.max(number, min), max) : fallback;
+}
+
+export function getClientConfig(app) {
+  const rows = app.db.prepare('SELECT key, value FROM client_config').all();
+  const values = new Map(rows.map((row) => [row.key, row.value]));
+  const result = {};
+  for (const [dbKey, apiKey, fallback, min, max] of KEYS) {
+    result[apiKey] = clamp(values.get(dbKey), min, max, fallback);
+  }
+  const force = (platform) => ({
+    enabled: values.get(`force_${platform}_update`) === '1',
+    minimumVersion: values.get(`force_${platform}_min_version`) || '',
+  });
+  result.forceUpdate = { android: force('android'), ios: force('ios') };
+  const feedbackAutoCloseRaw = values.get('feedback_auto_close_days');
+  result.feedback = {
+    retentionDays: Math.min(Math.max(Number(values.get('feedback_retention_days')) || 30, 1), 3650),
+    closedRetentionDays: clamp(values.get('feedback_closed_retention_days') ?? 7, 1, 3650, 7),
+    // 0 或空字符串表示关闭「长期无新内容自动结束」规则；键缺失默认 7 天
+    autoCloseDays: feedbackAutoCloseRaw === undefined ? 7 : (String(feedbackAutoCloseRaw).trim() === '' ? 0 : clamp(feedbackAutoCloseRaw, 0, 3650, 7)),
+  };
+  result.announcement = {
+    pollIntervalSeconds: Math.min(Math.max(Number(values.get('announcement_poll_interval_seconds')) || 60, 5), 3600),
+    generalEnabled: values.get('general_announcements_enabled') !== '0',
+    nodeDisableEnabled: values.get('node_disable_notifications_enabled') !== '0',
+    titleTemplate: values.get('notification_title_template') || '{title}',
+  };
+  result.ui = {
+    hideAddNode: values.get('ui_hide_add_node') === '1',
+    hideScanQr: values.get('ui_hide_scan_qr') === '1',
+    hideSubscriptions: values.get('ui_hide_subscriptions') === '1',
+    hideUpdateButton: values.get('ui_hide_update_button') === '1',
+    hideHomeStats: values.get('ui_hide_home_stats') === '1',
+    hideAnnouncementEntry: values.get('ui_hide_announcement_entry') === '1',
+  };
+  result.privacy = {
+    deviceHeartbeatEnabled: values.get('privacy_device_heartbeat_enabled') !== '0',
+    domainStatsEnabled: values.get('privacy_domain_stats_enabled') !== '0',
+    diagnosticLogsEnabled: values.get('privacy_diagnostic_logs_enabled') !== '0',
+  };
+  result.connectGate = {
+    enabled: values.get('connect_gate_enabled') === '1',
+    minAndroidVersion: values.get('connect_gate_min_android_version') || '',
+    minIosVersion: values.get('connect_gate_min_ios_version') || '',
+    noticeTitle: values.get('connect_gate_notice_title') || '请升级后使用',
+    noticeBody: values.get('connect_gate_notice_body') || '当前版本已停止支持，请更新到最新版后再连接',
+  };
+  result.freeNodesGate = {
+    enabled: values.get('free_nodes_gate_enabled') === '1',
+    minAndroidVersion: values.get('free_nodes_min_android_version') || '',
+    minIosVersion: values.get('free_nodes_min_ios_version') || '',
+  };
+  return result;
+}
+
+export async function publicClientConfigRoutes(app) {
+  app.get('/api/client-config', async () => getClientConfig(app));
+}
+
+export default async function clientConfigRoutes(app) {
+  app.get('/', { preHandler: [app.authenticate, app.adminOnly] }, async () => getClientConfig(app));
+
+  app.put('/', { preHandler: [app.authenticate, app.adminOnly] }, async (request) => {
+    const body = request.body ?? {};
+    const updates = [];
+    for (const [dbKey, apiKey, fallback, min, max] of KEYS) {
+      if (body[apiKey] === undefined) continue;
+      const value = Number(body[apiKey]);
+      if (!Number.isFinite(value) || value < min || value > max) {
+        throw badRequest(`${apiKey} 必须在 ${min} 到 ${max} 之间`);
+      }
+      updates.push([dbKey, String(Math.round(value))]);
+    }
+    for (const [apiKey, dbKey] of [['forceAndroidMinVersion', 'force_android_min_version'], ['forceIosMinVersion', 'force_ios_min_version']]) {
+      if (body[apiKey] === undefined) continue;
+      const value = String(body[apiKey] ?? '').trim();
+      if (value && !/^[0-9]+(?:\.[0-9]+)*$/.test(value)) throw badRequest(`${apiKey} 版本号格式无效`);
+      updates.push([dbKey, value]);
+    }
+    for (const [apiKey, dbKey] of [['forceAndroidUpdate', 'force_android_update'], ['forceIosUpdate', 'force_ios_update']]) {
+      if (body[apiKey] === undefined) continue;
+      updates.push([dbKey, body[apiKey] ? '1' : '0']);
+    }
+    if (body.feedbackRetentionDays !== undefined) {
+      const value = Number(body.feedbackRetentionDays);
+      if (!Number.isFinite(value) || value < 1 || value > 3650) throw badRequest('反馈保留天数需在 1-3650 天');
+      updates.push(['feedback_retention_days', String(Math.round(value))]);
+    }
+    if (body.feedbackClosedRetentionDays !== undefined) {
+      const value = Number(body.feedbackClosedRetentionDays);
+      if (!Number.isFinite(value) || value < 1 || value > 3650) throw badRequest('已结束会话保留天数需在 1-3650 天');
+      updates.push(['feedback_closed_retention_days', String(Math.round(value))]);
+    }
+    if (body.feedbackAutoCloseDays !== undefined) {
+      const raw = body.feedbackAutoCloseDays;
+      const value = raw === '' || raw === null ? 0 : Number(raw);
+      if (!Number.isFinite(value) || value < 0 || value > 3650) throw badRequest('自动结束天数需在 0-3650 天（0 表示关闭自动结束）');
+      updates.push(['feedback_auto_close_days', String(Math.round(value))]);
+    }
+    if (body.announcementPollIntervalSeconds !== undefined) {
+      const value = Number(body.announcementPollIntervalSeconds);
+      if (!Number.isFinite(value) || value < 5 || value > 3600) throw badRequest('公告轮询间隔需在 5-3600 秒');
+      updates.push(['announcement_poll_interval_seconds', String(Math.round(value))]);
+    }
+    for (const [apiKey, dbKey] of [
+      ['generalAnnouncementsEnabled', 'general_announcements_enabled'],
+      ['nodeDisableNotificationsEnabled', 'node_disable_notifications_enabled'],
+      ['uiHideAddNode', 'ui_hide_add_node'],
+      ['uiHideScanQr', 'ui_hide_scan_qr'],
+      ['uiHideSubscriptions', 'ui_hide_subscriptions'],
+      ['uiHideUpdateButton', 'ui_hide_update_button'],
+      ['uiHideHomeStats', 'ui_hide_home_stats'],
+      ['uiHideAnnouncementEntry', 'ui_hide_announcement_entry'],
+      ['privacyDeviceHeartbeatEnabled', 'privacy_device_heartbeat_enabled'],
+      ['privacyDomainStatsEnabled', 'privacy_domain_stats_enabled'],
+      ['privacyDiagnosticLogsEnabled', 'privacy_diagnostic_logs_enabled'],
+    ]) {
+      if (body[apiKey] === undefined) continue;
+      updates.push([dbKey, body[apiKey] ? '1' : '0']);
+    }
+    if (body.notificationTitleTemplate !== undefined) {
+      const value = String(body.notificationTitleTemplate ?? '').trim().slice(0, 120) || '{title}';
+      updates.push(['notification_title_template', value]);
+    }
+    for (const [apiKey, dbKey] of [['connectMinAndroidVersion', 'connect_gate_min_android_version'], ['connectMinIosVersion', 'connect_gate_min_ios_version']]) {
+      if (body[apiKey] === undefined) continue;
+      const value = String(body[apiKey] ?? '').trim();
+      if (value && !/^[0-9]+(?:\.[0-9]+)*$/.test(value)) throw badRequest(`${apiKey} 版本号格式无效`);
+      updates.push([dbKey, value]);
+    }
+    for (const [apiKey, dbKey] of [['connectNoticeTitle', 'connect_gate_notice_title'], ['connectNoticeBody', 'connect_gate_notice_body']]) {
+      if (body[apiKey] === undefined) continue;
+      const value = String(body[apiKey] ?? '').trim().slice(0, dbKey.endsWith('title') ? 120 : 1000);
+      updates.push([dbKey, value]);
+    }
+    if (body.connectGateEnabled !== undefined) updates.push(['connect_gate_enabled', body.connectGateEnabled ? '1' : '0']);
+    for (const [apiKey, dbKey] of [['freeNodesMinAndroidVersion', 'free_nodes_min_android_version'], ['freeNodesMinIosVersion', 'free_nodes_min_ios_version']]) {
+      if (body[apiKey] === undefined) continue;
+      const value = String(body[apiKey] ?? '').trim();
+      if (value && !/^[0-9]+(?:\.[0-9]+)*$/.test(value)) throw badRequest(`${apiKey} 版本号格式无效`);
+      updates.push([dbKey, value]);
+    }
+    if (body.freeNodesGateEnabled !== undefined) updates.push(['free_nodes_gate_enabled', body.freeNodesGateEnabled ? '1' : '0']);
+    if (!updates.length) throw badRequest('没有待更新的配置');
+    const now = new Date().toISOString();
+    const statement = app.db.prepare(`
+      INSERT INTO client_config (key, value, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `);
+    app.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const [key, value] of updates) statement.run(key, value, now);
+      app.db.exec('COMMIT');
+    } catch (error) {
+      app.db.exec('ROLLBACK');
+      throw error;
+    }
+    return getClientConfig(app);
+  });
+}

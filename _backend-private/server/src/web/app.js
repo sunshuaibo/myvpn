@@ -598,7 +598,9 @@ async function loadClientConfig() {
     if (form?.querySelector('[name="forceIosUpdate"]')) form.querySelector('[name="forceIosUpdate"]').checked = !!data.forceUpdate?.ios?.enabled;
     if (form?.querySelector('[name="forceIosMinVersion"]')) form.querySelector('[name="forceIosMinVersion"]').value = data.forceUpdate?.ios?.minimumVersion || '';
     if (form?.querySelector('[name="announcementPollIntervalSeconds"]')) form.querySelector('[name="announcementPollIntervalSeconds"]').value = data.announcement?.pollIntervalSeconds ?? 60;
-    if (form?.querySelector('[name="feedbackRetentionDays"]')) form.querySelector('[name="feedbackRetentionDays"]').value = data.feedback?.retentionDays ?? 30;
+  if (form?.querySelector('[name="feedbackRetentionDays"]')) form.querySelector('[name="feedbackRetentionDays"]').value = data.feedback?.retentionDays ?? 30;
+  if (form?.querySelector('[name="feedbackClosedRetentionDays"]')) form.querySelector('[name="feedbackClosedRetentionDays"]').value = data.feedback?.closedRetentionDays ?? 7;
+  if (form?.querySelector('[name="feedbackAutoCloseDays"]')) form.querySelector('[name="feedbackAutoCloseDays"]').value = data.feedback?.autoCloseDays ?? 7;
     if (form?.querySelector('[name="notificationTitleTemplate"]')) form.querySelector('[name="notificationTitleTemplate"]').value = data.announcement?.titleTemplate || '{title}';
     const checks = {
       generalAnnouncementsEnabled: data.announcement?.generalEnabled, nodeDisableNotificationsEnabled: data.announcement?.nodeDisableEnabled,
@@ -720,7 +722,7 @@ $('#client-config-form').addEventListener('submit', async (event) => {
   const form = new FormData(formElement);
   try {
     const body = {};
-    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays']) {
+    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays']) {
       body[key] = Number(form.get(key));
     }
     body.notificationTitleTemplate = String(form.get('notificationTitleTemplate') || '{title}');
@@ -803,8 +805,47 @@ $('#content').addEventListener('click', async (event) => {
     if (action === 'feedback-e2ee-attachment-clear') { state.feedback.pendingAttachment = null; renderFeedbackActive(); return; }
     if (action === 'feedback-types') { await openFeedbackTypes(); return; }
     if (action === 'refresh-feedback') { await loadFeedback(); return; }
+    if (action === 'feedback-toggle-status') {
+      const active = state.feedback.active; if (!active) return;
+      const thread = active.thread; const closed = fbwIsClosedThread(thread);
+      if (closed) {
+        if (!await confirmAction('重新打开会话', '重新打开后用户与管理员可以继续发送消息与附件。', '重新打开')) return;
+        const res = await api(`/admin/feedback/threads/${thread.id}/reopen`, { method: 'POST', body: {} });
+        toast('会话已重新打开');
+        state.feedback.threads = state.feedback.threads.map((row) => row.id === thread.id ? { ...row, ...(res.thread || {}) } : row);
+        await loadFeedbackThreadsOnly(); await openFeedbackThread(thread.id, { connect: false });
+      } else {
+        if (!await confirmAction('结束会话', '结束后用户与管理员都不能再发送消息、上传附件或回复；已结束会话将在保留期满后被自动清理。', '结束会话')) return;
+        const res = await api(`/admin/feedback/threads/${thread.id}/close`, { method: 'POST', body: {} });
+        state.feedback.pendingAttachment = null;
+        toast('会话已结束');
+        state.feedback.threads = state.feedback.threads.map((row) => row.id === thread.id ? { ...row, ...(res.thread || {}) } : row);
+        await loadFeedbackThreadsOnly(); await openFeedbackThread(thread.id, { connect: false });
+      }
+      renderFeedbackCleanupInfo();
+      return;
+    }
+    if (action === 'feedback-cleanup-now') {
+      const info = state.feedback.cleanup || {};
+      const autoDays = Number(info.autoCloseDays ?? 7);
+      const closedDays = Number(info.closedRetentionDays ?? 7);
+      const inactiveDays = Number(info.retentionDays ?? 30);
+      const message = `将${autoDays > 0 ? `自动结束超过 ${autoDays} 天无新内容的会话，并` : ''}删除已结束满 ${closedDays} 天或超过 ${inactiveDays} 天无活动的会话及其附件、E2EE 信封与上传记录。此操作不可恢复。`;
+      if (!await confirmAction('立即清理过期会话', message, '立即清理')) return;
+      button.disabled = true;
+      try {
+        const res = await api('/admin/feedback/cleanup/run', { method: 'POST', body: {} });
+        state.feedback.cleanup = res; renderFeedbackCleanupInfo(res);
+        const r = res.lastCleanup || {};
+        toast(`清理完成：删除 ${Number(r.threads || 0)} 个会话${r.autoClosed ? `，自动结束 ${Number(r.autoClosed)} 个会话` : ''}`);
+        await loadFeedback();
+      } catch (error) { toast(error.message || '清理失败，请稍后重试', 'error'); }
+      finally { button.disabled = false; }
+      return;
+    }
     if (action === 'save-feedback-permissions') {
       const active = state.feedback.active; if (!active) return;
+      if (fbwIsClosedThread(active.thread)) { toast('该反馈会话已结束，无法修改发送权限', 'error'); return; }
       const allowImage = $('#feedback-perm-image')?.checked === true; const allowFile = $('#feedback-perm-file')?.checked === true; const allowVideo = $('#feedback-perm-video')?.checked === true; const fileMaxMB = Number($('#feedback-perm-max')?.value) || 5; const videoMaxMB = Number($('#feedback-perm-video-max')?.value) || 30;
       await api(`/admin/feedback/threads/${active.thread.id}/permissions`, { method: 'PATCH', body: { allowImage, allowFile, allowVideo, fileMaxMB, videoMaxMB } });
       toast('发送权限已保存'); await openFeedbackThread(active.thread.id, { connect: false }); return;
@@ -862,7 +903,7 @@ $('#content').addEventListener('click', async (event) => {
 
 
 // ===== 问题反馈会话（反馈会话 · 客户支持工作台，WebSocket 实时） =====
-state.feedback = { threads: [], activeId: null, active: null, socket: null, retryTimer: null, pingTimer: null, connecting: false, sending: false, conn: 'idle', typing: {}, pendingAttachment: null, attachmentBusy: null };
+  state.feedback = { threads: [], activeId: null, active: null, socket: null, retryTimer: null, pingTimer: null, connecting: false, sending: false, conn: 'idle', typing: {}, pendingAttachment: null, attachmentBusy: null, cleanup: null };
 state.deviceListSearch = '';
 
 let fbwOpenSeq = 0;
@@ -900,10 +941,13 @@ function fbwAvatar(thread, active = true) {
 }
 function fbwStatus(thread) {
   const status = String(thread?.status || '').toLowerCase();
-  if (status === 'closed' || status === 'resolved' || status === 'done') return { text: '已完成', cls: 'done' };
+  if (status === 'closed' || status === 'resolved' || status === 'done') return { text: '已结束', cls: 'done' };
   if (status === 'open') return { text: '待处理', cls: '' };
   return { text: '处理中', cls: '' };
 }
+function fbwIsClosedThread(thread) { return String(thread?.status || '').toLowerCase() === 'closed'; }
+function fbwThreadClosed(active) { return Boolean(active && fbwIsClosedThread(active.thread)); }
+function fbwCloseReasonLabel(reason) { return reason === 'auto' ? '自动结束' : '人工结束'; }
 function fbwThreadTitle(row) { return `${row.categoryName || '其他'} · ${row.deviceModel || '未知设备'}`; }
 function fbwPreview(row) {
   const text = String(row.lastMessage || '').replace(/\s+/g, ' ').trim();
@@ -967,7 +1011,22 @@ async function openDeviceFromFeedback(deviceId) {
   if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); row.classList.add('device-row-highlight'); }
 }
 
+function renderFeedbackCleanupInfo(data) {
+  const el = $('#feedback-cleanup-info'); if (!el) return;
+  const d = data || state.feedback.cleanup;
+  if (!d) { el.textContent = '清理任务状态加载中…'; return; }
+  const last = d.lastCleanupAt ? `${formatDate(d.lastCleanupAt)} · 删除 ${Number(d.lastCleanup?.threads || 0)} 个会话` : '尚未执行';
+  const next = d.nextCleanupAt ? formatDate(d.nextCleanupAt) : '—';
+  const autoCloseDays = Number(d.autoCloseDays || 0);
+  el.innerHTML = `<div><b>自动清理</b>${d.running ? '（执行中…）' : ''} · 上次：${esc(last)} · 下次：${esc(next)}</div><div>已结束满 ${esc(String(d.closedRetentionDays ?? 7))} 天删除 · 无活动满 ${esc(String(d.retentionDays ?? 30))} 天删除 · ${autoCloseDays > 0 ? `超过 ${esc(String(autoCloseDays))} 天无新内容自动结束` : '自动结束已关闭'}</div>`;
+}
+async function loadFeedbackCleanupInfo() {
+  try { const data = await api('/admin/feedback/cleanup'); state.feedback.cleanup = data; renderFeedbackCleanupInfo(data); }
+  catch { const el = $('#feedback-cleanup-info'); if (el && !state.feedback.cleanup) el.textContent = '清理任务状态暂不可用'; }
+}
+
 async function loadFeedback() {
+  loadFeedbackCleanupInfo();
   const data = await api('/admin/feedback/threads');
   state.feedback.threads = data.items || [];
   if (state.feedback.activeId && !state.feedback.threads.some((row) => row.id === state.feedback.activeId)) state.feedback.activeId = null;
@@ -980,15 +1039,18 @@ async function loadFeedback() {
 
 function renderFeedbackThreads() {
   const q = ($('#feedback-search')?.value || '').trim().toLowerCase();
-  const items = state.feedback.threads.filter((row) => !q || [row.deviceModel, row.categoryName, row.description, row.lastMessage, row.deviceId, row.platform, row.appVersion].join(' ').toLowerCase().includes(q));
+  const haystack = (row) => [row.deviceModel, row.categoryName, row.description, row.lastMessage, row.deviceId, row.platform, row.appVersion, row.status, row.closeReason, fbwStatus(row).text, row.closeReason === 'auto' ? '自动结束' : '人工结束'].join(' ').toLowerCase();
+  const items = state.feedback.threads.filter((row) => !q || haystack(row).includes(q));
   const box = $('#feedback-thread-list');
   if (!box) return;
   box.innerHTML = items.length ? items.map((row) => {
     const active = row.id === state.feedback.activeId;
-    const typing = (state.feedback.typing[row.id] || 0) > Date.now();
+    const closed = fbwIsClosedThread(row);
+    const typing = !closed && (state.feedback.typing[row.id] || 0) > Date.now();
     const preview = typing ? '对方正在输入…' : fbwPreview(row);
-    const dot = active || Number(row.unreadAdmin || 0) > 0;
-    return `<button type="button" class="fbw-thread${active ? ' active' : ''}" data-action="feedback-open" data-id="${row.id}"><span class="fbw-tav">${esc(fbwAvatar(row, active))}</span><span class="fbw-tcopy"><span class="fbw-tname">${esc(fbwThreadTitle(row))}</span><span class="fbw-tpreview${typing ? ' typing' : ''}">${esc(preview)}</span><span class="fbw-tmeta">${esc(fbwThreadMeta(row))}</span></span>${dot ? `<span class="fbw-unread" title="${active ? '当前会话' : '有未读消息'}"></span>` : ''}</button>`;
+    const dot = active || (!closed && Number(row.unreadAdmin || 0) > 0);
+    const badge = closed ? `<span class="fbw-tstate" title="${row.closeReason === 'auto' ? '超过保留期无新内容，系统自动结束' : '管理员人工结束'}">${row.closeReason === 'auto' ? '已结束·自动' : '已结束·人工'}</span>` : '';
+    return `<button type="button" class="fbw-thread${active ? ' active' : ''}${closed ? ' closed' : ''}" data-action="feedback-open" data-id="${row.id}"><span class="fbw-tav">${esc(fbwAvatar(row, active))}</span><span class="fbw-tcopy"><span class="fbw-tname">${esc(fbwThreadTitle(row))}</span><span class="fbw-tpreview${typing ? ' typing' : ''}">${esc(preview)}</span><span class="fbw-tmeta">${esc(fbwThreadMeta(row))}${badge}</span></span>${dot ? `<span class="fbw-unread" title="${active ? '当前会话' : '有未读消息'}"></span>` : ''}</button>`;
   }).join('') : `<div class="fbw-empty">${q ? '没有匹配的反馈会话' : '暂无用户反馈'}</div>`;
   const active = state.feedback.active;
   if (active) {
@@ -1003,26 +1065,28 @@ const FBW_ENCRYPTED_VIDEO_TYPES = new Set(['video/mp4', 'video/webm', 'video/qui
 function fbwEncryptedAttachmentHtml(row) {
   const att = row._attachment || { state: 'decrypting' };
   const isAdminBubble = row.sender === 'admin';
+  const sideClass = isAdminBubble ? 'fbw-side-admin' : 'fbw-side-user';
   if (att.state !== 'ready') {
     const decrypting = att.state !== 'failed';
-    return `<div class="fbw-attach-state${isAdminBubble ? ' admin' : ''}${decrypting ? ' decrypting' : ' failed'}" data-testid="e2ee-attachment-${decrypting ? 'decrypting' : 'failed'}" title="${esc(att.message || '')}"><span class="fbw-locked-ico" aria-hidden="true">🔒</span><span>${decrypting ? '正在解密加密附件…' : '加密附件 · 无法解密'}</span></div>`;
+    return `<div class="fbw-attach-state${isAdminBubble ? ' admin' : ''} ${sideClass}${decrypting ? ' decrypting' : ' failed'}" data-testid="e2ee-attachment-${decrypting ? 'decrypting' : 'failed'}" title="${esc(att.message || '')}"><span class="fbw-locked-ico" aria-hidden="true">🔒</span><span>${decrypting ? '正在解密加密附件…' : '加密附件 · 无法解密'}</span></div>`;
   }
   const url = esc(att.url || '');
   const name = esc(att.name || '附件');
   const mime = String(att.mime || '').toLowerCase();
   if (row.attachmentType === 'image' && FBW_ENCRYPTED_IMAGE_TYPES.has(mime)) {
-    return `<div class="fbw-image fbw-image-decrypted" title="${esc(att.name || '')}"><img src="${url}" alt="${name}" data-testid="e2ee-attachment-image"></div>`;
+    return `<div class="fbw-image fbw-image-decrypted ${sideClass}" title="${esc(att.name || '')}"><img src="${url}" alt="${name}" data-testid="e2ee-attachment-image"></div>`;
   }
   if (row.attachmentType === 'video' && FBW_ENCRYPTED_VIDEO_TYPES.has(mime)) {
-    return `<video class="fbw-video" controls preload="metadata" src="${url}" data-testid="e2ee-attachment-video"></video>`;
+    return `<video class="fbw-video ${sideClass}" controls preload="metadata" src="${url}" data-testid="e2ee-attachment-video"></video>`;
   }
   // file 类型、未知 MIME 或不在安全内联白名单内的类型：只提供 Blob 下载（download 属性），不内联渲染
-  return `<a class="fbw-file" href="${url}" download="${name}" rel="noopener" data-testid="e2ee-attachment-download"><span aria-hidden="true">📎</span><span class="fbw-file-name">${name}</span><span class="fbw-file-size">${esc(formatBytes(att.size ?? row.attachmentSize))}</span></a>`;
+  return `<a class="fbw-file ${sideClass}" href="${url}" download="${name}" rel="noopener" data-testid="e2ee-attachment-download"><span aria-hidden="true">📎</span><span class="fbw-file-name">${name}</span><span class="fbw-file-size">${esc(formatBytes(att.size ?? row.attachmentSize))}</span></a>`;
 }
 
 function feedbackMessageHtml(row) {
   const isAdmin = row.sender === 'admin';
   const role = isAdmin ? '管理员' : '用户';
+  const sideClass = isAdmin ? 'fbw-side-admin' : 'fbw-side-user';
   const stamp = fbwStamp(row.createdAt);
   const readStatus = isAdmin ? `<span class="fbw-read ${row.userReadAt ? 'read' : ''}">${row.userReadAt ? '已读' : '未读'}</span>` : '';
   const label = `<span class="fbw-msg-label"><span>${role} · ${esc(stamp)}</span>${readStatus}</span>`;
@@ -1045,7 +1109,7 @@ function feedbackMessageHtml(row) {
     html += `<div class="fbw-msg ${isAdmin ? 'admin' : 'user'}${stateClass}" data-msg-id="${row.id}">${label}${content}</div>`;
   }
   if (hasAttachment) {
-    if (!body) html += `<div class="fbw-attach-label">${role} · ${esc(stamp)}</div>`;
+    if (!body) html += `<div class="fbw-attach-label ${sideClass}">${role} · ${esc(stamp)}</div>`;
     if (row.attachmentEncrypted) {
       html += fbwEncryptedAttachmentHtml(row);
     } else {
@@ -1053,9 +1117,9 @@ function feedbackMessageHtml(row) {
       const rawUrl = String(row.attachmentUrl || '');
       const url = /^https?:\/\//i.test(rawUrl) ? esc(rawUrl) : `${BASE_PATH}${esc(rawUrl)}`;
       const name = esc(row.attachmentName || '附件');
-      if (row.attachmentType === 'image') html += `<a class="fbw-image" href="${url}" target="_blank" rel="noopener" title="点击查看原图"><img src="${url}" alt="${name}" loading="lazy"></a>`;
-      else if (row.attachmentType === 'video') html += `<video class="fbw-video" controls preload="metadata" src="${url}"></video>`;
-      else html += `<a class="fbw-file" href="${url}" target="_blank" rel="noopener"><span aria-hidden="true">📎</span><span class="fbw-file-name">${name}</span><span class="fbw-file-size">${esc(formatBytes(row.attachmentSize))}</span></a>`;
+      if (row.attachmentType === 'image') html += `<a class="fbw-image ${sideClass}" href="${url}" target="_blank" rel="noopener" title="点击查看原图"><img src="${url}" alt="${name}" loading="lazy"></a>`;
+      else if (row.attachmentType === 'video') html += `<video class="fbw-video ${sideClass}" controls preload="metadata" src="${url}"></video>`;
+      else html += `<a class="fbw-file ${sideClass}" href="${url}" target="_blank" rel="noopener"><span aria-hidden="true">📎</span><span class="fbw-file-name">${name}</span><span class="fbw-file-size">${esc(formatBytes(row.attachmentSize))}</span></a>`;
     }
   }
   return html;
@@ -1068,16 +1132,17 @@ function fbwBindImageFallbacks(root) {
   });
 }
 
-function feedbackPermissionsHtml(thread) {
+function feedbackPermissionsHtml(thread, closed = false) {
   const checked = (value) => value ? ' checked' : '';
+  const disabled = closed ? ' disabled' : '';
   const fileMax = Math.min(Math.max(Number(thread.fileMaxMB) || 5, 1), 50);
   const videoMax = Math.min(Math.max(Number(thread.videoMaxMB) || 30, 1), 200);
-  return `<label class="fbw-perm-row"><span>允许发送图片</span><input id="feedback-perm-image" class="fbw-switch-input" type="checkbox"${checked(thread.filePermissionImage)}><span class="fbw-switch" aria-hidden="true"></span></label>`
-    + `<label class="fbw-perm-row"><span>允许发送文件</span><input id="feedback-perm-file" class="fbw-switch-input" type="checkbox"${checked(thread.filePermissionFile)}><span class="fbw-switch" aria-hidden="true"></span></label>`
-    + `<label class="fbw-perm-row"><span>允许发送视频</span><input id="feedback-perm-video" class="fbw-switch-input" type="checkbox"${checked(thread.filePermissionVideo)}><span class="fbw-switch" aria-hidden="true"></span></label>`
-    + `<div class="fbw-perm-size"><div class="fbw-size-head"><span>文件大小上限</span><span class="fbw-size-hint" title="最大 50MB">后台配置</span></div><label class="fbw-size-field"><span>默认</span><span class="fbw-size-val"><input id="feedback-perm-max" type="number" min="1" max="50" step="1" value="${fileMax}" aria-label="文件大小上限（MB）"><em>MB</em></span></label></div>`
-    + `<div class="fbw-perm-size"><div class="fbw-size-head"><span>视频大小上限</span><span class="fbw-size-hint" title="最大 200MB">后台配置</span></div><label class="fbw-size-field"><span>默认</span><span class="fbw-size-val"><input id="feedback-perm-video-max" type="number" min="1" max="200" step="1" value="${videoMax}" aria-label="视频大小上限（MB）"><em>MB</em></span></label></div>`
-    + `<button class="fbw-perm-save" type="button" data-action="save-feedback-permissions">保存权限</button>`;
+  return `<label class="fbw-perm-row"><span>允许发送图片</span><input id="feedback-perm-image" class="fbw-switch-input" type="checkbox"${checked(thread.filePermissionImage)}${disabled}><span class="fbw-switch" aria-hidden="true"></span></label>`
+    + `<label class="fbw-perm-row"><span>允许发送文件</span><input id="feedback-perm-file" class="fbw-switch-input" type="checkbox"${checked(thread.filePermissionFile)}${disabled}><span class="fbw-switch" aria-hidden="true"></span></label>`
+    + `<label class="fbw-perm-row"><span>允许发送视频</span><input id="feedback-perm-video" class="fbw-switch-input" type="checkbox"${checked(thread.filePermissionVideo)}${disabled}><span class="fbw-switch" aria-hidden="true"></span></label>`
+    + `<div class="fbw-perm-size"><div class="fbw-size-head"><span>文件大小上限</span><span class="fbw-size-hint" title="最大 50MB">后台配置</span></div><label class="fbw-size-field"><span>默认</span><span class="fbw-size-val"><input id="feedback-perm-max" type="number" min="1" max="50" step="1" value="${fileMax}" aria-label="文件大小上限（MB）"${disabled}><em>MB</em></span></label></div>`
+    + `<div class="fbw-perm-size"><div class="fbw-size-head"><span>视频大小上限</span><span class="fbw-size-hint" title="最大 200MB">后台配置</span></div><label class="fbw-size-field"><span>默认</span><span class="fbw-size-val"><input id="feedback-perm-video-max" type="number" min="1" max="200" step="1" value="${videoMax}" aria-label="视频大小上限（MB）"${disabled}><em>MB</em></span></label></div>`
+    + `<button class="fbw-perm-save" type="button" data-action="save-feedback-permissions"${disabled}>${closed ? '会话已结束 · 权限只读' : '保存权限'}</button>`;
 }
 
 function renderFeedbackActive() {
@@ -1087,8 +1152,10 @@ function renderFeedbackActive() {
   const presence = active.presence || {};
   const inChat = Boolean(presence.inChat && presence.lastSeen && Date.now() - presence.lastSeen < 15000);
   const status = fbwStatus(thread);
+  const closed = fbwIsClosedThread(thread);
   const e2ee = (thread.encryptionMode || 'server') === 'e2ee';
-  $('#feedback-chat-head').innerHTML = `<div class="fbw-chat-av">${esc(fbwAvatar(thread))}</div><div class="fbw-chat-title"><div class="fbw-chat-namerow"><span class="fbw-chat-name">${esc(fbwThreadTitle(thread))}</span><span class="fbw-tag ${status.cls}">${esc(status.text)}</span>${e2ee ? '<span class="fbw-tag e2ee">🔒 端到端加密</span>' : ''}</div><div class="fbw-chat-sub"><span id="feedback-presence" class="fbw-presence ${inChat ? 'online' : ''}">● ${inChat ? '用户正在聊天页' : '用户未在聊天页'}</span><span id="feedback-typing" class="fbw-typing">${(state.feedback.typing[thread.id] || 0) > Date.now() ? '对方正在输入…' : ''}</span></div></div><span class="fbw-cid">#FB-${esc(String(thread.id ?? ''))}</span>`;
+  const closedHint = closed ? `<span class="fbw-closed-hint" data-testid="feedback-closed-hint">已结束 · 仅可查看历史消息 · ${esc(fbwCloseReasonLabel(thread.closeReason))}</span>` : '';
+  $('#feedback-chat-head').innerHTML = `<div class="fbw-chat-av">${esc(fbwAvatar(thread))}</div><div class="fbw-chat-title"><div class="fbw-chat-namerow"><span class="fbw-chat-name">${esc(fbwThreadTitle(thread))}</span><span class="fbw-tag ${status.cls}" data-testid="feedback-status-tag">${esc(status.text)}</span>${e2ee ? '<span class="fbw-tag e2ee">🔒 端到端加密</span>' : ''}</div><div class="fbw-chat-sub"><span id="feedback-presence" class="fbw-presence ${inChat ? 'online' : ''}">● ${inChat ? '用户正在聊天页' : '用户未在聊天页'}</span><span id="feedback-typing" class="fbw-typing">${(state.feedback.typing[thread.id] || 0) > Date.now() ? '对方正在输入…' : ''}</span>${closedHint}</div></div><span class="fbw-cid">#FB-${esc(String(thread.id ?? ''))}</span>`;
   updateFeedbackE2eeAlert(active);
   const msgBox = $('#feedback-messages');
   msgBox.innerHTML = (active.messages || []).length ? (active.messages || []).map(feedbackMessageHtml).join('') : '<div class="fbw-empty">暂无消息</div>';
@@ -1103,7 +1170,7 @@ function renderFeedbackActive() {
   const nodeName = thread.nodeName || d.nodeName || '未连接';
   const lastError = thread.lastError || '—';
   $('#feedback-device').innerHTML = `<div class="fbw-device-name" title="${esc(model)}">${esc(model)}</div><div class="fbw-device-line">${esc(platform)}${version ? ` ${esc(version)}` : ''} · IP ${esc(ip)}</div><div class="fbw-kv"><span>当前节点</span><b title="${esc(nodeName)}">${esc(nodeName)}</b></div><div class="fbw-kv"><span>最近错误</span><b title="${esc(lastError)}">${esc(lastError)}</b></div>`;
-  $('#feedback-permissions').innerHTML = feedbackPermissionsHtml(thread);
+  $('#feedback-permissions').innerHTML = feedbackPermissionsHtml(thread, closed);
 
   const detail = [];
   detail.push(fbwKv('设备 ID', thread.deviceId || d.deviceId || '—', 'mono'));
@@ -1114,6 +1181,7 @@ function renderFeedbackActive() {
   detail.push(fbwKv('硬件指纹', d.fingerprint || '—', 'mono'));
   detail.push(fbwKv('首次 / 最后在线', `${formatDate(d.firstSeenAt)} / ${formatDate(d.lastSeenAt)}`));
   detail.push(fbwKv('最近连接错误', thread.lastError || '—'));
+  if (closed) detail.push(fbwKv('会话结束', `${fbwCloseReasonLabel(thread.closeReason)} · ${formatDate(thread.closedAt)}${thread.closedBy ? ` · 管理员 #${thread.closedBy}` : ''}`));
   const deviceId = thread.deviceId || d.deviceId || '';
   if (deviceId) detail.push(`<button class="fbw-extra-btn" type="button" data-action="feedback-open-device" data-id="${esc(deviceId)}">在设备列表查看该设备</button>`);
   $('#feedback-device-extra').innerHTML = detail.join('');
@@ -1122,23 +1190,32 @@ function renderFeedbackActive() {
   $('#feedback-logs').innerHTML = logs.length ? logs.map((row) => `<details class="fbw-log"><summary><span>${esc(formatDate(row.createdAt))} · ${esc(row.message?.startsWith('event:') ? humanLogMessage(row) : '崩溃')}</span></summary><pre>${esc(row.message || '')}</pre></details>`).join('') : '<div class="fbw-empty-side">暂无诊断日志</div>';
   const input = $('#feedback-reply-input');
   const send = $('#feedback-reply-form button[type="submit"]');
+  if (closed && state.feedback.pendingAttachment && Number(state.feedback.pendingAttachment.threadId) === Number(thread.id)) state.feedback.pendingAttachment = null;
   const blocked = fbwReplyBlocked(active);
   const busy = state.feedback.attachmentBusy;
   const busyHere = Boolean(busy && Number(busy.threadId) === Number(thread.id));
   if (input) {
     input.disabled = blocked || busyHere;
-    input.placeholder = blocked ? '无法回复：缺少该会话的管理员私钥' : (e2ee ? '回复用户…（内容将端到端加密）' : '回复用户…');
+    input.placeholder = closed ? '会话已结束，无法回复' : (blocked ? '无法回复：缺少该会话的管理员私钥' : (e2ee ? '回复用户…（内容将端到端加密）' : '回复用户…'));
   }
   if (send) send.disabled = blocked || busyHere;
+  const toggleBtn = $('#feedback-toggle-status');
+  if (toggleBtn) {
+    toggleBtn.hidden = false;
+    toggleBtn.textContent = closed ? '重新打开' : '结束会话';
+    toggleBtn.title = closed ? '重新打开会话，恢复收发消息' : '结束会话（结束后双方只读）';
+    toggleBtn.dataset.closed = closed ? '1' : '0';
+  }
   // 管理员加密附件入口：仅 E2EE 会话显示；加密附件先在浏览器用线程密钥加密，再 presign→PUT→随回复提交
   const attachBtn = $('#feedback-reply-attach');
   const fileInput = $('#feedback-reply-file');
-  if (attachBtn) { attachBtn.hidden = !e2ee; attachBtn.disabled = blocked || busyHere; attachBtn.title = '添加加密附件（用会话密钥加密后直传 OSS）'; }
-  if (fileInput) fileInput.disabled = blocked || !e2ee || busyHere;
+  if (attachBtn) { attachBtn.hidden = !e2ee || closed; attachBtn.disabled = blocked || busyHere; attachBtn.title = closed ? '会话已结束，无法发送附件' : '添加加密附件（用会话密钥加密后直传 OSS）'; }
+  if (fileInput) fileInput.disabled = blocked || !e2ee || busyHere || closed;
   const chip = $('#feedback-attachment-chip');
   if (chip) {
     const pending = state.feedback.pendingAttachment;
-    if (e2ee && busyHere) {
+    if (closed) { chip.hidden = true; chip.innerHTML = ''; }
+    else if (e2ee && busyHere) {
       chip.hidden = false;
       chip.innerHTML = `<span class="fbw-attach-chip-ico" aria-hidden="true">🔒</span><span class="fbw-attach-chip-name">正在加密并上传 ${esc(busy.name || '附件')}…</span>`;
     } else if (e2ee && pending && Number(pending.threadId) === Number(thread.id)) {
@@ -1162,6 +1239,7 @@ function renderFeedbackEmpty() {
   const send = $('#feedback-reply-form button[type="submit"]'); if (send) send.disabled = true;
   const attachBtn = $('#feedback-reply-attach'); if (attachBtn) { attachBtn.hidden = true; attachBtn.disabled = true; }
   const chip = $('#feedback-attachment-chip'); if (chip) { chip.hidden = true; chip.innerHTML = ''; }
+  const toggleBtn = $('#feedback-toggle-status'); if (toggleBtn) toggleBtn.hidden = true;
   renderFeedbackThreads();
 }
 
@@ -1171,6 +1249,7 @@ async function openFeedbackThread(id, options = {}) {
   if (seq !== fbwOpenSeq || state.view !== 'feedback') return;
   if (state.feedback.active) fbwReleaseAttachmentBlobs(state.feedback.active);
   state.feedback.activeId = id; state.feedback.active = data; data._decrypted = false;
+  if (fbwIsClosedThread(data.thread)) state.feedback.pendingAttachment = null;
   const isE2ee = (data.thread?.encryptionMode || 'server') === 'e2ee';
   data._e2ee = isE2ee ? { state: 'decrypting' } : { state: 'none' };
   const idx = state.feedback.threads.findIndex((row) => row.id === id); if (idx >= 0) state.feedback.threads[idx] = { ...data.thread, unreadAdmin: 0 };
@@ -1231,6 +1310,22 @@ async function connectFeedbackSocket() {
           return;
         }
         if (data.type === 'thread.e2ee') { await loadFeedbackThreadsOnly(); if (state.feedback.activeId === data.threadId) await openFeedbackThread(data.threadId, { connect: false }); return; }
+        if (data.type === 'thread.closed' || data.type === 'thread.reopened') {
+          const closed = data.type === 'thread.closed';
+          await loadFeedbackThreadsOnly();
+          const active = state.feedback.active;
+          if (active && Number(active.thread?.id) === Number(data.threadId)) {
+            const updatedThread = data.thread && typeof data.thread === 'object' ? data.thread : {};
+            for (const key of ['status', 'closedAt', 'closedBy', 'closeReason', 'updatedAt', 'lastMessage', 'lastMessageAt', 'lastMessageSender', 'lastMessageType', 'unreadAdmin', 'unreadUser', 'imageCount', 'attachmentCount']) {
+              if (updatedThread[key] !== undefined) active.thread[key] = updatedThread[key];
+            }
+            if (updatedThread.status === undefined) active.thread.status = closed ? 'closed' : (data.status || 'open');
+            if (!closed) { active.thread.closedAt = null; active.thread.closedBy = null; active.thread.closeReason = null; }
+            if (closed) state.feedback.pendingAttachment = null;
+            renderFeedbackActive();
+          }
+          return;
+        }
       } catch {}
     };
     if (state.feedback.pingTimer) clearInterval(state.feedback.pingTimer);
@@ -1264,6 +1359,7 @@ $('#feedback-reply-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const active = state.feedback.active; const input = $('#feedback-reply-input'); const body = input?.value.trim();
   if (!active) { toast('请先选择反馈会话', 'error'); return; }
+  if (fbwThreadClosed(active)) { toast('该反馈会话已结束，无法回复', 'error'); return; }
   if (fbwReplyBlocked(active)) { toast(active._e2ee?.message || '正在解密会话密钥，请稍候再试', 'error'); return; }
   const isE2ee = fbwIsE2ee(active.thread);
   const pending = isE2ee && state.feedback.pendingAttachment && Number(state.feedback.pendingAttachment.threadId) === Number(active.thread.id) ? state.feedback.pendingAttachment : null;
@@ -1299,6 +1395,7 @@ $('#feedback-reply-file')?.addEventListener('change', async (event) => {
   if (!file) return;
   const active = state.feedback.active;
   if (!active || !fbwIsE2ee(active.thread)) { toast('仅端到端加密会话支持加密附件', 'error'); return; }
+  if (fbwThreadClosed(active)) { toast('该反馈会话已结束，无法发送附件', 'error'); return; }
   if (fbwReplyBlocked(active)) { toast(active._e2ee?.message || '当前会话暂不可加密附件', 'error'); return; }
   if (state.feedback.attachmentBusy || state.feedback.sending) return;
   const threadId = active.thread.id;
@@ -1307,7 +1404,7 @@ $('#feedback-reply-file')?.addEventListener('change', async (event) => {
   try {
     const prepared = await prepareEncryptedReplyAttachment(active, file);
     // 上传期间 WebSocket 事件可能刷新同一个会话（active 对象被替换），按 threadId 判断而不是对象引用
-    if (state.feedback.activeId === threadId) {
+    if (state.feedback.activeId === threadId && !fbwThreadClosed(state.feedback.active)) {
       state.feedback.pendingAttachment = { threadId, ...prepared };
       toast('加密附件已就绪，点击发送即可随回复提交');
     }
@@ -1330,6 +1427,7 @@ function fbwNewKeyLabel() { return `后台浏览器 · ${navigator.platform || '
 // 无密钥/解密失败/解密中时禁止回复：不能在没有会话密钥的情况下把明文发进加密会话，也不能用错误密钥继续加密
 function fbwReplyBlocked(active) {
   if (!active?.thread) return true;
+  if (fbwIsClosedThread(active.thread)) return true;
   if (!fbwIsE2ee(active.thread)) return false;
   const stateName = active._e2ee?.state || 'decrypting';
   return !(stateName === 'ready' || stateName === 'partial');

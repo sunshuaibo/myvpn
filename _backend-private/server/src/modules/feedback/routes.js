@@ -28,6 +28,36 @@ const OSS_VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'webm']);
 const OSS_RESERVED_MEDIA_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'mp4', 'mov', 'webm']);
 const OSS_MIME_BY_EXT = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' };
 const DANGEROUS_FILE_EXTENSIONS = new Set(['html', 'htm', 'xhtml', 'xht', 'shtml', 'shtm', 'svg', 'svgz', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'xml', 'xsl', 'xslt', 'swf', 'wasm', 'jsp', 'jspx', 'php', 'php3', 'php4', 'php5', 'phtml', 'asp', 'aspx', 'ashx', 'asmx', 'cer', 'cgi', 'pl', 'exe', 'msi', 'bat', 'cmd', 'com', 'scr', 'ps1', 'vbs', 'jar', 'css', 'dll', 'so', 'dylib', 'apk', 'ipa', 'dmg', 'pkg', 'deb', 'rpm', 'appimage', 'hta', 'lnk', 'reg']);
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FEEDBACK_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+// 每个 app.db 独立保存清理调度状态（测试多 app 并行互不串）
+const feedbackCleanupStates = new WeakMap();
+
+function isClosedStatus(status) { return String(status || '').toLowerCase() === 'closed'; }
+function threadClosedError(message) { return new AppError(409, 'THREAD_CLOSED', message); }
+function clampDays(value, fallback, min = 1, max = 3650) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(Math.max(Math.round(number), min), max);
+}
+function feedbackRetentionSettings(db) {
+  const read = (key) => { try { return db.prepare('SELECT value FROM client_config WHERE key = ?').get(key)?.value; } catch { return undefined; } };
+  const autoRaw = read('feedback_auto_close_days');
+  return {
+    retentionDays: clampDays(read('feedback_retention_days'), 30, 1, 3650),
+    closedRetentionDays: clampDays(read('feedback_closed_retention_days'), 7, 1, 3650),
+    // 键缺失时默认 7；显式配置为 0 或空字符串表示关闭自动结束规则
+    autoCloseDays: autoRaw === undefined || autoRaw === null ? 7 : (String(autoRaw).trim() === '' ? 0 : clampDays(autoRaw, 7, 0, 3650)),
+  };
+}
+function getFeedbackCleanupState(db) {
+  let state = feedbackCleanupStates.get(db);
+  if (!state) {
+    state = { intervalMs: FEEDBACK_CLEANUP_INTERVAL_MS, lastCleanupAt: null, lastCleanup: null, nextCleanupAt: null, running: null, runner: null };
+    feedbackCleanupStates.set(db, state);
+  }
+  return state;
+}
 
 function normalizeMime(value) { return String(value ?? '').trim().toLowerCase().split(';')[0].trim(); }
 function isDangerousFileMime(mime) {
@@ -211,6 +241,7 @@ function threadItem(row, admin = false) {
     categoryName: row.category_name || '', description: row.description || '', contact: row.contact || '',
     filePermissionImage: row.file_permission_image === 1, filePermissionFile: row.file_permission_file === 1,
     filePermissionVideo: row.file_permission_video === 1, fileMaxMB: Number(row.file_max_mb || 5), videoMaxMB: Number(row.video_max_mb || 30), status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
+    closedAt: row.closed_at || null, closedBy: row.closed_by ? Number(row.closed_by) : null, closeReason: row.close_reason || null,
     lastMessage: row.last_message || '', lastMessageSender: row.last_message_sender || '', lastMessageAt: row.last_message_at || '',
     lastMessageType: row.last_message_type || '', imageCount: Number(row.image_count || 0), attachmentCount: Number(row.attachment_count || 0),
     encryptionMode: row.encryption_mode || 'server',
@@ -227,8 +258,8 @@ function threadBaseQuery(db) {
     (SELECT attachment_type FROM feedback_messages m WHERE m.thread_id = t.id ORDER BY m.id DESC LIMIT 1) AS last_message_type,
     (SELECT COUNT(*) FROM feedback_messages m WHERE m.thread_id = t.id AND m.attachment_type = 'image') AS image_count,
     (SELECT COUNT(*) FROM feedback_messages m WHERE m.thread_id = t.id AND m.attachment_type != '') AS attachment_count,
-    (SELECT COUNT(*) FROM feedback_messages m WHERE m.thread_id = t.id AND m.sender = 'user' AND m.admin_read_at IS NULL) AS unread_admin,
-    (SELECT COUNT(*) FROM feedback_messages m WHERE m.thread_id = t.id AND m.sender = 'admin' AND m.user_read_at IS NULL) AS unread_user
+    (SELECT COUNT(*) FROM feedback_messages m WHERE m.thread_id = t.id AND m.sender = 'user' AND m.admin_read_at IS NULL AND t.status != 'closed') AS unread_admin,
+    (SELECT COUNT(*) FROM feedback_messages m WHERE m.thread_id = t.id AND m.sender = 'admin' AND m.user_read_at IS NULL AND t.status != 'closed') AS unread_user
     FROM feedback_threads t`;
 }
 
@@ -249,11 +280,45 @@ async function parseUpload(request, maxBytes) {
   return { fields: body, file: null };
 }
 
-// 过期清理（导出便于测试）：删除 30 天前会话；OSS 对象调 DeleteObject，本地文件仍 fs.unlink；失败不阻塞清理。
-export async function cleanupOldFeedback({ db, uploadDir, oss = null, isOssKey = null, days = 30, now = Date.now() }) {
-  const cutoff = new Date(now - Math.max(1, Number(days) || 30) * 24 * 60 * 60 * 1000).toISOString();
-  const threads = db.prepare('SELECT id FROM feedback_threads WHERE updated_at < ?').all(cutoff);
-  const summary = { threads: 0, localFiles: 0, ossObjects: 0, failedOss: 0, failedLocal: 0 };
+// 自动结束长期无新内容的会话（导出便于测试）：最后一条消息 created_at（无消息用 created_at）距今严格超过 N 天；
+// 不看 lastError / 权限 / 其他 updated_at 变更；刚好 N 天不关闭；已 closed 的不重复处理。只改状态，不在此处删数据。
+export function autoCloseInactiveThreads({ db, days = 7, now = Date.now(), onClosed = null }) {
+  const dayCount = Number(days);
+  if (!Number.isFinite(dayCount) || dayCount <= 0) return [];
+  const nowMs = typeof now === 'number' ? now : Date.parse(now);
+  if (!Number.isFinite(nowMs)) return [];
+  const nowIso = new Date(nowMs).toISOString();
+  const cutoffMs = nowMs - dayCount * DAY_MS;
+  const rows = db.prepare(`SELECT t.id, t.device_id, t.status, t.created_at, t.updated_at,
+      COALESCE((SELECT MAX(m.created_at) FROM feedback_messages m WHERE m.thread_id = t.id), t.created_at) AS last_content_at
+    FROM feedback_threads t WHERE t.status != 'closed'`).all();
+  const closed = [];
+  for (const row of rows) {
+    const lastMs = Date.parse(row.last_content_at || row.created_at);
+    if (!Number.isFinite(lastMs) || !(lastMs < cutoffMs)) continue; // 必须严格超过 N 天；刚好 N 天 / N-1 天都不关
+    const previousStatus = String(row.status || '').toLowerCase() === 'pending' ? 'pending' : 'open';
+    const result = db.prepare(`UPDATE feedback_threads SET status = 'closed', closed_at = ?, closed_by = NULL, close_reason = 'auto', status_before_closed = ?, updated_at = ? WHERE id = ? AND status != 'closed'`).run(nowIso, previousStatus, nowIso, row.id);
+    if (Number(result.changes) !== 1) continue;
+    const entry = { id: Number(row.id), deviceId: row.device_id, previousStatus, closedAt: nowIso, lastContentAt: row.last_content_at || row.created_at };
+    closed.push(entry);
+    if (typeof onClosed === 'function') { try { onClosed(entry); } catch {} }
+  }
+  return closed;
+}
+
+// 过期清理（导出便于测试）：删除两类会话——① status='closed' 且关闭时间超过 closedRetentionDays；② 任意状态超过 inactivity days 无活动（updated_at）。
+// 删除时一并删 OSS/本地附件、E2EE 信封、消息、对应 uploads 记录、会话本身；失败只计数不阻塞。
+export async function cleanupOldFeedback({ db, uploadDir, oss = null, isOssKey = null, days = 30, closedRetentionDays = 7, now = Date.now() }) {
+  const nowMs = typeof now === 'number' ? now : Date.parse(now);
+  const safeDays = clampDays(days, 30, 1, 3650);
+  const safeClosedDays = clampDays(closedRetentionDays, 7, 1, 3650);
+  const cutoff = new Date(nowMs - safeDays * DAY_MS).toISOString();
+  const closedCutoff = new Date(nowMs - safeClosedDays * DAY_MS).toISOString();
+  const threads = db.prepare(`SELECT id, status, updated_at,
+      CASE WHEN status = 'closed' AND COALESCE(closed_at, updated_at) < ? THEN 1 ELSE 0 END AS closed_due
+    FROM feedback_threads
+    WHERE (status = 'closed' AND COALESCE(closed_at, updated_at) < ?) OR updated_at < ?`).all(closedCutoff, closedCutoff, cutoff);
+  const summary = { threads: 0, closedThreads: 0, inactiveThreads: 0, messages: 0, envelopes: 0, uploads: 0, localFiles: 0, ossObjects: 0, failedOss: 0, failedLocal: 0 };
   for (const thread of threads) {
     const files = db.prepare("SELECT attachment_path FROM feedback_messages WHERE thread_id = ? AND attachment_path != ''").all(thread.id);
     for (const file of files) {
@@ -267,12 +332,16 @@ export async function cleanupOldFeedback({ db, uploadDir, oss = null, isOssKey =
         try { await fs.unlink(path.join(uploadDir, name)); summary.localFiles += 1; }
         catch { summary.failedLocal += 1; }
       }
+      // 已用签发记录随附件一起清理；未过期的无关 presign 不动
+      try { summary.uploads += Number(db.prepare('DELETE FROM feedback_uploads WHERE object_key = ?').run(name).changes || 0); } catch {}
     }
-    db.prepare('DELETE FROM feedback_messages WHERE thread_id = ?').run(thread.id);
+    try { summary.envelopes += Number(db.prepare('DELETE FROM feedback_e2ee_envelopes WHERE thread_id = ?').run(thread.id).changes || 0); } catch {}
+    summary.messages += Number(db.prepare('DELETE FROM feedback_messages WHERE thread_id = ?').run(thread.id).changes || 0);
     db.prepare('DELETE FROM feedback_threads WHERE id = ?').run(thread.id);
     summary.threads += 1;
+    if (Number(thread.closed_due) === 1) summary.closedThreads += 1; else summary.inactiveThreads += 1;
   }
-  // 顺带清理超过保留期的 presign 记录（只删记录，不再触碰对象）
+  // 顺带清理超过 inactivity 保留期的 presign 记录（只删记录，不再触碰对象）
   try { db.prepare('DELETE FROM feedback_uploads WHERE expires_at < ?').run(cutoff); } catch {}
   return summary;
 }
@@ -355,13 +424,42 @@ export async function publicFeedbackRoutes(app) {
     return { ticket, expiresIn: 60 };
   }
 
+  // 清理调度状态挂在 app.db 上：启动时 + 每 6 小时先自动结束长期无新内容会话，再清理到期会话
+  const cleanupState = getFeedbackCleanupState(db);
+  async function runFeedbackSweep(trigger = 'timer') {
+    if (cleanupState.running) return cleanupState.running;
+    const startedAt = new Date().toISOString();
+    cleanupState.running = (async () => {
+      try {
+        const settings = feedbackRetentionSettings(db);
+        const autoClosed = autoCloseInactiveThreads({
+          db, days: settings.autoCloseDays, now: Date.now(),
+          onClosed: (entry) => {
+            const full = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(entry.id);
+            if (!full) return;
+            broadcast({ type: 'thread.closed', threadId: entry.id, status: 'closed', closedAt: entry.closedAt, closedBy: null, closeReason: 'auto', thread: threadItem(full, true), at: entry.closedAt }, full.device_id || entry.deviceId);
+          },
+        });
+        const summary = await cleanupOldFeedback({ db, uploadDir, oss, isOssKey, days: settings.retentionDays, closedRetentionDays: settings.closedRetentionDays });
+        const finishedAt = new Date().toISOString();
+        cleanupState.lastCleanupAt = finishedAt;
+        cleanupState.lastCleanup = { trigger, startedAt, finishedAt, autoClosed: autoClosed.length, autoClosedThreadIds: autoClosed.map((entry) => entry.id), ...summary };
+        return cleanupState.lastCleanup;
+      } catch (error) {
+        cleanupState.lastCleanup = { trigger, startedAt, finishedAt: new Date().toISOString(), error: 'cleanup failed' };
+        throw error;
+      } finally { cleanupState.running = null; }
+    })();
+    return cleanupState.running;
+  }
+  cleanupState.runner = runFeedbackSweep;
   app.addHook('onReady', async () => {
-    const runCleanup = () => {
-      const days = Math.min(Math.max(Number(db.prepare("SELECT value FROM client_config WHERE key = 'feedback_retention_days'").get()?.value || 30), 1), 3650);
-      return cleanupOldFeedback({ db, uploadDir, oss, isOssKey, days });
-    };
-    await runCleanup().catch(() => {});
-    const timer = setInterval(() => runCleanup().catch(() => {}), 6 * 60 * 60 * 1000);
+    await runFeedbackSweep('startup').catch(() => {});
+    cleanupState.nextCleanupAt = new Date(Date.now() + cleanupState.intervalMs).toISOString();
+    const timer = setInterval(() => {
+      cleanupState.nextCleanupAt = new Date(Date.now() + cleanupState.intervalMs).toISOString();
+      runFeedbackSweep('timer').catch(() => {});
+    }, cleanupState.intervalMs);
     timer.unref?.();
   });
 
@@ -422,9 +520,10 @@ export async function publicFeedbackRoutes(app) {
     } else {
       const threadId = Number(b.threadId);
       if (!Number.isInteger(threadId) || threadId < 1) throw badRequest('threadId 无效');
-      thread = db.prepare('SELECT * FROM feedback_threads WHERE id = ? AND device_id = ?').get(threadId, deviceId);
-      if (!thread) throw badRequest('反馈会话不存在');
-      encryptedThread = (thread.encryption_mode || 'server') === 'e2ee';
+    thread = db.prepare('SELECT * FROM feedback_threads WHERE id = ? AND device_id = ?').get(threadId, deviceId);
+    if (!thread) throw badRequest('反馈会话不存在');
+    if (isClosedStatus(thread.status)) throw threadClosedError('该反馈会话已结束，无法发送附件');
+    encryptedThread = (thread.encryption_mode || 'server') === 'e2ee';
       assertThreadAttachmentPermission(thread, kind);
     }
     let ext;
@@ -478,7 +577,7 @@ export async function publicFeedbackRoutes(app) {
     if (!deviceRx.test(deviceId)) throw badRequest('deviceId 无效');
     const rows = db.prepare(`SELECT m.id, m.thread_id, m.body, m.attachment_type, m.created_at
       FROM feedback_messages m JOIN feedback_threads t ON t.id = m.thread_id
-      WHERE t.device_id = ? AND m.sender = 'admin' AND m.user_read_at IS NULL
+      WHERE t.device_id = ? AND t.status != 'closed' AND m.sender = 'admin' AND m.user_read_at IS NULL
       ORDER BY m.id ASC LIMIT 50`).all(deviceId);
     return { items: rows.map((row) => ({ id: Number(row.id), threadId: Number(row.thread_id), body: row.body || '', attachmentType: row.attachment_type || '', createdAt: row.created_at })) };
   });
@@ -605,6 +704,7 @@ export async function publicFeedbackRoutes(app) {
     const id = Number(request.params.id); const deviceId = text(request.body?.deviceId, 128);
     const thread = db.prepare('SELECT * FROM feedback_threads WHERE id = ? AND device_id = ?').get(id, deviceId);
     if (!thread) throw badRequest('反馈会话不存在');
+    if (isClosedStatus(thread.status)) throw threadClosedError('该反馈会话已结束，无法继续操作');
     // 升级边界：已有明文消息的会话无法追溯加密，绝不能把 encryption_mode 直接翻成 e2ee（否则整段历史会被误标为端到端加密）。
     if ((thread.encryption_mode || 'server') !== 'e2ee') {
       throw badRequest('明文会话不能升级为端到端加密：历史明文消息无法追溯加密，请新建端到端加密会话');
@@ -632,6 +732,7 @@ export async function publicFeedbackRoutes(app) {
     const deviceId = text(fields.deviceId, 128);
     const thread = db.prepare('SELECT * FROM feedback_threads WHERE id = ? AND device_id = ?').get(id, deviceId);
     if (!thread) throw badRequest('反馈会话不存在');
+    if (isClosedStatus(thread.status)) throw threadClosedError('该反馈会话已结束，无法发送消息');
     if ((thread.encryption_mode || 'server') === 'e2ee') {
       if (file) throw badRequest('端到端加密模式下请使用加密附件直传（attachmentKey + attachmentNonce），不支持 multipart 上传');
       // 加密会话里绝不落明文：带着 body 发过来直接拒绝，而不是悄悄忽略 body 或把明文存进去
@@ -766,13 +867,13 @@ export async function publicFeedbackRoutes(app) {
         if (data?.type === 'typing') {
           const threadId = Number(data.threadId);
           if (!Number.isInteger(threadId) || threadId < 1) return;
-          if (!db.prepare('SELECT 1 FROM feedback_threads WHERE id = ? AND device_id = ?').get(threadId, deviceId)) return;
+          if (!db.prepare("SELECT 1 FROM feedback_threads WHERE id = ? AND device_id = ? AND status != 'closed'").get(threadId, deviceId)) return;
           toAdmins({ type: 'thread.typing', threadId, deviceId, isTyping: data.isTyping === true, at: Date.now() });
         }
         if (data?.type === 'presence') {
           const threadId = Number(data.threadId);
           if (!Number.isInteger(threadId) || threadId < 1) return;
-          if (!db.prepare('SELECT 1 FROM feedback_threads WHERE id = ? AND device_id = ?').get(threadId, deviceId)) return;
+          if (!db.prepare("SELECT 1 FROM feedback_threads WHERE id = ? AND device_id = ? AND status != 'closed'").get(threadId, deviceId)) return;
           const inChat = data.inChat === true;
           if (inChat) presence.set(threadId, { inChat: true, lastSeen: Date.now(), deviceId });
           else presence.delete(threadId);
@@ -903,6 +1004,7 @@ export async function feedbackAdminRoutes(app) {
     const id = Number(request.params.id);
     const row = db.prepare('SELECT * FROM feedback_threads WHERE id = ?').get(id);
     if (!row) throw badRequest('反馈会话不存在');
+    if (isClosedStatus(row.status)) throw threadClosedError('该反馈会话已结束，无法回复');
     const b = request.body && typeof request.body === 'object' && !Array.isArray(request.body) ? request.body : {};
     const e2ee = (row.encryption_mode || 'server') === 'e2ee';
     if (e2ee && text(b.body, 1)) throw badRequest('端到端加密会话不接受明文回复，请加密后发送');
@@ -979,6 +1081,7 @@ export async function feedbackAdminRoutes(app) {
     const id = Number(request.params.id);
     const row = db.prepare('SELECT * FROM feedback_threads WHERE id = ?').get(id);
     if (!row) throw badRequest('反馈会话不存在');
+    if (isClosedStatus(row.status)) throw threadClosedError('该反馈会话已结束，无法修改发送权限');
     const allowImage = request.body?.allowImage === true ? 1 : 0;
     const allowFile = request.body?.allowFile === true ? 1 : 0;
     const allowVideo = request.body?.allowVideo === true ? 1 : 0;
@@ -988,5 +1091,70 @@ export async function feedbackAdminRoutes(app) {
     const updated = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(id);
     broadcast({ type: 'thread.permissions', threadId: id, filePermissionImage: allowImage === 1, filePermissionFile: allowFile === 1, filePermissionVideo: allowVideo === 1, fileMaxMB, videoMaxMB }, row.device_id);
     reply.code(200).send({ ok: true, thread: threadItem(updated, true) });
+  });
+
+  // 会话生命周期：管理员人工结束 / 重新打开（幂等），并向该设备用户与所有管理员广播
+  app.post('/threads/:id/close', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id) || id < 1) throw badRequest('反馈会话不存在');
+    const row = db.prepare('SELECT * FROM feedback_threads WHERE id = ?').get(id);
+    if (!row) throw badRequest('反馈会话不存在');
+    if (isClosedStatus(row.status)) {
+      const current = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(id);
+      reply.code(200).send({ ok: true, changed: false, thread: threadItem(current, true) });
+      return;
+    }
+    const now = new Date().toISOString();
+    const adminId = Number(request.user?.id) || null;
+    const previousStatus = String(row.status || '').toLowerCase() === 'pending' ? 'pending' : 'open';
+    db.prepare("UPDATE feedback_threads SET status = 'closed', closed_at = ?, closed_by = ?, close_reason = 'manual', status_before_closed = ?, updated_at = ? WHERE id = ?").run(now, adminId, previousStatus, now, id);
+    const updated = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(id);
+    const thread = threadItem(updated, true);
+    broadcast({ type: 'thread.closed', threadId: id, status: 'closed', closedAt: now, closedBy: adminId, closeReason: 'manual', thread, at: now }, updated.device_id);
+    reply.code(200).send({ ok: true, changed: true, thread });
+  });
+
+  app.post('/threads/:id/reopen', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id) || id < 1) throw badRequest('反馈会话不存在');
+    const row = db.prepare('SELECT * FROM feedback_threads WHERE id = ?').get(id);
+    if (!row) throw badRequest('反馈会话不存在');
+    if (!isClosedStatus(row.status)) {
+      const current = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(id);
+      reply.code(200).send({ ok: true, changed: false, thread: threadItem(current, true) });
+      return;
+    }
+    const restoredStatus = row.status_before_closed === 'pending' ? 'pending' : 'open';
+    const now = new Date().toISOString();
+    db.prepare("UPDATE feedback_threads SET status = ?, closed_at = NULL, closed_by = NULL, close_reason = NULL, status_before_closed = NULL, updated_at = ? WHERE id = ?").run(restoredStatus, now, id);
+    const updated = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(id);
+    const thread = threadItem(updated, true);
+    broadcast({ type: 'thread.reopened', threadId: id, status: restoredStatus, closedAt: null, closedBy: null, closeReason: null, thread, at: now }, updated.device_id);
+    reply.code(200).send({ ok: true, changed: true, thread });
+  });
+
+  // 清理状态与手动「立即清理」（与启动/6h 定时任务同一 sweep：先自动结束长期无新内容会话，再清理到期会话）
+  function feedbackCleanupPayload() {
+    const state = getFeedbackCleanupState(db);
+    const settings = feedbackRetentionSettings(db);
+    return {
+      ok: true,
+      intervalHours: state.intervalMs / (60 * 60 * 1000),
+      retentionDays: settings.retentionDays,
+      closedRetentionDays: settings.closedRetentionDays,
+      autoCloseDays: settings.autoCloseDays,
+      lastCleanupAt: state.lastCleanupAt,
+      nextCleanupAt: state.nextCleanupAt,
+      lastCleanup: state.lastCleanup,
+      running: Boolean(state.running),
+    };
+  }
+  app.get('/cleanup', async () => feedbackCleanupPayload());
+  app.post('/cleanup/run', async (request, reply) => {
+    const state = getFeedbackCleanupState(db);
+    if (typeof state.runner !== 'function') throw new AppError(503, 'CLEANUP_UNAVAILABLE', '清理任务尚未就绪，请稍后重试');
+    try { await state.runner('manual'); }
+    catch { throw new AppError(503, 'CLEANUP_FAILED', '清理任务执行失败，请稍后重试'); }
+    reply.code(200).send(feedbackCleanupPayload());
   });
 }

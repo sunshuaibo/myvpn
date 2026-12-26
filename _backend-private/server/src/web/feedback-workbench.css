@@ -218,3 +218,18 @@
 .fbw-attach-state.failed{color:#f3c2c9;border-color:rgba(240,138,154,.28);background:rgba(240,138,154,.07)}
 .fbw-attach-state.admin{align-self:flex-end;background:linear-gradient(135deg,#6d5fe5,#8b7af4);color:#fff;border-color:transparent;border-bottom-right-radius:4px}
 .fbw-image-decrypted{cursor:default}
+
+/* task-11: 附件容器按发送者对齐（管理员靠右、用户靠左）；明文/加密、纯附件/文本+附件共用 */
+.fbw-attach-label.fbw-side-admin{align-self:flex-end;text-align:right;margin:1px 3px -5px 0}
+.fbw-attach-label.fbw-side-user{align-self:flex-start}
+.fbw-image.fbw-side-admin,.fbw-video.fbw-side-admin,.fbw-file.fbw-side-admin,.fbw-attach-state.fbw-side-admin{align-self:flex-end}
+.fbw-image.fbw-side-user,.fbw-video.fbw-side-user,.fbw-file.fbw-side-user,.fbw-attach-state.fbw-side-user{align-self:flex-start}
+.fbw-image.fbw-side-admin,.fbw-video.fbw-side-admin{border-color:rgba(148,132,255,.35)}
+.fbw-file.fbw-side-admin{border-color:rgba(148,132,255,.35);background:rgba(109,95,229,.22);color:#f1efff}
+.fbw-tstate{display:inline-flex;align-items:center;font-size:8.5px;color:#7dd6b8;background:rgba(63,209,165,.08);border:1px solid rgba(63,209,165,.18);padding:1px 5px;border-radius:999px;margin-left:5px;line-height:1.4;flex:none}
+.fbw-tmeta .fbw-tstate{margin-left:2px}
+.fbw-thread.closed .fbw-tname{color:#9fb0c4}
+.fbw-cleanup-info{flex:none;margin:6px 2px 0;padding:8px 9px;border-top:1px solid #1c2534;color:#5f7086;font-size:9px;line-height:1.55}
+.fbw-cleanup-info b{color:#8d9bb0;font-weight:600}
+.fbw-closed-hint{font-size:9px;color:#7dd6b8;white-space:nowrap}
+.fbw-perm-save:disabled,.fbw-switch-input:disabled+.fbw-switch,.fbw-size-val input:disabled{opacity:.5;cursor:not-allowed}
