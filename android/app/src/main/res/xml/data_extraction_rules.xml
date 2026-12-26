@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  App-wide backup is disabled (allowBackup=false). These Android 12+ (API 31+) rules are defense-in-depth
+  for device-to-device transfer/OEM paths that may still consult dataExtractionRules: exclude decrypted
+  feedback attachment plaintext, decrypted-attachment metadata, feedback local cache and E2EE thread keys
+  from both cloud-backup and device-transfer. API<=30 is fully covered by allowBackup=false.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="feedback_media/" />
+        <exclude domain="file" path="feedback_cache.json" />
+        <exclude domain="file" path="feedback_cache.json.tmp" />
+        <exclude domain="sharedpref" path="feedback_e2ee.xml" />
+        <exclude domain="sharedpref" path="feedback_cache_policy.xml" />
+        <exclude domain="sharedpref" path="feedback_plain.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="feedback_media/" />
+        <exclude domain="file" path="feedback_cache.json" />
+        <exclude domain="file" path="feedback_cache.json.tmp" />
+        <exclude domain="sharedpref" path="feedback_e2ee.xml" />
+        <exclude domain="sharedpref" path="feedback_cache_policy.xml" />
+        <exclude domain="sharedpref" path="feedback_plain.xml" />
+    </device-transfer>
+</data-extraction-rules>

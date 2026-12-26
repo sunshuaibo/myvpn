@@ -1025,6 +1025,8 @@ private fun defaultAttachmentName(type: String): String = when (type) {
  */
 private object FeedbackMediaStore {
     private const val DIR = "feedback_media"
+    /** 持久明文缓存硬上限（LRU 逐出最旧；保留当前刚保存的最新生效项，单文件超限时最多超出一个文件的大小）。 */
+    private const val MAX_CACHE_BYTES = 256L * 1024L * 1024L
     private val lock = Any()
     private fun dir(context: Context) = File(context.filesDir, DIR).apply { mkdirs() }
     private fun sha256(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
@@ -1045,8 +1047,26 @@ private object FeedbackMediaStore {
     private fun metaFile(file: File): File = File(file.parentFile, file.name + ".meta")
     private fun writeMeta(file: File, name: String, mime: String, type: String, size: Long) {
         runCatching {
-            metaFile(file).writeText(JSONObject().put("name", name).put("mime", mime).put("type", type).put("size", size).toString(), Charsets.UTF_8)
+            val json = JSONObject().put("name", name).put("mime", mime).put("type", type).put("size", size).toString().toByteArray(Charsets.UTF_8)
+            java.io.FileOutputStream(metaFile(file)).use { it.write(json); it.fd.sync() }
         }
+    }
+    /** 超过硬上限时按 mtime 最旧优先逐出（连同 .meta），保留最新一项以保障当前刚解密/下载的附件可播放。 */
+    private fun trimToSize(dir: File) {
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".meta") && !it.name.endsWith(".part") } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= MAX_CACHE_BYTES) return
+        var evicted = 0; var freed = 0L
+        val ordered = files.sortedBy { it.lastModified() }
+        for ((index, f) in ordered.withIndex()) {
+            if (total <= MAX_CACHE_BYTES || index == ordered.lastIndex) break
+            val len = f.length()
+            if (f.delete()) {
+                runCatching { metaFile(f).delete() }
+                total -= len; freed += len; evicted++
+            }
+        }
+        if (evicted > 0) android.util.Log.d("MyVPN", "feedback-media-cache cap evictedFiles=$evicted freedBytes=$freed totalBytes=$total maxBytes=$MAX_CACHE_BYTES")
     }
     private fun touch(file: File) {
         val now = System.currentTimeMillis()
@@ -1076,10 +1096,17 @@ private object FeedbackMediaStore {
         cleanupBase(d, base)
         val file = File(d, base + "." + safeExt(name, mime, type))
         val tmp = File(d, base + ".part")
-        tmp.writeBytes(bytes)
-        if (!tmp.renameTo(file)) { tmp.copyTo(file, true); tmp.delete() }
+        try {
+            // .part 写完先 fsync 数据落盘再原子改名，避免掉电/进程被杀后出现看似完整的坏缓存
+            java.io.FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
+            if (!tmp.renameTo(file)) { tmp.copyTo(file, true); tmp.delete() }
+        } catch (e: Throwable) {
+            runCatching { tmp.delete() }; runCatching { file.delete() }
+            throw e
+        }
         writeMeta(file, name, mime, type, bytes.size.toLong())
         touch(file)
+        trimToSize(d)
         plainFrom(file, JSONObject().put("name", name).put("mime", mime).put("type", type), name, type, false)
     }
     /** 明文附件流式下载到持久缓存（不把大视频读进内存）。 */
@@ -1092,6 +1119,7 @@ private object FeedbackMediaStore {
         try {
             download(part)
             if (!part.exists() || part.length() <= 0) error("empty attachment")
+            java.io.FileOutputStream(part, true).use { it.fd.sync() } // rename 前 fsync
             if (!part.renameTo(file)) { part.copyTo(file, true); part.delete() }
         } catch (e: Throwable) {
             runCatching { part.delete() }
@@ -1099,6 +1127,7 @@ private object FeedbackMediaStore {
         }
         writeMeta(file, name, mime, type, file.length())
         touch(file)
+        trimToSize(d)
         plainFrom(file, JSONObject().put("name", name).put("mime", mime).put("type", type), name, type, false)
     }
     private fun forgetMemoryForThread(threadId: Int) {
@@ -1623,7 +1652,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     val context = LocalContext.current
     val deviceId = remember { DeviceHeartbeat.deviceId(context) }
     val appVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.52"
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.53"
     }
     var types by remember { mutableStateOf<List<FbType>>(emptyList()) }
     var threads by remember { mutableStateOf<List<FbThread>>(emptyList()) }
