@@ -1,0 +1,52 @@
+/* 节点长按菜单 · iOS 高保真稿扩展（在 ../nodes-source-filter/ios.css 基础上叠加）
+   402×874pt @3x；对齐现有 NodesView + iOS contextMenu 视觉语言 */
+
+/* ── ① 长按菜单态：背景模糊压暗、卡片预览上浮、玻璃菜单 ── */
+.ctx-bg { position: absolute; inset: 0; filter: blur(13px) brightness(.56) saturate(.82); transform: scale(1.035); transform-origin: center center; }
+.ipage.ctx { background: radial-gradient(90% 36% at 82% -4%, rgba(76,209,160,.10) 0%, rgba(76,209,160,.025) 42%, transparent 70%), linear-gradient(180deg, #0B1010 0%, #0A0D0E 44%, #080B0C 100%); }
+.ipage.ctx .istatus { position: absolute; top: 0; left: 0; right: 0; z-index: 90; }
+
+.ctx-preview { position: absolute; left: 26px; right: 26px; z-index: 82; transform: scale(1.035); transform-origin: center top; }
+.ctx-preview .icard { padding: 14px 14px; border-radius: 18px; background: linear-gradient(155deg, #27322F 0%, #1A2422 52%, #141C1B 100%); border: 1px solid rgba(255,255,255,.16); box-shadow: 0 28px 54px rgba(0,0,0,.58), 0 0 0 .5px rgba(255,255,255,.08), inset 0 1px 0 rgba(255,255,255,.12); }
+.ctx-preview .icard.on { background: linear-gradient(155deg, #263B35 0%, #182A25 52%, #131D1B 100%); border-color: rgba(76,209,160,.52); box-shadow: 0 28px 54px rgba(0,0,0,.58), 0 0 26px rgba(76,209,160,.15), inset 0 1px 0 rgba(255,255,255,.11); }
+.ctx-preview .inm { font-size: 15.5px; }
+.ctx-preview .iava { width: 42px; height: 42px; }
+
+.imenu {
+  position: absolute; left: 50%; width: 256px; margin-left: -128px; z-index: 84; padding: 6px 0; border-radius: 19px; overflow: hidden;
+  background: linear-gradient(180deg, rgba(58,62,68,.80) 0%, rgba(42,45,50,.84) 100%);
+  -webkit-backdrop-filter: blur(32px) saturate(180%); backdrop-filter: blur(32px) saturate(180%);
+  border: 1px solid rgba(255,255,255,.12);
+  box-shadow: 0 28px 56px rgba(0,0,0,.55), 0 3px 10px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.14), inset 0 -1px 0 rgba(0,0,0,.25);
+}
+.imrow { height: 44px; padding: 0 16px; display: flex; align-items: center; gap: 12px; color: rgba(255,255,255,.96); font-size: 15px; font-weight: 500; letter-spacing: .2px; white-space: nowrap; }
+.imrow svg { width: 19px; height: 19px; flex: none; color: #4CD1A0; }
+.imrow .itrail { margin-left: auto; display: inline-flex; align-items: center; color: #4CD1A0; }
+.imrow .itrail svg { width: 16px; height: 16px; }
+.imrow.danger { color: #FF6B6B; }
+.imrow.danger svg { color: #FF6B6B; }
+.imrow.disabled { color: rgba(255,255,255,.40); }
+.imrow.disabled svg { color: rgba(255,255,255,.40); }
+.imrow.disabled .itrail svg { color: rgba(76,209,160,.62); }
+.imsep { height: 1px; margin: 6px 0; background: rgba(255,255,255,.10); }
+.imenu.platform { top: 332px; }
+.ctx-preview.platform { top: 214px; }
+.imenu.full { top: 276px; }
+.ctx-preview.full { top: 160px; }
+.ctx-hint { position: absolute; left: 0; right: 0; bottom: 128px; text-align: center; z-index: 83; color: rgba(255,255,255,.42); font-size: 11.5px; letter-spacing: .2px; }
+
+/* ── ② 测速进行中：行内状态胶囊（右列）+ 进度 ── */
+.icard.testing { border-color: rgba(76,209,160,.32); background: linear-gradient(155deg, rgba(31,53,46,.88) 0%, rgba(19,31,28,.94) 55%, rgba(15,23,23,.95) 100%); box-shadow: 0 0 0 .5px rgba(76,209,160,.18), 0 8px 20px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.06); }
+.iright.testing { align-items: flex-end; gap: 6px; }
+.itestpill { height: 27px; padding: 0 10px; border-radius: 999px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: #8FF5CB; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: .1px; background: rgba(76,209,160,.11); border: 1px solid rgba(76,209,160,.25); box-shadow: inset 0 1px 0 rgba(255,255,255,.06); }
+.spinner { width: 10px; height: 10px; border-radius: 50%; flex: none; border: 1.5px solid rgba(76,209,160,.26); border-top-color: #76F4C3; display: inline-block; }
+.iprog { width: 78px; height: 3px; border-radius: 99px; background: rgba(255,255,255,.10); overflow: hidden; }
+.iprog i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #4CD1A0, #76F4C3); box-shadow: 0 0 7px rgba(76,209,160,.50); }
+.iphase { font-size: 9.5px; font-weight: 600; color: rgba(255,255,255,.42); letter-spacing: .3px; margin-right: 1px; }
+
+/* ── ③ 结果态：延迟胶囊留在右列，吞吐行加在标签行下方 ── */
+.iresult { display: flex; align-items: center; gap: 12px; margin-top: 6px; white-space: nowrap; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: .1px; }
+.iresult .dn { color: #65AEF6; display: inline-flex; align-items: center; gap: 3px; }
+.iresult .up { color: #F29E6A; display: inline-flex; align-items: center; gap: 3px; }
+.iresult .unit { font-size: 10px; font-weight: 600; opacity: .82; margin-left: 1px; }
+.iresult svg { width: 11px; height: 11px; }

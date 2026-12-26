@@ -1,0 +1,56 @@
+/* 节点长按菜单 · Android 高保真稿扩展（在 ../polish-android/mock.css + ../nodes-source-filter/android.css 基础上叠加）
+   390×844dp @2x；长按 = 底部玻璃 Action Sheet（Material 习惯 + 现有玻璃绿语言） */
+
+.sheet-scrim { position: absolute; inset: 0; z-index: 60; background: rgba(2,6,5,.66); -webkit-backdrop-filter: blur(2.5px); backdrop-filter: blur(2.5px); }
+.phone.ctx .gesture { z-index: 76; background: rgba(238,247,243,.58); }
+
+.actionsheet {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 70; border-radius: 28px 28px 0 0; padding: 8px 0 0 0;
+  background: linear-gradient(180deg, rgba(28,45,38,.985) 0%, rgba(13,24,20,.992) 36%, rgba(6,11,9,.998) 100%);
+  border: 1px solid rgba(176,224,208,.14); border-bottom: none;
+  box-shadow: 0 -24px 60px rgba(0,0,0,.60), 0 -2px 8px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.14);
+  -webkit-backdrop-filter: blur(28px) saturate(150%); backdrop-filter: blur(28px) saturate(150%);
+}
+.ashandle { width: 36px; height: 4px; border-radius: 99px; background: rgba(255,255,255,.22); margin: 0 auto 8px auto; }
+.ashead { display: flex; align-items: center; gap: 12px; padding: 4px 20px 14px 20px; }
+.ashead .proto { width: 42px; height: 42px; border-radius: 13px; flex: none; display: grid; place-items: center; color: #7EF2C4; font-size: 11.5px; font-weight: 800; letter-spacing: .1px; background: linear-gradient(160deg, rgba(59,227,164,.22), rgba(59,227,164,.08)); border: 1px solid rgba(59,227,164,.28); box-shadow: inset 0 1px 0 rgba(255,255,255,.12); }
+.ashead .hmain { flex: 1; min-width: 0; }
+.ashead .hname { display: flex; align-items: center; gap: 8px; font-size: 15.5px; font-weight: 700; color: #F3FAF6; line-height: 21px; min-width: 0; }
+.ashead .hname .txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ashead .hname .mini { height: 20px; padding: 0 8px; font-size: 10px; flex: none; }
+.ashead .haddr { font-size: 12px; font-weight: 500; color: #8FA39B; margin-top: 2px; font-variant-numeric: tabular-nums; letter-spacing: .15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.asclose { width: 30px; height: 30px; border-radius: 50%; flex: none; display: grid; place-items: center; color: #9CB0A7; background: rgba(255,255,255,.055); border: 1px solid rgba(176,224,208,.11); box-shadow: inset 0 1px 0 rgba(255,255,255,.08); }
+.asclose svg { width: 13px; height: 13px; }
+.asdivider { height: 1px; margin: 0 20px 8px 20px; background: linear-gradient(90deg, rgba(176,224,208,.03), rgba(176,224,208,.13) 8%, rgba(176,224,208,.13) 92%, rgba(176,224,208,.03)); }
+.asrows { padding: 0 10px; display: flex; flex-direction: column; gap: 2px; }
+.asrow { height: 54px; padding: 0 12px; border-radius: 16px; display: flex; align-items: center; gap: 12px; }
+.asicon { width: 34px; height: 34px; border-radius: 11px; flex: none; display: grid; place-items: center; color: #3BE3A4; background: rgba(59,227,164,.10); border: 1px solid rgba(59,227,164,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.07); }
+.asicon svg { width: 18px; height: 18px; }
+.astitle { font-size: 14.5px; font-weight: 600; color: #EEF7F3; letter-spacing: .15px; white-space: nowrap; }
+.asmeta { margin-left: auto; font-size: 10.5px; font-weight: 550; color: #70867C; letter-spacing: .15px; white-space: nowrap; }
+.asrow.blue .asicon { color: #9AD8FF; background: rgba(111,211,255,.09); border-color: rgba(111,211,255,.18); }
+.asrow.danger .asicon { color: #FF9A9A; background: rgba(255,139,139,.10); border-color: rgba(255,139,139,.20); }
+.asrow.danger .astitle { color: #FFA2A2; }
+.asrow.disabled .astitle { color: #8FA39B; font-weight: 550; }
+.asrow.disabled .asicon { color: #3BE3A4; background: rgba(59,227,164,.06); border-color: rgba(59,227,164,.10); }
+.ascheck { margin-left: auto; display: grid; place-items: center; color: #3BE3A4; opacity: .85; }
+.ascheck svg { width: 16px; height: 16px; }
+.assep { height: 1px; margin: 6px 12px; background: rgba(176,224,208,.085); }
+.asbottom { height: 30px; }
+
+/* ── 进行中：行内状态胶囊（放在标签行）+ 进度条 ── */
+.nodes-src .node-item.testing { border-color: rgba(59,227,164,.34); box-shadow: 0 14px 30px rgba(0,0,0,.30), 0 0 26px rgba(59,227,164,.085), inset 0 1px 0 rgba(255,255,255,.09); }
+.nodes-src .statuspill { height: 26px; padding: 0 9px; border-radius: 999px; display: inline-flex; align-items: center; gap: 5px; flex: none; white-space: nowrap; color: #C9FFEA; font-size: 10.5px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: .1px; background: rgba(59,227,164,.11); border: 1px solid rgba(59,227,164,.26); box-shadow: inset 0 1px 0 rgba(255,255,255,.07); }
+.statuspill .spin { width: 11px; height: 11px; border-radius: 50%; flex: none; border: 1.5px solid rgba(59,227,164,.26); border-top-color: #76F4C3; display: inline-block; }
+.nodes-src .prog { width: 168px; height: 3px; margin-top: 8px; border-radius: 99px; background: rgba(255,255,255,.10); overflow: hidden; }
+.nodes-src .prog i { display: block; height: 100%; width: 42%; border-radius: 99px; background: linear-gradient(90deg,#3BE3A4,#76F4C3); box-shadow: 0 0 8px rgba(59,227,164,.55); }
+.nodes-src .rprog-wrap { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.nodes-src .rprog-wrap .prog { margin-top: 0; flex: none; }
+.nodes-src .rprog-wrap .pct { font-size: 10px; font-weight: 650; color: #9AD9C3; font-variant-numeric: tabular-nums; }
+
+/* ── 结果：沿用现有 UiNodeCard 的两行结果（标签行下方） ── */
+.nodes-src .results { display: flex; flex-direction: column; gap: 3px; margin-top: 7px; }
+.nodes-src .rline1 { font-size: 11.5px; font-weight: 650; color: #3BE3A4; font-variant-numeric: tabular-nums; letter-spacing: .1px; }
+.nodes-src .rline2 { font-size: 11px; font-weight: 550; color: #B7C9C0; font-variant-numeric: tabular-nums; letter-spacing: .1px; }
+.nodes-src .rline2 .d { color: #8FD5FF; font-weight: 650; }
+.nodes-src .rline2 .u { color: #FFC08A; font-weight: 650; }
