@@ -83,6 +83,27 @@ function formatDate(value, withTime = true) {
     : { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
 }
 
+function formatFullDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(date);
+}
+
+// 设备列表「软件状态 / VPN 状态」：离线显示最后离线时间（显式上报/超时估算），在线保留历史上次离线；悬停显示完整时间与来源。
+function deviceStatusCell(online, onlineLabel, offlineAt, source, estimated) {
+  const shortAt = offlineAt ? formatDate(offlineAt, true) : '';
+  const fullAt = offlineAt ? formatFullDate(offlineAt) : '';
+  const sourceLabel = estimated || source === 'timeout' ? '超时估算（最后心跳 + 有效超时）' : (source === 'explicit' ? '即时上报' : '');
+  const tip = fullAt ? `${fullAt}${sourceLabel ? ` · ${sourceLabel}` : ''}` : '';
+  if (online) {
+    return `<span class="chip">${esc(onlineLabel)}</span>${offlineAt ? `<div class="cell-sub" title="${esc(tip)}">上次离线 ${esc(shortAt)}${estimated ? '（估算）' : ''}</div>` : ''}`;
+  }
+  if (!offlineAt) return '<span class="chip">离线</span>';
+  const shortSource = estimated || source === 'timeout' ? '超时估算' : (source === 'explicit' ? '即时上报' : '');
+  return `<span class="chip">离线 · 最后 ${esc(shortAt)}</span><div class="cell-sub" title="${esc(tip)}">${esc(shortSource || '离线')}</div>`;
+}
+
 function formatBytes(value) {
   const bytes = Number(value || 0);
   if (!bytes) return '0 B';
@@ -240,8 +261,8 @@ async function loadDeviceList() {
     const data = await api(`/admin/devices?page=${state.pages['device-list'] || 1}&pageSize=30&search=${encodeURIComponent(search)}`);
     state.deviceList = data.items;
     $('#device-list-body').innerHTML = data.items.length ? data.items.map((row) => {
-      const softwareStatus = row.softwareOnline ? '<span class="chip">软件在线</span>' : '<span class="chip">离线</span>';
-      const vpnStatus = row.vpnOnline ? '<span class="chip">VPN 在线</span>' : '<span class="chip">离线</span>';
+      const softwareStatus = deviceStatusCell(row.softwareOnline, '软件在线', row.lastAppOfflineAt, row.lastAppOfflineSource, row.lastAppOfflineEstimated);
+      const vpnStatus = deviceStatusCell(row.vpnOnline, 'VPN 在线', row.lastVpnOfflineAt, row.lastVpnOfflineSource, row.lastVpnOfflineEstimated);
       const policy = row.banned ? '<div class="cell-sub">已封禁</div>' : (row.note ? `<div class="cell-sub">${esc(row.note)}</div>` : '');
       return `<tr data-device-row="${esc(row.deviceId)}" class="${(state.feedback.deviceHighlight === row.deviceId) ? 'device-row-highlight' : ''}"><td class="mono">${esc(row.deviceId)}</td><td>${esc(row.deviceModel || '未知型号')}<div class="cell-sub">${esc(row.deviceName || '')}</div>${policy}</td><td>${esc(row.platform)} / ${esc(row.appVersion)}</td><td class="mono">${esc(row.lastIp || '—')}${row.ipLocation ? `<div class="cell-sub">IP属地：${esc(row.ipLocation)}</div>` : ''}</td><td>${softwareStatus}</td><td>${vpnStatus}</td><td>${row.vpnOnline ? esc(row.nodeName || row.nodeKey || '未连接') : '未连接'}</td><td class="mono" title="${esc(row.fingerprint)}">${esc(row.fingerprint ? row.fingerprint.slice(0, 12) + '…' : '—')}</td><td>${formatDate(row.firstSeenAt)}</td><td>${formatDate(row.lastSeenAt)}</td><td class="align-right"><div class="actions"><button class="button secondary small" data-action="device-policy" data-id="${esc(row.deviceId)}">设置</button><button class="button secondary small" data-action="device-notify" data-id="${esc(row.deviceId)}">发通知</button><button class="button ghost small" data-action="device-delete" data-id="${esc(row.deviceId)}">删除</button></div></td></tr>`;
     }).join('') : emptyRow(11, '暂无设备');

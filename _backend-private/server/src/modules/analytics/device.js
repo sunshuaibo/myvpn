@@ -1,6 +1,7 @@
 import { badRequest } from '../../lib/errors.js';
 import { getClientConfig } from '../client-config/routes.js';
-import { effectiveVpnOnlineTimeoutSeconds, isVpnOnline } from '../../lib/online-status.js';
+import { effectiveVpnOnlineTimeoutSeconds } from '../../lib/online-status.js';
+import { devicePresence } from '../../lib/offline-status.js';
 
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
 const number = (value) => {
@@ -42,22 +43,36 @@ export async function publicDeviceRoutes(app) {
     const now = new Date().toISOString();
     const day = beijingDay();
     const initialCursor = Number(app.db.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM announcements WHERE kind = 'general'").get().id);
-    const prior = app.db.prepare('SELECT last_vpn_at FROM client_devices WHERE device_id = ?').get(deviceId);
+    const prior = app.db.prepare(`SELECT last_app_at, last_vpn_at, last_app_offline_at, last_app_offline_source, last_vpn_offline_at, last_vpn_offline_source
+      FROM client_devices WHERE device_id = ?`).get(deviceId);
     const clientConfig = getClientConfig(app);
     const vpnOnlineTimeout = effectiveVpnOnlineTimeoutSeconds(clientConfig);
-    const wasVpnOnline = isVpnOnline(prior, clientConfig);
+    const priorPresence = prior ? devicePresence(prior, clientConfig, Date.parse(now)) : null;
+    const wasVpnOnline = priorPresence?.vpnOnline === true;
+    // 先承接历史/超时估算的上次离线时间；显式下线再以当前时刻覆盖
+    let nextAppOfflineAt = priorPresence?.lastAppOfflineAt ?? null;
+    let nextAppOfflineSource = priorPresence?.lastAppOfflineSource ?? '';
+    let nextVpnOfflineAt = priorPresence?.lastVpnOfflineAt ?? null;
+    let nextVpnOfflineSource = priorPresence?.lastVpnOfflineSource ?? '';
+    if (appExplicitOff) { nextAppOfflineAt = now; nextAppOfflineSource = 'explicit'; }
+    if (vpnExplicitOff) { nextVpnOfflineAt = now; nextVpnOfflineSource = 'explicit'; }
 
     app.db.prepare(`
       INSERT INTO client_devices
         (device_id, platform, app_version, first_seen_at, last_seen_at, last_app_at, last_vpn_at,
-         vpn_connected, node_key, node_name, first_seen_day, last_upload_bytes, last_download_bytes, device_model, device_name, fingerprint, last_ip, announcement_cursor)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         vpn_connected, node_key, node_name, first_seen_day, last_upload_bytes, last_download_bytes, device_model, device_name, fingerprint, last_ip, announcement_cursor,
+         last_app_offline_at, last_app_offline_source, last_vpn_offline_at, last_vpn_offline_source)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(device_id) DO UPDATE SET
         platform = excluded.platform,
         app_version = excluded.app_version,
         last_seen_at = excluded.last_seen_at,
         last_app_at = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(excluded.last_app_at, client_devices.last_app_at) END,
         last_vpn_at = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(excluded.last_vpn_at, client_devices.last_vpn_at) END,
+        last_app_offline_at = COALESCE(excluded.last_app_offline_at, client_devices.last_app_offline_at),
+        last_app_offline_source = CASE WHEN excluded.last_app_offline_at IS NOT NULL THEN excluded.last_app_offline_source ELSE client_devices.last_app_offline_source END,
+        last_vpn_offline_at = COALESCE(excluded.last_vpn_offline_at, client_devices.last_vpn_offline_at),
+        last_vpn_offline_source = CASE WHEN excluded.last_vpn_offline_at IS NOT NULL THEN excluded.last_vpn_offline_source ELSE client_devices.last_vpn_offline_source END,
         vpn_connected = CASE
           WHEN ? = 1 THEN 0
           WHEN excluded.vpn_connected = 1 THEN 1
@@ -75,6 +90,7 @@ export async function publicDeviceRoutes(app) {
       deviceId, platform, appVersion, now, now,
       appActive ? now : null, vpnConnected ? now : null,
       vpnConnected ? 1 : 0, nodeKey, nodeName, day, uploadBytes, downloadBytes, deviceModel, deviceName, fingerprint, lastIp, initialCursor,
+      nextAppOfflineAt, nextAppOfflineSource, nextVpnOfflineAt, nextVpnOfflineSource,
       appExplicitOff ? 1 : 0, vpnExplicitOff ? 1 : 0, vpnExplicitOff ? 1 : 0
     );
 

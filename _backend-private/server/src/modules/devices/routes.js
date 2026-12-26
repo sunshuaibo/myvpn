@@ -2,7 +2,7 @@ import { badRequest } from '../../lib/errors.js';
 import { getClientConfig } from '../client-config/routes.js';
 import { friendlyDeviceModel } from '../../lib/device-model.js';
 import { lookupIpLocation } from '../../lib/ip-location.js';
-import { vpnOnlineCutoffIso } from '../../lib/online-status.js';
+import { devicePresence, persistOfflineTimes } from '../../lib/offline-status.js';
 
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
 
@@ -20,8 +20,7 @@ export async function publicDeviceRoutes(app) {
 export default async function deviceAdminRoutes(app) {
   app.get('/', { preHandler: [app.authenticate, app.adminOnly] }, async (request) => {
     const config = getClientConfig(app);
-    const cutoff = new Date(Date.now() - config.onlineTimeoutSeconds * 1000).toISOString();
-    const vpnCutoff = vpnOnlineCutoffIso(config);
+    const nowMs = Date.now();
     const hasPage = request.query?.page !== undefined;
     const page = Math.max(Number(request.query?.page) || 1, 1);
     const pageSize = Math.min(Math.max(Number(request.query?.pageSize) || 30, 1), 100);
@@ -41,9 +40,10 @@ export default async function deviceAdminRoutes(app) {
     return {
       pagination: hasPage ? { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) } : undefined,
       items: rows.map((row) => {
-        // VPN 在线统一以 last_vpn_at + 有效阈值（含心跳安全余量）为准，不读取可能被 App 误置 0 的 vpn_connected 列
-        const vpnOnline = Boolean(row.last_vpn_at && row.last_vpn_at >= vpnCutoff);
-        const softwareOnline = Boolean(row.last_app_at && row.last_app_at >= cutoff);
+        // 在线状态统一以可靠时间戳判定；离线时间：显式上报优先，无信号则按最后心跳+有效超时估算并 lazy 落库
+        const presence = persistOfflineTimes(app.db, row.device_id, devicePresence(row, config, nowMs));
+        const vpnOnline = presence.vpnOnline;
+        const softwareOnline = presence.softwareOnline;
         return {
           deviceId: row.device_id,
           platform: row.platform,
@@ -60,6 +60,12 @@ export default async function deviceAdminRoutes(app) {
           lastVpnAt: row.last_vpn_at,
           softwareOnline,
           vpnOnline,
+          lastAppOfflineAt: presence.lastAppOfflineAt || null,
+          lastAppOfflineSource: presence.lastAppOfflineSource || null,
+          lastAppOfflineEstimated: presence.lastAppOfflineEstimated,
+          lastVpnOfflineAt: presence.lastVpnOfflineAt || null,
+          lastVpnOfflineSource: presence.lastVpnOfflineSource || null,
+          lastVpnOfflineEstimated: presence.lastVpnOfflineEstimated,
           nodeKey: vpnOnline ? (row.node_key || '') : '',
           nodeName: vpnOnline ? (row.node_name || '') : '',
           note: row.policy_note || '',

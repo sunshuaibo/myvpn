@@ -206,3 +206,127 @@ test('显式下线即时生效：vpnExplicitOff/appExplicitOff 立即清时间�
   assert.equal(d.softwareOnline, false, '无信号 70s > onlineTimeoutSeconds 60s → 软件离线');
   assert.equal(row().vpn_connected, 1, '超时离线不改写 vpn_connected 列（显示统一基于可靠时间戳阈值）');
 });
+
+test('设备最后离线时间：显式即时记录、超时估算（软件 last_app_at+onlineTimeoutSeconds；VPN last_vpn_at+有效阈值）、重连保留历史、再次离线更新；admin 列表与反馈详情字段/来源标记', async (t) => {
+  const { app } = await createTestContext(t);
+  const admin = await login(app);
+  const auth = bearer(admin);
+  const post = (deviceId, payload) => app.inject({ method: 'POST', url: '/api/telemetry/device', payload: { deviceId, platform: 'android', appVersion: '1.0.50', deviceModel: 'Offline Time Phone', ...payload } });
+  const row = (deviceId) => app.db.prepare('SELECT * FROM client_devices WHERE device_id = ?').get(deviceId);
+  const item = async (deviceId) => { const res = await app.inject({ method: 'GET', url: '/api/admin/devices', headers: auth }); assert.equal(res.statusCode, 200, res.body); return res.json().items.find((d) => d.deviceId === deviceId); };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const near = (actual, expectedMs, tolerance = 1500) => { assert.ok(actual, '离线时间应有值'); const t = Date.parse(actual); assert.ok(Number.isFinite(t), actual); assert.ok(Math.abs(t - expectedMs) <= tolerance, `${actual} vs expected ${new Date(expectedMs).toISOString()}`); };
+
+  // ── 设备1：显式离线即时记录时刻；普通重连保留历史；再次显式离线更新；反馈详情也带字段 ──
+  const d1 = 'device-offline-explicit-0001';
+  let res = await post(d1, { appForeground: true, vpnConnected: true, nodeKey: 'hk.example.com:443', nodeName: '香港 VLESS' });
+  assert.equal(res.statusCode, 201, res.body);
+  assert.equal((await item(d1)).lastAppOfflineAt, null); assert.equal((await item(d1)).lastVpnOfflineAt, null);
+  // 仅 App 显式离线
+  const appBefore = Date.now();
+  res = await post(d1, { appForeground: false, vpnConnected: false, appExplicitOff: true });
+  const appAfter = Date.now();
+  assert.equal(res.statusCode, 201, res.body);
+  let r = row(d1);
+  assert.equal(r.last_app_at, null); assert.equal(r.last_app_offline_source, 'explicit');
+  assert.ok(Date.parse(r.last_app_offline_at) >= appBefore - 5 && Date.parse(r.last_app_offline_at) <= appAfter + 5);
+  let d = await item(d1);
+  assert.equal(d.softwareOnline, false); assert.equal(d.vpnOnline, true);
+  assert.equal(d.lastAppOfflineAt, r.last_app_offline_at); assert.equal(d.lastAppOfflineSource, 'explicit'); assert.equal(d.lastAppOfflineEstimated, false);
+  assert.equal(d.lastVpnOfflineAt, null); assert.equal(d.lastVpnOfflineSource, null); assert.equal(d.lastVpnOfflineEstimated, false);
+  const appExplicitAt = r.last_app_offline_at;
+  // 仅 VPN 显式离线（App 仍保持离线）
+  await wait(15);
+  const vpnBefore = Date.now();
+  res = await post(d1, { appForeground: false, vpnConnected: false, vpnExplicitOff: true });
+  const vpnAfter = Date.now();
+  assert.equal(res.statusCode, 201, res.body);
+  r = row(d1);
+  assert.equal(r.last_vpn_at, null); assert.equal(r.vpn_connected, 0); assert.equal(r.last_vpn_offline_source, 'explicit');
+  assert.ok(Date.parse(r.last_vpn_offline_at) >= vpnBefore - 5 && Date.parse(r.last_vpn_offline_at) <= vpnAfter + 5);
+  assert.equal(r.last_app_offline_at, appExplicitAt, '未再次显式 App 离线时不改 App 离线时间');
+  d = await item(d1);
+  assert.equal(d.vpnOnline, false); assert.equal(d.lastVpnOfflineAt, r.last_vpn_offline_at); assert.equal(d.lastVpnOfflineSource, 'explicit'); assert.equal(d.lastVpnOfflineEstimated, false);
+  const vpnExplicitAt = r.last_vpn_offline_at;
+
+  // 普通 online 心跳重连：在线，但保留历史上次离线时间与来源
+  await wait(15);
+  res = await post(d1, { appForeground: true, vpnConnected: true, nodeKey: 'hk.example.com:443', nodeName: '香港 VLESS' });
+  assert.equal(res.statusCode, 201, res.body);
+  d = await item(d1);
+  assert.equal(d.softwareOnline, true); assert.equal(d.vpnOnline, true);
+  assert.equal(d.lastAppOfflineAt, appExplicitAt); assert.equal(d.lastAppOfflineSource, 'explicit'); assert.equal(d.lastAppOfflineEstimated, false);
+  assert.equal(d.lastVpnOfflineAt, vpnExplicitAt); assert.equal(d.lastVpnOfflineSource, 'explicit'); assert.equal(d.lastVpnOfflineEstimated, false);
+  const fbTypes = await app.inject({ method: 'GET', url: '/api/feedback/types' });
+  const fbCreated = await app.inject({ method: 'POST', url: '/api/feedback/threads', payload: { deviceId: d1, categoryId: fbTypes.json().items[0].id, description: '最后离线字段测试' } });
+  assert.equal(fbCreated.statusCode, 201, fbCreated.body);
+  const fbDetail = await app.inject({ method: 'GET', url: `/api/admin/feedback/threads/${fbCreated.json().thread.id}`, headers: auth });
+  assert.equal(fbDetail.statusCode, 200, fbDetail.body);
+  assert.equal(fbDetail.json().device.lastAppOfflineAt, appExplicitAt); assert.equal(fbDetail.json().device.lastAppOfflineSource, 'explicit'); assert.equal(fbDetail.json().device.lastAppOfflineEstimated, false);
+  assert.equal(fbDetail.json().device.lastVpnOfflineAt, vpnExplicitAt); assert.equal(fbDetail.json().device.lastVpnOfflineSource, 'explicit'); assert.equal(fbDetail.json().device.lastVpnOfflineEstimated, false);
+  // 再次显式离线：离线时间更新为新的当前时刻
+  await wait(15);
+  const againBefore = Date.now();
+  res = await post(d1, { appExplicitOff: true, vpnExplicitOff: true });
+  assert.equal(res.statusCode, 201, res.body);
+  d = await item(d1);
+  assert.ok(d.lastAppOfflineAt > appExplicitAt, '再次离线 App 时间更新'); assert.ok(d.lastVpnOfflineAt > vpnExplicitAt, '再次离线 VPN 时间更新');
+  assert.ok(Date.parse(d.lastAppOfflineAt) >= againBefore - 5); assert.ok(Date.parse(d.lastVpnOfflineAt) >= againBefore - 5);
+  assert.equal(d.lastAppOfflineSource, 'explicit'); assert.equal(d.lastVpnOfflineSource, 'explicit');
+
+  // ── 设备2：超时估算（不显式上报）；lazy 查询落库；重连保留 timeout 来源；未查询期间超时后重连也能记录 ──
+  let put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { onlineTimeoutSeconds: 20, vpnHeartbeatIntervalSeconds: 15 } });
+  assert.equal(put.statusCode, 200, put.body);
+  const d2 = 'device-offline-timeout-0002';
+  res = await post(d2, { appForeground: true, vpnConnected: true, nodeKey: 'hk.example.com:443', nodeName: '香港 VLESS' });
+  assert.equal(res.statusCode, 201, res.body);
+  // 软件阈值=20s；VPN 有效阈值=max(20,15*3+10)=55s。先让两者最后心跳都在 50s 前：软件超时离线、VPN 仍在线
+  const baseNow = Date.now();
+  app.db.prepare('UPDATE client_devices SET last_app_at = ?, last_vpn_at = ?, vpn_connected = 0 WHERE device_id = ?').run(new Date(baseNow - 50_000).toISOString(), new Date(baseNow - 50_000).toISOString(), d2);
+  d = await item(d2);
+  assert.equal(d.softwareOnline, false, '50s > 软件阈值20s → 软件离线');
+  assert.equal(d.vpnOnline, true, '50s < VPN 有效阈值55s → VPN 仍在线');
+  near(d.lastAppOfflineAt, baseNow - 50_000 + 20_000, 2000);
+  assert.equal(d.lastAppOfflineSource, 'timeout'); assert.equal(d.lastAppOfflineEstimated, true, '超时估算标记');
+  assert.equal(d.lastVpnOfflineAt, null, 'VPN 仍在线且此前未离线过');
+  r = row(d2);
+  assert.equal(r.last_app_offline_at, d.lastAppOfflineAt, 'lazy 查询后超时估算值已持久化'); assert.equal(r.last_app_offline_source, 'timeout');
+  assert.equal(r.last_vpn_offline_at, null);
+  // 再让最后 VPN 心跳在 60s 前（>55s）→ VPN 超时离线，离线时间=最后心跳+有效阈值55s
+  const vpnStaleNow = Date.now();
+  const vpnStaleAt = new Date(vpnStaleNow - 60_000).toISOString();
+  app.db.prepare('UPDATE client_devices SET last_vpn_at = ? WHERE device_id = ?').run(vpnStaleAt, d2);
+  d = await item(d2);
+  assert.equal(d.vpnOnline, false);
+  near(d.lastVpnOfflineAt, Date.parse(vpnStaleAt) + 55_000, 2000);
+  assert.equal(d.lastVpnOfflineSource, 'timeout'); assert.equal(d.lastVpnOfflineEstimated, true);
+  assert.equal(row(d2).last_vpn_offline_at, d.lastVpnOfflineAt, 'VPN 超时估算值已落库');
+  const timeoutAppAt = d.lastAppOfflineAt; const timeoutVpnAt = d.lastVpnOfflineAt;
+
+  // 重连（普通 online 心跳）：在线但保留上次离线时间为 timeout 估算历史
+  res = await post(d2, { appForeground: true, vpnConnected: true, nodeKey: 'hk.example.com:443', nodeName: '香港 VLESS' });
+  assert.equal(res.statusCode, 201, res.body);
+  d = await item(d2);
+  assert.equal(d.softwareOnline, true); assert.equal(d.vpnOnline, true);
+  assert.equal(d.lastAppOfflineAt, timeoutAppAt); assert.equal(d.lastAppOfflineSource, 'timeout'); assert.equal(d.lastAppOfflineEstimated, true);
+  assert.equal(d.lastVpnOfflineAt, timeoutVpnAt); assert.equal(d.lastVpnOfflineSource, 'timeout'); assert.equal(d.lastVpnOfflineEstimated, true);
+
+  // 模拟“超时离线期间没人查列表，随后设备直接重连”：心跳入库前应补记上一轮超时离线时间，并保留为历史
+  await wait(40);
+  const silentNow = Date.now();
+  const silentAppAt = new Date(silentNow - 25_000).toISOString(); // +20s = silentNow-5s > 上一次 timeoutAppAt
+  const silentVpnAt = new Date(silentNow - 60_000).toISOString(); // +55s = silentNow-5s > 上一次 timeoutVpnAt
+  app.db.prepare('UPDATE client_devices SET last_app_at = ?, last_vpn_at = ?, vpn_connected = 0 WHERE device_id = ?').run(silentAppAt, silentVpnAt, d2);
+  // 不发任何 admin 列表查询，直接普通心跳重连
+  res = await post(d2, { appForeground: true, vpnConnected: true, nodeKey: 'hk.example.com:443', nodeName: '香港 VLESS' });
+  assert.equal(res.statusCode, 201, res.body);
+  d = await item(d2);
+  assert.equal(d.softwareOnline, true); assert.equal(d.vpnOnline, true);
+  assert.ok(d.lastAppOfflineAt > timeoutAppAt, '未查询期间软件超时离线也应在重连时补记');
+  assert.ok(d.lastVpnOfflineAt > timeoutVpnAt, '未查询期间 VPN 超时离线也应在重连时补记');
+  near(d.lastAppOfflineAt, Date.parse(silentAppAt) + 20_000, 2000);
+  near(d.lastVpnOfflineAt, Date.parse(silentVpnAt) + 55_000, 2000);
+  assert.equal(d.lastAppOfflineSource, 'timeout'); assert.equal(d.lastAppOfflineEstimated, true);
+  assert.equal(d.lastVpnOfflineSource, 'timeout'); assert.equal(d.lastVpnOfflineEstimated, true);
+  assert.equal(row(d2).last_app_offline_at, d.lastAppOfflineAt); assert.equal(row(d2).last_vpn_offline_at, d.lastVpnOfflineAt);
+});
