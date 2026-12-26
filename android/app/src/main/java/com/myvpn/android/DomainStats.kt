@@ -107,7 +107,19 @@ object DomainStats {
             val file = File(context.filesDir, FILENAME)
             val root = read(file)
             val days = root.optJSONObject("days") ?: return
+            // 重试幂等：每个 day 的 batchId 在首次发送前落盘到本地 pendingBatches，失败/进程重启后沿用同一 batchId；成功(2xx)才移除该 day 与其 batchId。
+            val pending = root.optJSONObject("pendingBatches") ?: JSONObject().also { root.put("pendingBatches", it) }
             val dayNames = days.keys().asSequence().toList()
+            for (stale in pending.keys().asSequence().toList()) {
+                if ((days.optJSONObject(stale)?.length() ?: 0) == 0) pending.remove(stale)
+            }
+            for (day in dayNames) {
+                val hosts = days.optJSONObject(day) ?: continue
+                if (hosts.length() == 0) { pending.remove(day); continue }
+                if (pending.optString(day).isBlank()) pending.put(day, UUID.randomUUID().toString())
+            }
+            // 先持久化待重试 batchId，再开始任何网络请求（请求前崩溃也不会换新 batchId）
+            file.writeText(root.toString(), Charsets.UTF_8)
             for (day in dayNames) {
                 val hosts = days.optJSONObject(day) ?: continue
                 if (hosts.length() == 0) { days.remove(day); continue }
@@ -120,10 +132,11 @@ object DomainStats {
                         .put("download", item.optLong("download", 0))
                         .put("requests", item.optLong("requests", 0)))
                 }
+                val batchId = pending.optString(day).takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString().also { pending.put(day, it) }
                 val payload = JSONObject()
                     .put("day", day)
                     .put("deviceId", deviceId)
-                    .put("batchId", UUID.randomUUID().toString())
+                    .put("batchId", batchId)
                     .put("items", items)
                 android.util.Log.d("MyVPN", "domain-stats payload day=$day deviceId=$deviceId hasDeviceId=${payload.optString("deviceId").isNotBlank()} batchId=${payload.optString("batchId")} items=${items.length()}")
                 val body = payload.toString().toByteArray(Charsets.UTF_8)
@@ -136,9 +149,13 @@ object DomainStats {
                 try {
                     connection.outputStream.use { it.write(body) }
                     val code = connection.responseCode
-                    if (code in 200..299) days.remove(day)
+                    if (code in 200..299) {
+                        days.remove(day); pending.remove(day)
+                        // 每批成功立即落盘：后续批次失败/进程被杀不会重发已成功的 day/batchId
+                        file.writeText(root.toString(), Charsets.UTF_8)
+                    }
                 } catch (_: Throwable) {
-                    // 保留本地数据，下次连接或启动时重试
+                    // 保留本地数据与同一 pending batchId，下次连接或启动时重试
                 } finally {
                     connection.disconnect()
                 }
