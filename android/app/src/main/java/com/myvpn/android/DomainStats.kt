@@ -95,11 +95,14 @@ object DomainStats {
     }
 
     fun flush(context: Context, force: Boolean = false) {
+        // 隐私开关关闭时绝不上报（包括 stop()/周期 flush 触发的强制 flush）；本地未上报数据保留，重新开启后才继续上报
+        if (!ClientConfig.privacyDomainStatsEnabled) return
         // task-17：debug/测试包指向远端(生产)后端时不上报域名流量统计（mock 构建仍按 Net.BACKEND 打到本地 mock）
         if (ReportGate.suppresses(context, "domain-stats")) return
         val now = System.currentTimeMillis()
         if (!force && now - lastFlush < 45_000) return
         lastFlush = now
+        val deviceId = DeviceHeartbeat.deviceId(context)
         synchronized(lock) {
             val file = File(context.filesDir, FILENAME)
             val root = read(file)
@@ -119,8 +122,10 @@ object DomainStats {
                 }
                 val payload = JSONObject()
                     .put("day", day)
+                    .put("deviceId", deviceId)
                     .put("batchId", UUID.randomUUID().toString())
                     .put("items", items)
+                android.util.Log.d("MyVPN", "domain-stats payload day=$day deviceId=$deviceId hasDeviceId=${payload.optString("deviceId").isNotBlank()} batchId=${payload.optString("batchId")} items=${items.length()}")
                 val body = payload.toString().toByteArray(Charsets.UTF_8)
                 val connection = (URL("${Net.BACKEND}/api/telemetry/domains").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 6000; readTimeout = 8000
