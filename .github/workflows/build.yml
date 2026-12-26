@@ -225,7 +225,10 @@ jobs:
           retention-days: 14
 
       - name: Run UI smoke tests
-        if: ${{ !contains(github.event.head_commit.message, '[skip-ui]') }}
+        # 默认 push 只跑 Typecheck/单测/Build/IPA（约 10 分钟出包）；
+        # UI 冒烟单 clone 串行要 27–35 分钟且易受慢模拟器影响，改为仅手动 workflow_dispatch
+        # 或提交信息带 [ui] 时运行（旧约定 [skip-ui] 仍兼容：带它必跳过）。
+        if: ${{ !contains(github.event.head_commit.message, '[skip-ui]') && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ui]')) }}
         timeout-minutes: 45
         run: |
           DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/^ *//' | cut -d'(' -f1 | xargs)
@@ -239,8 +242,6 @@ jobs:
             -resultBundlePath build-uitests/MyVPUITests.xcresult \
             -parallel-testing-enabled YES \
             -maximum-concurrent-test-simulator-destinations 2 \
-            -retry-tests-on-failure \
-            -test-iterations 2 \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 420 \
             -maximum-test-execution-time-allowance 540 \
