@@ -43,7 +43,15 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: App/Info.plist
         CODE_SIGN_ENTITLEMENTS: Config/App.entitlements
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -ObjC
+          - -lresolv
     dependencies:
+      # 测速用临时 libbox 核心（App 进程内 mixed 入站 + Clash API，不建 TUN）
+      - framework: Frameworks/Libbox.xcframework
+        embed: false
+        link: true
       - target: MyVPNTunnel
         embed: true
         codeSign: true

@@ -17,23 +17,89 @@ struct NodesView: View {
     @State private var toast: String?
     @State private var searchText = ""
     @State private var selectedProtocol: ProxyProtocol?
+    @State private var selectedSource: NodeSource = .all
+    @State private var sortByLatency = false
+    @State private var showUntestedLabel = false
+
+    private enum NodeSource: String, CaseIterable, Identifiable {
+        case all
+        case platform
+        case subscription
+        case manual
+
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .all: return "全部"
+            case .platform: return "平台节点"
+            case .subscription: return "我的订阅"
+            case .manual: return "手动"
+            }
+        }
+    }
 
     private enum NodeThroughputState {
         case running
         case done(download: ThroughputOutcome, upload: ThroughputOutcome?)
     }
 
+    // MARK: - 来源 / 协议 / 搜索 三级过滤
+
+    private func isPlatform(_ node: ProxyNode) -> Bool {
+        node.isFree || node.sourceName == "平台免费"
+    }
+
+    private func isSubscription(_ node: ProxyNode) -> Bool {
+        !isPlatform(node) && node.sourceName == "订阅"
+    }
+
+    private func isManual(_ node: ProxyNode) -> Bool {
+        !isPlatform(node) && !isSubscription(node)
+    }
+
+    private func matchesSource(_ node: ProxyNode, _ source: NodeSource) -> Bool {
+        switch source {
+        case .all: return true
+        case .platform: return isPlatform(node)
+        case .subscription: return isSubscription(node)
+        case .manual: return isManual(node)
+        }
+    }
+
+    private func count(for source: NodeSource) -> Int {
+        store.nodes.filter { matchesSource($0, source) }.count
+    }
+
+    private var sourceNodes: [ProxyNode] {
+        store.nodes.filter { matchesSource($0, selectedSource) }
+    }
+
     private var filteredNodes: [ProxyNode] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return store.nodes.filter { node in
-            if let selectedProtocol, node.proto != selectedProtocol {
-                return false
-            }
+        let candidates = sourceNodes.filter { node in
+            if let selectedProtocol, node.proto != selectedProtocol { return false }
             guard !query.isEmpty else { return true }
             return node.displayName.localizedCaseInsensitiveContains(query)
                 || node.endpoint.localizedCaseInsensitiveContains(query)
                 || node.proto.displayName.localizedCaseInsensitiveContains(query)
                 || (node.sourceName?.localizedCaseInsensitiveContains(query) ?? false)
+        }
+        guard sortByLatency else { return candidates }
+        // 批测完成后按延迟升序；超时/失败/未测排最后；同延迟保持原始顺序（显式稳定排序）。
+        return candidates.enumerated().sorted { lhs, rhs in
+            let l = latencySortKey(lhs.element.id)
+            let r = latencySortKey(rhs.element.id)
+            if l.rank != r.rank { return l.rank < r.rank }
+            if l.value != r.value { return l.value < r.value }
+            return lhs.offset < rhs.offset
+        }.map { $0.element }
+    }
+
+    private func latencySortKey(_ id: UUID) -> (rank: Int, value: Int) {
+        switch latencies[id] {
+        case .success(let milliseconds): return (0, milliseconds)
+        case .timeout, .failed, .unsupported: return (1, 0)
+        case nil: return (2, 0)
         }
     }
 
@@ -50,7 +116,9 @@ struct NodesView: View {
                             .padding(.horizontal, Theme.Spacing.md)
                             .padding(.top, Theme.Spacing.xs)
 
-                        if filteredNodes.isEmpty {
+                        if sourceNodes.isEmpty {
+                            sourceEmptyState
+                        } else if filteredNodes.isEmpty {
                             filteredEmptyState
                         } else {
                             nodeList
@@ -70,8 +138,8 @@ struct NodesView: View {
                             Image(systemName: "speedometer")
                         }
                     }
-                    .disabled(store.nodes.isEmpty || isTesting || !SpeedTestConfig.current.enabled)
-                    .accessibilityLabel("测试全部节点延迟")
+                    .disabled(filteredNodes.isEmpty || isTesting || !SpeedTestConfig.current.enabled)
+                    .accessibilityLabel("批量测速当前可见节点")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -88,9 +156,9 @@ struct NodesView: View {
                         }
                         if !store.nodes.isEmpty {
                             Button(action: runLatencyTest) {
-                                Label("测试全部延迟", systemImage: "timer")
+                                Label("批量测速", systemImage: "timer")
                             }
-                            .disabled(isTesting || !SpeedTestConfig.current.enabled)
+                            .disabled(filteredNodes.isEmpty || isTesting || !SpeedTestConfig.current.enabled)
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -100,6 +168,27 @@ struct NodesView: View {
             }
             .task {
                 _ = await store.refreshFreeNodes()
+            }
+            .onChange(of: count(for: .manual)) { newValue in
+                if selectedSource == .manual && newValue == 0 {
+                    withAnimation(.easeInOut(duration: 0.16)) { selectedSource = .all }
+                }
+            }
+            .onChange(of: store.nodes.map(\.id)) { _ in
+                // 节点列表刷新/订阅更新：恢复原顺序并清空一次性延迟/吞吐结果。
+                cancelSpeedTest()
+                latencies.removeAll()
+                throughput.removeAll()
+                sortByLatency = false
+                showUntestedLabel = false
+            }
+            .onDisappear {
+                // 离开节点页：取消未完成测试并清空本次停留的结果/排序。
+                cancelSpeedTest()
+                latencies.removeAll()
+                throughput.removeAll()
+                sortByLatency = false
+                showUntestedLabel = false
             }
             .sheet(isPresented: $showEditor, onDismiss: { editingNode = nil }) {
                 NodeEditorView(node: editingNode)
@@ -116,9 +205,7 @@ struct NodesView: View {
                 guard let currentToast = toast else { return }
                 try? await Task.sleep(nanoseconds: 2_200_000_000)
                 guard !Task.isCancelled, toast == currentToast else { return }
-                withAnimation(.easeOut(duration: 0.18)) {
-                    toast = nil
-                }
+                withAnimation(.easeOut(duration: 0.18)) { toast = nil }
             }
         }
         .tint(Theme.accent)
@@ -126,51 +213,132 @@ struct NodesView: View {
 
     // MARK: - 筛选与搜索
 
+    private var availableSources: [NodeSource] {
+        NodeSource.allCases.filter { $0 != .manual || count(for: .manual) > 0 }
+    }
+
     private var filterControls: some View {
-        VStack(spacing: Theme.Spacing.sm) {
-            AppSearchField(text: $searchText)
+        VStack(spacing: 10) {
+            sourceBar
+            if !sourceNodes.isEmpty {
+                AppSearchField(text: $searchText)
+                    .onChange(of: searchText) { _ in sortByLatency = false }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Theme.Spacing.xs) {
-                    FilterChip(title: "全部", isSelected: selectedProtocol == nil) {
-                        selectedProtocol = nil
-                    }
-                    ForEach(ProxyProtocol.allCases) { proto in
-                        FilterChip(title: proto.displayName, isSelected: selectedProtocol == proto) {
-                            selectedProtocol = proto
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Theme.Spacing.xs) {
+                        FilterChip(title: "全部", isSelected: selectedProtocol == nil) {
+                            selectedProtocol = nil
+                            sortByLatency = false
+                        }
+                        ForEach(ProxyProtocol.allCases) { proto in
+                            FilterChip(title: proto.displayName, isSelected: selectedProtocol == proto) {
+                                selectedProtocol = proto
+                                sortByLatency = false
+                            }
                         }
                     }
+                    .padding(.vertical, 1)
                 }
-                .padding(.vertical, 1)
-            }
 
-            HStack {
-                Text("显示 \(filteredNodes.count) / \(store.nodes.count) 个节点")
-                    .font(Theme.Typography.footnote)
-                    .foregroundStyle(Theme.textTertiary)
-                Spacer()
-                if isTesting {
-                    Button("取消") { cancelSpeedTest() }
-                        .buttonStyle(SecondaryButtonStyle())
-                }
-                Button(action: runLatencyTest) {
-                    HStack(spacing: 6) {
-                        if isTesting {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "speedometer")
-                        }
+                HStack(spacing: 8) {
+                    Text("显示 \(filteredNodes.count) / \(sourceNodes.count) 个节点")
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.50))
+                    Spacer()
+                    if isTesting {
+                        Button("取消测速") { cancelSpeedTest() }
+                            .buttonStyle(SecondaryButtonStyle())
+                    }
                         if isTesting, let progress = latencyProgress {
-                            Text("正在测速 \(progress.done)/\(progress.total)")
-                        } else {
-                            Text(isTesting ? "正在测速" : "批量测速")
+                            Text("测速中 \(progress.done) / \(progress.total)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                    } else {
+                        Button(action: runLatencyTest) {
+                            HStack(spacing: 6) {
+                                if isTesting {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "speedometer")
+                                }
+                                Text(isTesting ? "正在测速" : "批量测速")
+                            }
                         }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(filteredNodes.isEmpty || isTesting || !SpeedTestConfig.current.enabled)
+                        .opacity(filteredNodes.isEmpty || !SpeedTestConfig.current.enabled ? 0.38 : 1)
                     }
                 }
-                .buttonStyle(SecondaryButtonStyle())
-                .disabled(isTesting || !SpeedTestConfig.current.enabled)
             }
         }
+    }
+
+    private var sourceBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(availableSources) { source in
+                    sourcePill(source)
+                }
+            }
+            .padding(6)
+        }
+        .frame(height: 58)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(red: 34 / 255, green: 40 / 255, blue: 46 / 255).opacity(0.88), Color(red: 18 / 255, green: 22 / 255, blue: 28 / 255).opacity(0.94)], startPoint: .top, endPoint: .bottom))
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .opacity(0.25)
+            }
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.085), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.30), radius: 13, x: 0, y: 12)
+    }
+
+    private func sourcePill(_ source: NodeSource) -> some View {
+        let isSelected = selectedSource == source
+        let ink = Color(red: 4 / 255, green: 32 / 255, blue: 23 / 255)
+        return Button {
+            guard selectedSource != source else { return }
+            withAnimation(.easeInOut(duration: 0.16)) {
+                selectedSource = source
+                sortByLatency = false
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(source.title)
+                    .font(.system(size: 13, weight: isSelected ? .bold : .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Text("\(count(for: source))")
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 19, minHeight: 19)
+                    .background(Capsule().fill(isSelected ? ink.opacity(0.16) : Color.white.opacity(0.075)))
+                    .foregroundStyle(isSelected ? ink : Color.white.opacity(0.60))
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 44)
+            .foregroundStyle(isSelected ? ink : Color.white.opacity(0.64))
+            .background {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(isSelected
+                          ? AnyShapeStyle(LinearGradient(colors: [Color(red: 103 / 255, green: 234 / 255, blue: 190 / 255), Color(red: 76 / 255, green: 209 / 255, blue: 160 / 255), Color(red: 51 / 255, green: 201 / 255, blue: 150 / 255)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                          : AnyShapeStyle(Color.clear))
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(isSelected ? Color.white.opacity(0.24) : Color.clear, lineWidth: 1)
+            )
+            .shadow(color: isSelected ? Color(red: 76 / 255, green: 209 / 255, blue: 160 / 255).opacity(0.28) : .clear, radius: 7, x: 0, y: 5)
+        }
+        .buttonStyle(SourcePillButtonStyle())
+        .accessibilityLabel("\(source.title)，\(count(for: source)) 个节点，\(isSelected ? "已选中" : "未选中")")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     // MARK: - 节点列表
@@ -182,16 +350,31 @@ struct NodesView: View {
                     .padding(.horizontal, Theme.Spacing.md)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
-                    .onTapGesture {
-                        select(node)
-                    }
+                    .onTapGesture { select(node) }
                     .contextMenu {
                         Button {
                             select(node)
                         } label: {
                             Label("设为当前节点", systemImage: "checkmark.circle")
                         }
-                        if !node.isFree {
+                        .disabled(store.selectedNodeID == node.id)
+                        Button {
+                            runSingleTest(node, withLatency: true, withThroughput: false)
+                        } label: {
+                            Label("Ping（延迟）", systemImage: "timer")
+                        }
+                        Button {
+                            runSingleTest(node, withLatency: false, withThroughput: true)
+                        } label: {
+                            Label("吞吐量测试（下载/上行 Mbps）", systemImage: "speedometer")
+                        }
+                        Button {
+                            copyShareLink(node)
+                        } label: {
+                            Label("复制分享链接", systemImage: "doc.on.doc")
+                        }
+                        if !isPlatform(node) {
+                            Divider()
                             Button {
                                 editingNode = node
                                 showEditor = true
@@ -206,16 +389,11 @@ struct NodesView: View {
                             }
                         }
                     }
-                    .listRowInsets(EdgeInsets(
-                        top: 5,
-                        leading: 0,
-                        bottom: 5,
-                        trailing: 0
-                    ))
+                    .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        if !node.isFree {
+                        if !isPlatform(node) {
                             Button(role: .destructive) {
                                 store.delete(id: node.id)
                             } label: {
@@ -232,15 +410,23 @@ struct NodesView: View {
                     }
             }
         }
+        .id("\(selectedSource.rawValue)-\(sortByLatency)")
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func sourceTag(_ node: ProxyNode) -> (text: String, color: Color) {
+        if isPlatform(node) { return ("平台免费", Color(red: 76 / 255, green: 209 / 255, blue: 160 / 255)) }
+        if isSubscription(node) { return ("订阅", Color(red: 143 / 255, green: 198 / 255, blue: 1.0)) }
+        return ("手动添加", Color.white.opacity(0.62))
     }
 
     private func row(_ node: ProxyNode) -> some View {
         let isSelected = store.selectedNodeID == node.id
         let latency = latencyText(node.id)
         let protocolColor = color(for: node.proto)
+        let source = sourceTag(node)
 
         return HStack(spacing: Theme.Spacing.sm) {
             ZStack {
@@ -264,11 +450,7 @@ struct NodesView: View {
                     .truncationMode(.middle)
                 HStack(spacing: 6) {
                     TagBadge(node.proto.displayName, color: protocolColor)
-                    if node.isFree {
-                        TagBadge("平台免费", color: Theme.accent)
-                    } else if let sourceName = node.sourceName, !sourceName.isEmpty {
-                        TagBadge(sourceName, color: Theme.textTertiary)
-                    }
+                    TagBadge(source.text, color: source.color)
                 }
                 .padding(.top, 2)
             }
@@ -285,17 +467,20 @@ struct NodesView: View {
                     .padding(.vertical, 5)
                     .background(Capsule().fill(latency.color.opacity(0.09)))
 
+                if let state = throughput[node.id] {
+                    throughputView(state)
+                }
+
                 if isSelected {
                     Label("已选", systemImage: "checkmark.circle.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                         .labelStyle(.titleAndIcon)
                 }
-                if let state = throughput[node.id] {
-                    throughputView(state)
-                }
+
                 Button {
-                    runSingleSpeedTest(node)
+                    // 行内「测速」只测延迟（Ping）；吞吐量测试在长按菜单中单独进行。
+                    runSingleTest(node, withLatency: true, withThroughput: false)
                 } label: {
                     Text("测速")
                         .font(.system(size: 10, weight: .semibold))
@@ -305,7 +490,7 @@ struct NodesView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isTesting || !SpeedTestConfig.current.enabled)
-                .accessibilityLabel("测速 \(node.displayName)")
+                .accessibilityLabel("Ping \(node.displayName)")
             }
         }
         .padding(Theme.Spacing.sm)
@@ -316,7 +501,7 @@ struct NodesView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityHint("轻点选择，左滑编辑或删除，长按查看更多操作")
+        .accessibilityHint("轻点选择，左滑编辑或删除，长按可 Ping 或做吞吐量测试")
     }
 
     // MARK: - 空态
@@ -325,7 +510,7 @@ struct NodesView: View {
         EmptyStateView(
             systemName: "server.rack",
             title: "还没有节点",
-            message: "手动添加一个节点，或从剪贴板批量导入分享链接。"
+            message: "从订阅链接一键导入，或手动添加节点。"
         ) {
             VStack(spacing: Theme.Spacing.xs) {
                 Button("手动添加节点") {
@@ -334,33 +519,91 @@ struct NodesView: View {
                 }
                 .buttonStyle(PrimaryButtonStyle())
 
-                Button("从剪贴板导入", action: importFromClipboard)
-                    .buttonStyle(SecondaryButtonStyle(expands: true))
+                Button("去订阅页导入") {
+                    NotificationCenter.default.post(name: .openSubscriptionsTab, object: nil)
+                }
+                .buttonStyle(SecondaryButtonStyle(expands: true))
             }
             .frame(maxWidth: 280)
         }
         .padding(Theme.Spacing.lg)
     }
 
+    @ViewBuilder private var sourceEmptyState: some View {
+        switch selectedSource {
+        case .subscription:
+            VStack(spacing: Theme.Spacing.sm) {
+                EmptyStateView(
+                    systemName: "link",
+                    title: "还没有导入订阅",
+                    message: "在「订阅」页粘贴订阅链接，导入成功后节点会自动出现在这里。"
+                ) {
+                    Button("去订阅页") {
+                        NotificationCenter.default.post(name: .openSubscriptionsTab, object: nil)
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                }
+                Label("订阅地址仅保存在此设备", systemImage: "lock.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .padding(.top, 50)
+            .padding(.horizontal, Theme.Spacing.lg)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+        case .platform:
+            EmptyStateView(
+                systemName: "icloud.slash",
+                title: "暂时没有可用的平台节点",
+                message: "平台免费节点未下发或获取失败，请检查网络后重试。"
+            ) {
+                Button("重新加载") {
+                    Task { _ = await store.refreshFreeNodes() }
+                }
+                .buttonStyle(PrimaryButtonStyle())
+            }
+            .padding(.top, 50)
+            .padding(.horizontal, Theme.Spacing.lg)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+        default:
+            EmptyStateView(
+                systemName: "server.rack",
+                title: "还没有节点",
+                message: "从订阅链接一键导入，或手动添加节点。"
+            ) {
+                Button("手动添加节点") {
+                    editingNode = nil
+                    showEditor = true
+                }
+                .buttonStyle(PrimaryButtonStyle())
+            }
+            .padding(Theme.Spacing.lg)
+        }
+    }
+
     private var filteredEmptyState: some View {
         EmptyStateView(
             systemName: "magnifyingglass",
             title: "没有匹配的节点",
-            message: "试试其他关键词或协议，也可以清空当前筛选条件。"
+            message: "换个关键词，或清空筛选重试。"
         ) {
             Button("清空筛选") {
                 searchText = ""
                 selectedProtocol = nil
+                sortByLatency = false
             }
             .buttonStyle(SecondaryButtonStyle())
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, 45)
     }
 
     // MARK: - 展示辅助
 
     private func latencyText(_ id: UUID) -> (text: String, color: Color) {
         guard let outcome = latencies[id] else {
-            return ("待测", Theme.textTertiary)
+            return (showUntestedLabel ? "未测" : "待测", Theme.textTertiary)
         }
         switch outcome {
         case .success(let milliseconds):
@@ -371,12 +614,9 @@ struct NodesView: View {
             default: color = Theme.danger
             }
             return ("\(milliseconds) ms", color)
-        case .timeout:
-            return ("超时/不可达", Theme.danger)
-        case .failed:
-            return ("连接失败", Theme.danger)
-        case .unsupported:
-            return ("该协议暂不支持测速", Theme.textTertiary)
+        case .timeout: return ("超时/不可达", Theme.danger)
+        case .failed: return ("连接失败", Theme.danger)
+        case .unsupported: return ("该协议暂不支持测速", Theme.textTertiary)
         }
     }
 
@@ -405,94 +645,125 @@ struct NodesView: View {
     // MARK: - 行为
 
     private func select(_ node: ProxyNode) {
-        // 已连接/连接中切换不同节点：自动重启隧道应用新节点；同一节点不重启；未连接只保存选择。
         Task { await tunnel.selectNode(node.id) }
     }
 
-    private func runLatencyTest() {
-        guard !isTesting, !store.nodes.isEmpty else { return }
-        guard SpeedTestConfig.current.enabled else {
-            toast = appText("后台已关闭测速")
+    private func copyShareLink(_ node: ProxyNode) {
+        guard let link = node.rawLink?.trimmingCharacters(in: .whitespacesAndNewlines), !link.isEmpty else {
+            withAnimation { toast = appText("该节点没有原始分享链接") }
             return
         }
-        isTesting = true
-        let nodes = filteredNodes.isEmpty ? store.nodes : filteredNodes
-        latencyProgress = (0, nodes.count)
-        speedTask?.cancel()
-        speedTask = Task { @MainActor in
-            let result = await LatencyTester.measureAll(nodes, timeout: 5) { done, total in
-                latencyProgress = (done, total)
-            }
-            guard !Task.isCancelled else {
-                clearSpeedTestState()
-                return
-            }
-            latencies.merge(result) { _, new in new }
-            // 真实吞吐量仅支持当前已连接节点（系统 VPN 隧道路由到该节点），其余节点给出明确说明而非假数据。
-            let connectedID: UUID? = tunnel.phase == .connected ? store.selectedNodeID : nil
-            if let connectedID, nodes.contains(where: { $0.id == connectedID }) {
-                throughput[connectedID] = .running
-                let config = SpeedTestConfig.current
-                let download = await SpeedTestService.measureDownload(config: config)
-                if Task.isCancelled { clearSpeedTestState(); return }
-                let upload = await SpeedTestService.measureUpload(config: config)
-                throughput[connectedID] = .done(download: download, upload: upload)
-            }
-            for node in nodes where node.id != connectedID {
-                if latencies[node.id] != nil {
-                    throughput[node.id] = .done(download: .unsupported(appText("仅支持当前已连接节点")), upload: nil)
-                }
-            }
-            latencyProgress = nil
-            isTesting = false
-            speedTask = nil
-        }
+        UIPasteboard.general.string = link
+        withAnimation { toast = appText("已复制分享链接") }
     }
 
-    private func runSingleSpeedTest(_ node: ProxyNode) {
-        guard !isTesting else { return }
+    /// 单个节点：Ping / 吞吐量 / 完整单测共用；真实流量经临时 libbox 核心的本地 mixed 入站路由到目标节点。
+    private func runSingleTest(_ node: ProxyNode, withLatency: Bool, withThroughput: Bool) {
+        guard !isTesting else {
+            toast = appText("测速进行中，请先取消或等待完成")
+            return
+        }
         guard SpeedTestConfig.current.enabled else {
             toast = appText("后台已关闭测速")
             return
         }
         isTesting = true
         latencyProgress = nil
-        throughput[node.id] = .running
-        latencies[node.id] = nil
         speedTask?.cancel()
+        if withLatency { latencies[node.id] = nil }
+        if withThroughput { throughput[node.id] = .running }
         speedTask = Task { @MainActor in
-            let latency = await LatencyTester.measureNode(node, timeout: 5)
-            guard !Task.isCancelled else { clearSpeedTestState(); return }
-            latencies[node.id] = latency
-            guard case .success = latency else {
-                if case .unsupported = latency {
-                    throughput[node.id] = .done(download: .unsupported(appText("该协议暂不支持测速")), upload: nil)
-                } else {
-                    throughput[node.id] = nil
+            let core = LibboxSpeedTestCore.shared
+            if withLatency {
+                let latency = await LatencyTester.measureNode(node, timeout: 5)
+                guard !Task.isCancelled else { return }
+                latencies[node.id] = latency
+                if withThroughput {
+                    switch latency {
+                    case .success: break
+                    case .unsupported:
+                        throughput[node.id] = .done(download: .unsupported(appText("该协议暂不支持测速")), upload: nil)
+                        isTesting = false; speedTask = nil; return
+                    case .timeout:
+                        throughput[node.id] = .done(download: .timeout, upload: nil)
+                        isTesting = false; speedTask = nil; return
+                    case .failed:
+                        throughput[node.id] = .done(download: .failed, upload: nil)
+                        isTesting = false; speedTask = nil; return
+                    }
                 }
-                isTesting = false
-                speedTask = nil
-                return
             }
-            let connectedID: UUID? = tunnel.phase == .connected ? store.selectedNodeID : nil
-            guard connectedID == node.id else {
-                throughput[node.id] = .done(download: .unsupported(appText("仅支持当前已连接节点，请先连接后测速")), upload: nil)
-                isTesting = false
-                speedTask = nil
-                return
+            guard withThroughput else {
+                guard !Task.isCancelled else { return }
+                isTesting = false; speedTask = nil; return
             }
-            let config = SpeedTestConfig.current
-            let download = await SpeedTestService.measureDownload(config: config)
-            if Task.isCancelled { clearSpeedTestState(); return }
-            let upload = await SpeedTestService.measureUpload(config: config)
-            throughput[node.id] = .done(download: download, upload: upload)
+            guard node.isValid else {
+                throughput[node.id] = .done(download: .unsupported(appText("节点配置不完整，无法测速")), upload: nil)
+                isTesting = false; speedTask = nil; return
+            }
+            do {
+                let endpoints = try await core.start(nodes: [node])
+                guard !Task.isCancelled else { return }
+                let tag = LibboxSpeedTestCore.tag(index: 0, node: node)
+                try await core.select(tag: tag)
+                let config = SpeedTestConfig.current
+                let download = await SpeedTestService.measureDownload(config: config, proxyPort: endpoints.inboundPort)
+                guard !Task.isCancelled else { return }
+                let upload = await SpeedTestService.measureUpload(config: config, proxyPort: endpoints.inboundPort)
+                guard !Task.isCancelled else { return }
+                throughput[node.id] = .done(download: download, upload: upload)
+            } catch {
+                if !Task.isCancelled {
+                    throughput[node.id] = .done(download: .unsupported(appText("无法启动测速核心：") + error.localizedDescription), upload: nil)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            core.stop()
             isTesting = false
             speedTask = nil
         }
     }
 
+    /// 批量测速 = 只测延迟（Ping）：对当前最终可见列表快照（来源 ∩ 协议 ∩ 搜索），
+    /// 由上到下严格逐个串行；每完成一个立即回填；全部完成后按延迟升序稳定排序（失败/未测最后）。
+    /// 排序只改变显示顺序，不修改存储/订阅顺序，不改变选中节点；批量不测吞吐量。
+    private func runLatencyTest() {
+        guard !isTesting else { return }
+        guard SpeedTestConfig.current.enabled else {
+            toast = appText("后台已关闭测速")
+            return
+        }
+        let snapshot = filteredNodes
+        guard !snapshot.isEmpty else { return }
+        isTesting = true
+        sortByLatency = false
+        showUntestedLabel = false
+        for node in snapshot { latencies[node.id] = nil }
+        latencyProgress = (0, snapshot.count)
+        speedTask?.cancel()
+        speedTask = Task { @MainActor in
+            for (index, node) in snapshot.enumerated() {
+                if Task.isCancelled { break }
+                let latency = await LatencyTester.measureNode(node, timeout: 5)
+                guard !Task.isCancelled else { break }
+                latencies[node.id] = latency
+                latencyProgress = (index + 1, snapshot.count)
+            }
+            if Task.isCancelled {
+                return
+            }
+            latencyProgress = nil
+            isTesting = false
+            speedTask = nil
+            // 全部节点逐个测完后，按延迟升序稳定排序；超时/失败排最后。
+            withAnimation(.easeInOut(duration: 0.2)) { sortByLatency = true }
+        }
+    }
+
     private func cancelSpeedTest() {
         speedTask?.cancel()
+        LibboxSpeedTestCore.shared.stop()
+        if isTesting { showUntestedLabel = true }
         clearSpeedTestState()
     }
 
@@ -518,15 +789,15 @@ struct NodesView: View {
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(throughputColor(download))
                 .multilineTextAlignment(.trailing)
-                .lineLimit(2)
-                .frame(maxWidth: 130, alignment: .trailing)
+                .lineLimit(3)
+                .frame(maxWidth: 132, alignment: .trailing)
         }
     }
 
     private func throughputColor(_ outcome: ThroughputOutcome) -> Color {
         switch outcome {
         case .success: return Theme.accent
-        case .timeout, .failed: return Theme.danger
+        case .timeout, .failed, .httpError: return Theme.danger
         case .unsupported, .cancelled: return Theme.textTertiary
         }
     }
@@ -540,6 +811,7 @@ struct NodesView: View {
                 case .success(let up): text += String(format: "  ↑ %.1f Mbps", up)
                 case .timeout: text += appText(" ↑ 超时/不可达")
                 case .failed: text += appText(" ↑ 连接失败")
+                case .httpError(let code): text += " ↑ HTTP \(code)"
                 case .unsupported(let reason): text += " ↑ " + reason
                 case .cancelled: break
                 }
@@ -547,6 +819,7 @@ struct NodesView: View {
             return text
         case .timeout: return appText("↓ 超时/不可达")
         case .failed: return appText("↓ 连接失败")
+        case .httpError(let code): return "HTTP \(code)"
         case .unsupported(let reason): return reason
         case .cancelled: return appText("已取消")
         }
@@ -565,9 +838,17 @@ struct NodesView: View {
         let added = store.add(parsed.nodes)
         if added > 0 {
             withAnimation { toast = "已导入 \(added) 个节点" }
-            runLatencyTest()
         } else {
             withAnimation { toast = "这些节点已经存在" }
         }
+    }
+}
+
+private struct SourcePillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.88 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

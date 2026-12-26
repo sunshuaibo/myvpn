@@ -110,6 +110,64 @@ public enum SingBoxConfigBuilder {
         return json
     }
 
+    /// 临时测速核心配置：所有待测节点作为独立 outbounds + 本地 mixed 入站 + selector 组 + Clash API。
+    /// 通过 Clash API PUT /proxies/proxy 切换节点，客户端经本地 HTTP/SOCKS 代理跑真实吞吐量。
+    public static func buildSpeedTestConfig(nodes: [ProxyNode],
+                                            inboundPort: Int,
+                                            clashPort: Int,
+                                            secret: String) throws -> String {
+        guard !nodes.isEmpty else {
+            throw SingBoxConfigError.invalidNode("没有待测节点")
+        }
+        var proxies: [[String: Any]] = []
+        var tags: [String] = []
+        for (index, node) in nodes.enumerated() {
+            guard node.isValid else { continue }
+            var outbound = try makeProxyOutbound(node)
+            let tag = "node-\(index)-\(node.id.uuidString)"
+            outbound["tag"] = tag
+            proxies.append(outbound)
+            tags.append(tag)
+        }
+        guard let firstTag = tags.first else {
+            throw SingBoxConfigError.invalidNode("没有可用节点")
+        }
+        let selector: [String: Any] = [
+            "type": "selector",
+            "tag": "proxy",
+            "outbounds": tags,
+            "default": firstTag,
+            "interrupt_exist_connections": true,
+        ]
+        let mixedInbound: [String: Any] = [
+            "type": "mixed",
+            "tag": "mixed-in",
+            "listen": "127.0.0.1",
+            "listen_port": inboundPort,
+        ]
+        let directOutbound: [String: Any] = ["type": "direct", "tag": "direct"]
+        let route: [String: Any] = [
+            "final": "proxy",
+            "auto_detect_interface": true,
+        ]
+        let clashAPI: [String: Any] = [
+            "external_controller": "127.0.0.1:\(clashPort)",
+            "secret": secret,
+        ]
+        let root: [String: Any] = [
+            "log": ["level": "error", "timestamp": false] as [String: Any],
+            "inbounds": [mixedInbound],
+            "outbounds": proxies + [selector, directOutbound],
+            "route": route,
+            "experimental": ["clash_api": clashAPI] as [String: Any],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw SingBoxConfigError.invalidNode("测速配置序列化失败")
+        }
+        return json
+    }
+
     // MARK: - DNS
 
     private static func makeDNS(mode: RoutingMode,

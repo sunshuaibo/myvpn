@@ -107,6 +107,9 @@ struct RootView: View {
                 NotificationCenter.default.post(name: .triggerUpdateCheck, object: nil)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .openSubscriptionsTab)) { _ in
+            selection = .subscriptions
+        }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 DeviceHeartbeat.startAppHeartbeat()
@@ -192,4 +195,8 @@ struct RootView: View {
             profileTitle: result.title
         ))
     }
+}
+
+extension Notification.Name {
+    static let openSubscriptionsTab = Notification.Name("MyVPN.openSubscriptionsTab")
 }

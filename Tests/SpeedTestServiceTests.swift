@@ -13,6 +13,7 @@ final class SpeedTestServiceTests: XCTestCase {
         XCTAssertEqual(ThroughputOutcome.success(42.5).mbps, 42.5)
         XCTAssertNil(ThroughputOutcome.timeout.mbps)
         XCTAssertNil(ThroughputOutcome.failed.mbps)
+        XCTAssertNil(ThroughputOutcome.httpError(403).mbps)
         XCTAssertNil(ThroughputOutcome.cancelled.mbps)
         XCTAssertNil(ThroughputOutcome.unsupported("x").mbps)
     }

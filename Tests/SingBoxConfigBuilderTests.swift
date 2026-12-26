@@ -356,6 +356,39 @@ final class SingBoxConfigBuilderTests: XCTestCase {
         XCTAssertThrowsError(try SingBoxConfigBuilder.build(node: node, mode: .rule, options: options()))
     }
 
+    func testTemporarySpeedTestConfigHasAllProtocolsMixedInboundSelectorAndClashAPI() throws {
+        let nodes: [ProxyNode] = [
+            ProxyNode(name: "v", proto: .vless, server: "v.example.com", port: 443, uuid: "uuid-v", network: "tcp", tlsEnabled: true),
+            ProxyNode(name: "m", proto: .vmess, server: "m.example.com", port: 443, uuid: "uuid-m", tlsEnabled: true, alterId: 0, vmessSecurity: "auto"),
+            ProxyNode(name: "t", proto: .trojan, server: "t.example.com", port: 443, tlsEnabled: true, password: "tp"),
+            ProxyNode(name: "h", proto: .hysteria2, server: "h.example.com", port: 443, tlsEnabled: true, password: "hp"),
+            ProxyNode(name: "s", proto: .shadowsocks, server: "s.example.com", port: 8388, tlsEnabled: false, password: "sp", method: "aes-256-gcm"),
+            ProxyNode(name: "a", proto: .anytls, server: "a.example.com", port: 443, tlsEnabled: true, password: "ap"),
+        ]
+        let json = try SingBoxConfigBuilder.buildSpeedTestConfig(nodes: nodes, inboundPort: 23456, clashPort: 23457, secret: "s3cret")
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let inbound = try XCTUnwrap((root["inbounds"] as? [[String: Any]])?.first)
+        XCTAssertEqual(inbound["type"] as? String, "mixed")
+        XCTAssertEqual(inbound["listen"] as? String, "127.0.0.1")
+        XCTAssertEqual(inbound["listen_port"] as? Int, 23456)
+
+        let outbounds = try XCTUnwrap(root["outbounds"] as? [[String: Any]])
+        let types = outbounds.compactMap { $0["type"] as? String }
+        XCTAssertEqual(Set(types), Set(["vless", "vmess", "trojan", "hysteria2", "shadowsocks", "anytls", "selector", "direct"]))
+        let selector = try XCTUnwrap(outbounds.first { $0["type"] as? String == "selector" })
+        XCTAssertEqual(selector["tag"] as? String, "proxy")
+        XCTAssertEqual((selector["outbounds"] as? [String])?.count, 6)
+        let nodeTags = outbounds.filter { ($0["tag"] as? String)?.hasPrefix("node-") == true }.compactMap { $0["tag"] as? String }
+        XCTAssertEqual(Set(selector["outbounds"] as? [String] ?? []), Set(nodeTags))
+
+        let route = try XCTUnwrap(root["route"] as? [String: Any])
+        XCTAssertEqual(route["final"] as? String, "proxy")
+        let experimental = try XCTUnwrap(root["experimental"] as? [String: Any])
+        let clash = try XCTUnwrap(experimental["clash_api"] as? [String: Any])
+        XCTAssertEqual(clash["external_controller"] as? String, "127.0.0.1:23457")
+        XCTAssertEqual(clash["secret"] as? String, "s3cret")
+    }
+
     // MARK: - 非法输入
 
     func testInvalidNodeThrows() {

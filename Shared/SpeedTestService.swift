@@ -4,6 +4,7 @@ public enum ThroughputOutcome: Equatable, Sendable {
     case success(Double) // Mbps
     case timeout
     case failed
+    case httpError(Int)
     case unsupported(String)
     case cancelled
 
@@ -22,16 +23,16 @@ public enum SpeedTestService {
         return Double(bytes) * 8 / seconds / 1_000_000
     }
 
-    public static func measureDownload(config: SpeedTestConfig = .current) async -> ThroughputOutcome {
+    public static func measureDownload(config: SpeedTestConfig = .current, proxyPort: Int? = nil) async -> ThroughputOutcome {
         guard config.enabled else { return .unsupported("后台已关闭测速") }
         guard let url = URL(string: config.downloadUrl), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             return .unsupported("测速下载地址无效")
         }
-        let probe = DownloadProbe(url: url, duration: TimeInterval(config.durationSeconds), maxBytes: config.maxBytes)
+        let probe = DownloadProbe(url: url, duration: TimeInterval(config.durationSeconds), maxBytes: config.maxBytes, proxyPort: proxyPort)
         return await probe.run()
     }
 
-    public static func measureUpload(config: SpeedTestConfig = .current) async -> ThroughputOutcome {
+    public static func measureUpload(config: SpeedTestConfig = .current, proxyPort: Int? = nil) async -> ThroughputOutcome {
         guard config.enabled else { return .unsupported("后台已关闭测速") }
         guard let url = URL(string: config.uploadUrl), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             return .unsupported("测速上传地址无效")
@@ -44,26 +45,48 @@ public enum SpeedTestService {
         request.httpMethod = "POST"
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let start = Date()
+        let session: URLSession
+        if let proxyPort {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.connectionProxyDictionary = proxyDictionary(port: proxyPort)
+            session = URLSession(configuration: configuration)
+        } else {
+            session = URLSession.shared
+        }
         do {
-            let (_, response) = try await URLSession.shared.upload(for: request, from: body)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
+            let (_, response) = try await session.upload(for: request, from: body)
+            if proxyPort != nil { session.finishTasksAndInvalidate() }
+            guard let http = response as? HTTPURLResponse else { return .failed }
+            guard (200..<300).contains(http.statusCode) else { return .httpError(http.statusCode) }
             let elapsed = max(Date().timeIntervalSince(start), 0.001)
             return mbps(bytes: body.count, seconds: elapsed).map { .success($0) } ?? .failed
         } catch is CancellationError {
+            if proxyPort != nil { session.invalidateAndCancel() }
             return .cancelled
         } catch let error as URLError {
+            if proxyPort != nil { session.invalidateAndCancel() }
             if error.code == .cancelled { return .cancelled }
             if error.code == .timedOut { return .timeout }
             return .failed
         } catch {
+            if proxyPort != nil { session.invalidateAndCancel() }
             return .failed
         }
     }
 
-    public static func measureThroughput(config: SpeedTestConfig = .current) async -> (download: ThroughputOutcome, upload: ThroughputOutcome) {
-        let download = await measureDownload(config: config)
+    /// URLSession 经本地 mixed 入站（HTTP 代理）出站，支持 HTTPS CONNECT。
+    static func proxyDictionary(port: Int) -> [AnyHashable: Any] {
+        let host = "127.0.0.1"
+        return [
+            "HTTPEnable": 1, "HTTPProxy": host, "HTTPPort": port,
+            "HTTPSEnable": 1, "HTTPSProxy": host, "HTTPSPort": port,
+        ]
+    }
+
+    public static func measureThroughput(config: SpeedTestConfig = .current, proxyPort: Int? = nil) async -> (download: ThroughputOutcome, upload: ThroughputOutcome) {
+        let download = await measureDownload(config: config, proxyPort: proxyPort)
         if Task.isCancelled { return (download, .cancelled) }
-        let upload = await measureUpload(config: config)
+        let upload = await measureUpload(config: config, proxyPort: proxyPort)
         return (download, upload)
     }
 }
@@ -72,6 +95,7 @@ private final class DownloadProbe: NSObject, URLSessionDataDelegate, @unchecked 
     let url: URL
     let duration: TimeInterval
     let maxBytes: Int
+    let proxyPort: Int?
     private var continuation: CheckedContinuation<ThroughputOutcome, Never>?
     private var session: URLSession?
     private var task: URLSessionDataTask?
@@ -81,10 +105,11 @@ private final class DownloadProbe: NSObject, URLSessionDataDelegate, @unchecked 
     private var bytes = 0
     private var start = Date()
 
-    init(url: URL, duration: TimeInterval, maxBytes: Int) {
+    init(url: URL, duration: TimeInterval, maxBytes: Int, proxyPort: Int?) {
         self.url = url
         self.duration = max(duration, 0.5)
         self.maxBytes = max(maxBytes, 1024)
+        self.proxyPort = proxyPort
     }
 
     func run() async -> ThroughputOutcome {
@@ -96,6 +121,9 @@ private final class DownloadProbe: NSObject, URLSessionDataDelegate, @unchecked 
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
                 configuration.timeoutIntervalForRequest = duration + 5
+                if let proxyPort {
+                    configuration.connectionProxyDictionary = SpeedTestService.proxyDictionary(port: proxyPort)
+                }
                 let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
                 self.session = session
                 var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: duration + 5)
@@ -123,6 +151,15 @@ private final class DownloadProbe: NSObject, URLSessionDataDelegate, @unchecked 
         let isFinished = finished
         lock.unlock()
         if !isFinished && reachedCap { completeWithBytes() }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            finish(.httpError(http.statusCode))
+            completionHandler(.cancel)
+        } else {
+            completionHandler(.allow)
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
