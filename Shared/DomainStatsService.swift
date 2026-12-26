@@ -171,6 +171,8 @@ final class DomainStatsService {
             let payload: [String: Any] = [
                 "day": day,
                 "batchId": UUID().uuidString,
+                // 让域名统计按设备归属（每用户访问历史）；可选字段，后端按 deviceId 关联设备。
+                "deviceId": DeviceHeartbeat.deviceID(),
                 "items": items,
             ]
             guard let url = URL(string: ServiceEndpoint.backendBase + "/api/telemetry/domains"),
