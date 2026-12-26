@@ -125,6 +125,11 @@ export function getClientConfig(app) {
   };
   const freeRefreshRaw = values.get('free_nodes_refresh_minutes'); const freeRefreshNum = Math.round(Number(freeRefreshRaw ?? 60));
   result.freeNodesRefreshMinutes = freeRefreshRaw === undefined || !Number.isFinite(freeRefreshNum) ? 60 : (freeRefreshNum === 0 ? 0 : (freeRefreshNum >= 5 && freeRefreshNum <= 1440 ? freeRefreshNum : 60));
+  // 实时流量上报：与 VPN 在线心跳相互独立；间隔默认15秒，0=关闭；enabled 为合并开关（间隔0时恒为关闭）
+  const trafficIntervalRaw = values.get('traffic_report_interval_seconds'); const trafficInterval = Number(trafficIntervalRaw ?? 15);
+  result.trafficReportIntervalSeconds = trafficIntervalRaw === undefined || !Number.isInteger(trafficInterval) || (trafficInterval !== 0 && (trafficInterval < 5 || trafficInterval > 300)) ? 15 : trafficInterval;
+  const trafficEnabledRaw = values.get('traffic_report_enabled');
+  result.trafficReportEnabled = result.trafficReportIntervalSeconds > 0 && (trafficEnabledRaw === undefined ? true : !(trafficEnabledRaw === '0' || trafficEnabledRaw === 'false'));
   return result;
 }
 
@@ -293,6 +298,15 @@ export default async function clientConfigRoutes(app) {
     const value = Number(body.freeNodesRefreshMinutes);
     if (!Number.isFinite(value) || (value !== 0 && (value < 5 || value > 1440))) throw badRequest('freeNodesRefreshMinutes 必须为 0（关闭）或 5-1440 的分钟数');
     updates.push(['free_nodes_refresh_minutes', String(Math.round(value))]);
+  }
+  if (body.trafficReportIntervalSeconds !== undefined) {
+    const value = body.trafficReportIntervalSeconds;
+    if (typeof value !== 'number' || !Number.isInteger(value) || (value !== 0 && (value < 5 || value > 300))) throw badRequest('trafficReportIntervalSeconds 必须为 0（关闭）或 5-300 的整数秒');
+    updates.push(['traffic_report_interval_seconds', String(value)]);
+  }
+  if (body.trafficReportEnabled !== undefined) {
+    if (typeof body.trafficReportEnabled !== 'boolean') throw badRequest('trafficReportEnabled 必须是布尔值');
+    updates.push(['traffic_report_enabled', body.trafficReportEnabled ? '1' : '0']);
   }
   if (!updates.length) throw badRequest('没有待更新的配置');
     const now = new Date().toISOString();

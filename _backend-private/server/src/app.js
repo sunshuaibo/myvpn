@@ -30,6 +30,7 @@ import analyticsRoutes, { publicTelemetryRoutes } from './modules/analytics/rout
 import announcementRoutes, { publicAnnouncementRoutes, publicAnnouncementReadRoutes, publicSystemNotificationRoutes } from './modules/announcements/routes.js';
 import clientConfigRoutes, { publicClientConfigRoutes } from './modules/client-config/routes.js';
 import { publicDeviceRoutes } from './modules/analytics/device.js';
+import { publicTrafficRoutes } from './modules/analytics/traffic.js';
 import deviceAdminRoutes from './modules/devices/routes.js';
 import { publicAppDownloadRoutes } from './modules/app-download/routes.js';
 import { publicFeedbackRoutes, feedbackAdminRoutes } from './modules/feedback/routes.js';
@@ -127,6 +128,7 @@ export async function buildApp(options = {}) {
     await scope.register(publicAnnouncementReadRoutes);
     await scope.register(publicSystemNotificationRoutes);
     await scope.register(publicDeviceRoutes);
+    await scope.register(publicTrafficRoutes);
     await scope.register(deviceAdminRoutes, { prefix: '/api/admin/devices' });
     await scope.register(publicAppDownloadRoutes);
     await scope.register(publicFeedbackRoutes);

@@ -918,7 +918,7 @@ async function loadClientConfig() {
   try {
     const data = await api('/admin/client-config');
     const form = $('#client-config-form');
-    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','freeNodesRefreshMinutes']) {
+    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','freeNodesRefreshMinutes','trafficReportIntervalSeconds']) {
       const input = form?.querySelector(`[name="${key}"]`);
       if (input) input.value = data[key];
     }
@@ -959,7 +959,7 @@ async function loadClientConfig() {
       uiHideAddNode: data.ui?.hideAddNode, uiHideScanQr: data.ui?.hideScanQr, uiHideSubscriptions: data.ui?.hideSubscriptions,
       uiHideUpdateButton: data.ui?.hideUpdateButton, uiHideHomeStats: data.ui?.hideHomeStats, uiHideAnnouncementEntry: data.ui?.hideAnnouncementEntry,
       privacyDeviceHeartbeatEnabled: data.privacy?.deviceHeartbeatEnabled, privacyDomainStatsEnabled: data.privacy?.domainStatsEnabled,
-      privacyDiagnosticLogsEnabled: data.privacy?.diagnosticLogsEnabled, usedNodeReportEnabled: data.usedNodeReportEnabled !== false,
+      privacyDiagnosticLogsEnabled: data.privacy?.diagnosticLogsEnabled, usedNodeReportEnabled: data.usedNodeReportEnabled !== false, trafficReportEnabled: data.trafficReportEnabled !== false,
     };
     for (const [key, value] of Object.entries(checks)) { const input = form?.querySelector(`[name="${key}"]`); if (input) input.checked = value !== false; }
   } catch (error) { toast(error.message, 'error'); throw error; }
@@ -1189,11 +1189,11 @@ $('#client-config-form').addEventListener('submit', async (event) => {
   const form = new FormData(formElement);
   try {
     const body = {};
-    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays','feedbackClientCacheDays','feedbackCleanupIntervalHours','feedbackE2eeTempViewTtlSeconds','feedbackE2eeTempBackgroundTtlSeconds','feedbackAttachmentMemCacheMB','feedbackImageMemCacheMB','speedTestDurationSeconds','speedTestMaxBytes','speedTestMaxConcurrent','freeNodesRefreshMinutes']) {
+    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays','feedbackClientCacheDays','feedbackCleanupIntervalHours','feedbackE2eeTempViewTtlSeconds','feedbackE2eeTempBackgroundTtlSeconds','feedbackAttachmentMemCacheMB','feedbackImageMemCacheMB','speedTestDurationSeconds','speedTestMaxBytes','speedTestMaxConcurrent','freeNodesRefreshMinutes','trafficReportIntervalSeconds']) {
       body[key] = Number(form.get(key));
     }
     body.notificationTitleTemplate = String(form.get('notificationTitleTemplate') || '{title}');
-    for (const key of ['generalAnnouncementsEnabled','nodeDisableNotificationsEnabled','uiHideAddNode','uiHideScanQr','uiHideSubscriptions','uiHideUpdateButton','uiHideHomeStats','uiHideAnnouncementEntry','privacyDeviceHeartbeatEnabled','privacyDomainStatsEnabled','privacyDiagnosticLogsEnabled','usedNodeReportEnabled','feedbackUserCloseEnabled','speedTestEnabled']) {
+    for (const key of ['generalAnnouncementsEnabled','nodeDisableNotificationsEnabled','uiHideAddNode','uiHideScanQr','uiHideSubscriptions','uiHideUpdateButton','uiHideHomeStats','uiHideAnnouncementEntry','privacyDeviceHeartbeatEnabled','privacyDomainStatsEnabled','privacyDiagnosticLogsEnabled','usedNodeReportEnabled','trafficReportEnabled','feedbackUserCloseEnabled','speedTestEnabled']) {
       body[key] = formElement.querySelector(`[name="${key}"]`)?.checked === true;
     }
     body.connectGateEnabled = formElement.querySelector('[name="connectGateEnabled"]')?.checked || false;
