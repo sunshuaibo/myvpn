@@ -110,13 +110,15 @@ final class FreeNodesSyncTests: XCTestCase {
         defaults.set("v1", forKey: FreeNodesCacheKeys.version)
         defaults.set("hash-1", forKey: FreeNodesCacheKeys.contentHash)
 
-        XCTAssertTrue(await store.refreshFreeNodes())
+        let ok1 = await store.refreshFreeNodes()
+        XCTAssertTrue(ok1)
         XCTAssertEqual(store.nodes.filter { $0.isFree }.map(\.name), ["Free-New"])
         XCTAssertEqual(defaults.string(forKey: FreeNodesCacheKeys.etag), "W/\"etag-2\"")
         XCTAssertEqual(defaults.string(forKey: FreeNodesCacheKeys.version), "v2")
         XCTAssertEqual(defaults.string(forKey: FreeNodesCacheKeys.contentHash), "hash-2")
 
-        XCTAssertTrue(await store.refreshFreeNodes())
+        let ok2 = await store.refreshFreeNodes()
+        XCTAssertTrue(ok2)
         XCTAssertEqual(capture.calls.count, 2)
         XCTAssertEqual(capture.calls[1].0, "W/\"etag-2\"", "第二次请求应带上次 ETag")
         XCTAssertEqual(capture.calls[1].1, "v2")
@@ -141,7 +143,8 @@ final class FreeNodesSyncTests: XCTestCase {
         store.replacePlatformNodes(with: [active])
         let activeID = store.selectedNodeID
         XCTAssertEqual(store.selectedNode?.name, "Free-Active")
-        XCTAssertTrue(await store.refreshFreeNodes())
+        let ok3 = await store.refreshFreeNodes()
+        XCTAssertTrue(ok3)
         XCTAssertEqual(store.selectedNodeID, activeID, "正在连接的已下架免费节点不能被自动切走")
         XCTAssertEqual(store.selectedNode?.name, "Free-Active")
         XCTAssertEqual(g.string(forKey: AppGroup.Key.activeNodeKey), "3.3.3.3:443", "隧道活动身份不变，不触发切换/重启")
@@ -164,7 +167,8 @@ final class FreeNodesSyncTests: XCTestCase {
             FreeNodesFetchResult(notModified: false, nodes: [self.vlessNode("Free-B", server: "4.4.4.4")], etag: "e4", version: "v4", contentHash: "h4")
         })
         store.replacePlatformNodes(with: [vlessNode("Free-Old", server: "3.3.3.3")])
-        XCTAssertTrue(await store.refreshFreeNodes())
+        let ok4 = await store.refreshFreeNodes()
+        XCTAssertTrue(ok4)
         XCTAssertEqual(store.nodes.filter { $0.isFree }.map(\.name), ["Free-B"])
         XCTAssertEqual(store.selectedNode?.name, "Free-B")
     }

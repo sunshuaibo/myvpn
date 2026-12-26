@@ -21,6 +21,7 @@ final class LibboxSpeedTestCore {
     private(set) var inboundPort = 0
     private(set) var clashPort = 0
     private let secret = UUID().uuidString
+    private var socketPathToClean: String?
 
     static func tag(index: Int, node: ProxyNode) -> String {
         "node-\(index)-\(node.id.uuidString)"
@@ -31,13 +32,35 @@ final class LibboxSpeedTestCore {
         let base = Int.random(in: 22000...40000)
         inboundPort = base
         clashPort = base + 1
-        let basePath = AppGroup.sharedDirectory.appendingPathComponent("SpeedTestCore", isDirectory: true)
-        let workingPath = basePath.appendingPathComponent("Working", isDirectory: true)
-        try FileManager.default.createDirectory(at: workingPath, withIntermediateDirectories: true)
+        // iOS unix domain socket sun_path 上限 104 字节：Libbox 命令服务器固定使用 <basePath>/command.sock (13 字节)，
+        // 因此 basePath 必须 <= 90 字节。App 自己的 tmp 目录 (/private/var/mobile/Containers/Data/Application/<UUID>/tmp)
+        // 约 88 字节，完整 socket 约 101 字节，满足限制；绝不能用更长的 AppGroup/SpeedTestCore 子目录。
+        let tmpPath = NSTemporaryDirectory().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let absoluteSocket = tmpPath + "/command.sock"
+        let socketLength = absoluteSocket.utf8.count
+        var basePath = tmpPath
+        var workingPath = tmpPath + "/w"
+        if socketLength >= 104 {
+            // 极少数环境 tmp 仍过长：chdir 到短 tmp 后用相对路径，使 unix socket 实际只传 "./command.sock"。
+            guard FileManager.default.changeCurrentDirectoryPath(tmpPath) else {
+                throw NSError(domain: "MyVPNSpeedTestCore", code: 5, userInfo: [NSLocalizedDescriptionKey: "无法进入测速临时目录"])
+            }
+            basePath = "."
+            workingPath = "w"
+        }
+        try FileManager.default.createDirectory(atPath: workingPath, withIntermediateDirectories: true)
+        let effectiveSocketLength = (basePath as NSString).appendingPathComponent("command.sock").utf8.count
+        socketPathToClean = (basePath as NSString).appendingPathComponent("command.sock")
+        let diagnostic = "base=\(basePath) socketLen=\(effectiveSocketLength) tmpSocketLen=\(socketLength) inbound=\(inboundPort) clash=\(clashPort)"
+        AppGroup.defaults.set(diagnostic, forKey: "vpn.speedTestCore.lastStart")
+        NSLog("[SpeedTestCore] %@", diagnostic)
+        guard effectiveSocketLength < 104 else {
+            throw NSError(domain: "MyVPNSpeedTestCore", code: 6, userInfo: [NSLocalizedDescriptionKey: "测速核心 socket 路径过长（\(effectiveSocketLength)≥104）"])
+        }
 
         let setupOptions = LibboxSetupOptions()
-        setupOptions.basePath = basePath.path
-        setupOptions.workingPath = workingPath.path
+        setupOptions.basePath = basePath
+        setupOptions.workingPath = workingPath
         setupOptions.tempPath = NSTemporaryDirectory()
         setupOptions.logMaxLines = 100
         setupOptions.debug = false
@@ -79,9 +102,12 @@ final class LibboxSpeedTestCore {
             try? await Task.sleep(nanoseconds: 120_000_000)
         }
         guard ready else {
+            AppGroup.defaults.set(diagnostic + " ready=0", forKey: "vpn.speedTestCore.lastStart")
             stop()
             throw NSError(domain: "MyVPNSpeedTestCore", code: 3, userInfo: [NSLocalizedDescriptionKey: "测速核心启动超时"])
         }
+        AppGroup.defaults.set(diagnostic + " ready=1", forKey: "vpn.speedTestCore.lastStart")
+        NSLog("[SpeedTestCore] ready: %@", diagnostic)
         return Endpoints(inboundPort: inboundPort, clashPort: clashPort, secret: secret)
     }
 
@@ -93,6 +119,10 @@ final class LibboxSpeedTestCore {
         server = nil
         platform = nil
         running = false
+        if let path = socketPathToClean {
+            try? FileManager.default.removeItem(atPath: path)
+            socketPathToClean = nil
+        }
     }
 
     /// 切换 selector 组的当前出站。
