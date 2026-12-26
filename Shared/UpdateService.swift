@@ -84,9 +84,22 @@ public enum UpdateService {
         return host == "api.github.com" || (host == "github.com" && url.path.contains("/releases"))
     }
 
+    /// GitHub API 的 `/releases/latest` 会被 Android-only Release 抢占（Latest 标记不分平台），
+    /// iOS 必须拉最近 30 个 Release 列表，按新→旧跳过 draft/prerelease/无 IPA 的 release，取第一个含 `.ipa` 的稳定版。
+    /// 其它 endpoint（含已是 `/releases?per_page=...` 列表）原样返回。
+    public static func gitHubRequestURL(for endpoint: String) -> URL? {
+        guard var components = URLComponents(string: endpoint) else { return nil }
+        if components.host?.lowercased() == "api.github.com",
+           components.path.hasSuffix("/releases/latest") {
+            components.path = String(components.path.dropLast("/latest".count))
+            components.queryItems = [URLQueryItem(name: "per_page", value: "30")]
+        }
+        return components.url
+    }
+
     private static func fetchGitHubRelease(_ endpoint: String) async throws -> PatchMetadata {
         guard !RuntimeEnvironment.productionNetworkDisabled else { throw UpdateServiceError.disabledForUITesting }
-        guard let url = URL(string: endpoint) else { throw UpdateServiceError.invalidServer }
+        guard let url = gitHubRequestURL(for: endpoint) else { throw UpdateServiceError.invalidServer }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("MyVPN-iOS", forHTTPHeaderField: "User-Agent")
@@ -97,20 +110,40 @@ public enum UpdateService {
         return try parseGitHubRelease(data)
     }
 
-    /// 解析 GitHub `/releases/latest` 响应，并优先选择 IPA 资产。
+    /// 解析 GitHub Release（单个对象或 Release 数组）：
+    /// 只接受含 `.ipa` 资产的 release，绝不回退到 APK/zip 等其它资产；数组按 GitHub 返回顺序（新→旧）取第一个
+    /// 非 draft、非 prerelease 且含 `.ipa` 的 release，notes/version/URL 均取自该 release。
     public static func parseGitHubRelease(_ data: Data) throws -> PatchMetadata {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tag = root["tag_name"] as? String, !tag.isEmpty else {
+        let object = try JSONSerialization.jsonObject(with: data)
+        if let releases = object as? [[String: Any]] {
+            for release in releases {
+                if (release["draft"] as? Bool) == true || (release["prerelease"] as? Bool) == true { continue }
+                let assets = (release["assets"] as? [[String: Any]]) ?? []
+                guard assets.contains(where: { ($0["name"] as? String)?.lowercased().hasSuffix(".ipa") == true }) else { continue }
+                return try metadata(fromGitHubRelease: release)
+            }
+            throw UpdateServiceError.invalidResponse("当前没有适用于 iOS 的安装包")
+        }
+        guard let root = object as? [String: Any] else {
+            throw UpdateServiceError.invalidResponse("不是 GitHub Release")
+        }
+        if (root["draft"] as? Bool) == true || (root["prerelease"] as? Bool) == true {
+            throw UpdateServiceError.invalidResponse("当前没有适用于 iOS 的安装包")
+        }
+        return try metadata(fromGitHubRelease: root)
+    }
+
+    private static func metadata(fromGitHubRelease root: [String: Any]) throws -> PatchMetadata {
+        guard let tag = root["tag_name"] as? String, !tag.isEmpty else {
             throw UpdateServiceError.invalidResponse("不是 GitHub Release")
         }
         let assets = (root["assets"] as? [[String: Any]]) ?? []
         let asset = assets.first(where: {
             ($0["name"] as? String)?.lowercased().hasSuffix(".ipa") == true
-        }) ?? assets.first
+        })
         guard let asset,
-              let download = asset["browser_download_url"] as? String,
-              !download.isEmpty else {
-            throw UpdateServiceError.invalidResponse("Release 中没有可下载资产")
+              let download = asset["browser_download_url"] as? String, !download.isEmpty else {
+            throw UpdateServiceError.invalidResponse("当前没有适用于 iOS 的安装包")
         }
         let digest = (asset["digest"] as? String ?? "")
             .replacingOccurrences(of: "sha256:", with: "")

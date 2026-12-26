@@ -159,7 +159,7 @@
 "上传服务返回的数据异常，请重试" = "Unexpected response from the upload service. Please try again.";
 "不会上传浏览记录、定位或其他相册图片。" = "We never upload your browsing history, location, or other photos.";
 "不会上传浏览记录、定位或其他相册图片。图片仅用于本次问题排查。" = "We never upload your browsing history, location, or other photos. This image is used only to troubleshoot this issue.";
-"了吗？" = "?";
+"了吗？" = "trouble?";
 "仅管理员可解密，服务器只保存密文。" = "Only admins can decrypt. The server stores ciphertext only.";
 "今天 " = "Today ";
 "会话列表" = "Conversations";
@@ -315,7 +315,7 @@
 "通知问题" = "Notification issue";
 "速度" = "Speed";
 "速度慢" = "Slow speed";
-"遇到什么" = "What have you";
+"遇到什么" = "Having";
 "遇到问题了吗？" = "encountered?";
 "重新加载" = "Reload";
 "问题" = "Issue";

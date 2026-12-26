@@ -109,19 +109,24 @@ struct UpdateCenterView: View {
                     channel: channel,
                     currentVersion: currentVersion
                 )
-                if UpdateService.shouldOffer(result,
-                                             currentVersion: currentVersion,
-                                             lastAppliedConfig: lastApplied) {
-                    latest = result
-                    if result.isConfig {
+                if result.isConfig {
+                    if UpdateService.shouldOffer(result,
+                                                 currentVersion: currentVersion,
+                                                 lastAppliedConfig: lastApplied) {
+                        latest = result
                         message = "发现配置补丁 v\(result.version)"
                     } else {
-                        message = "发现新版本 v\(result.version)"
+                        latest = nil
+                        message = "当前配置补丁已经应用"
                     }
                 } else {
-                    latest = nil
-                    if result.isConfig {
-                        message = "当前配置补丁已经应用"
+                    // 安装包：始终展示最近一个含 IPA 的 iOS release（即使当前测试版号已不小于它），
+                    // 绝不展示 Android-only release；有更新版本时提示发现新版本。
+                    latest = result
+                    if UpdateService.shouldOffer(result,
+                                                 currentVersion: currentVersion,
+                                                 lastAppliedConfig: lastApplied) {
+                        message = "发现新版本 v\(result.version)"
                     } else {
                         message = "当前已是最新版本 v\(currentVersion)"
                     }

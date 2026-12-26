@@ -175,14 +175,14 @@ final class SystemNotificationManager: NSObject, UNUserNotificationCenterDelegat
 
     func checkForUpdate(completion: (() -> Void)? = nil) {
         guard !RuntimeEnvironment.productionNetworkDisabled else { completion?(); return }
-        guard let url = URL(string: "https://api.github.com/repos/sunshuaibo/myvpn/releases/latest") else { completion?(); return }
+        // 与更新中心共用同一套 iOS IPA Release 筛选：忽略 Android-only / draft / prerelease，绝不拿 APK 当 iOS 更新。
+        guard let url = UpdateService.gitHubRequestURL(for: ServiceEndpoint.defaultUpdateServer) else { completion?(); return }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
             guard let self, let data,
-                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let tag = root["tag_name"] as? String else { completion?(); return }
-            let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                  let release = try? UpdateService.parseGitHubRelease(data) else { completion?(); return }
+            let latest = release.version
             let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
             guard Self.compare(latest, current) > 0 else { completion?(); return }
             guard AppGroup.defaults.string(forKey: self.notifiedUpdateKey) != latest else { completion?(); return }

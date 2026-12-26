@@ -75,6 +75,88 @@ final class UpdateServiceTests: XCTestCase {
         XCTAssertFalse(metadata.isConfig)
     }
 
+    // Android-only release 被 GitHub 标成 Latest 时，iOS 解析器必须明确拒绝，绝不能把 APK 当 iOS 更新包。
+    func testParseGitHubReleaseRejectsAndroidOnlyLatest() {
+        let json = #"""
+        {
+          "tag_name": "v1.0.50-android",
+          "name": "MyVPN Android 1.0.50",
+          "body": "Android only notes",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {"name":"MyVPN-1.0.50-arm64.apk","browser_download_url":"https://example.com/MyVPN-1.0.50.apk","size":98765}
+          ]
+        }
+        """#
+        XCTAssertThrowsError(try UpdateService.parseGitHubRelease(Data(json.utf8))) { error in
+            XCTAssertTrue(error.localizedDescription.contains("当前没有适用于 iOS 的安装包"), "错误信息应明确说明没有 iOS 安装包：\(error.localizedDescription)")
+        }
+    }
+
+    // 列表按新→旧：跳过 Android-only、draft、prerelease，取第一个含 .ipa 的稳定版 release（版本/说明/URL 均来自它）。
+    func testParseGitHubReleaseListPicksFirstStableReleaseWithIPA() throws {
+        let json = #"""
+        [
+          {
+            "tag_name":"v1.0.50-android","name":"Android only","body":"Android notes","draft":false,"prerelease":false,
+            "assets":[{"name":"MyVPN-1.0.50-arm64.apk","browser_download_url":"https://example.com/android.apk","size":10}]
+          },
+          {
+            "tag_name":"v1.0.46-rc","name":"RC","body":"RC notes","draft":false,"prerelease":true,
+            "assets":[{"name":"MyVPN-1.0.46.ipa","browser_download_url":"https://example.com/rc.ipa","size":20}]
+          },
+          {
+            "tag_name":"v1.0.45-draft","name":"Draft","body":"Draft notes","draft":true,"prerelease":false,
+            "assets":[{"name":"MyVPN-1.0.45.ipa","browser_download_url":"https://example.com/draft.ipa","size":30}]
+          },
+          {
+            "tag_name":"v1.0.43","name":"MyVPN 1.0.43","body":"iOS 1.0.43 notes","draft":false,"prerelease":false,
+            "assets":[
+              {"name":"MyVPN-1.0.43-arm64.apk","browser_download_url":"https://example.com/MyVPN-1.0.43.apk","size":40},
+              {"name":"MyVPN-1.0.43-unsigned.ipa","browser_download_url":"https://github.com/example/releases/download/v1.0.43/MyVPN-1.0.43.ipa","size":222,"digest":"sha256:bbbb"}
+            ]
+          },
+          {
+            "tag_name":"v1.0.42","name":"MyVPN 1.0.42","body":"Older","draft":false,"prerelease":false,
+            "assets":[{"name":"MyVPN-1.0.42.ipa","browser_download_url":"https://example.com/MyVPN-1.0.42.ipa","size":50}]
+          }
+        ]
+        """#
+        let metadata = try UpdateService.parseGitHubRelease(Data(json.utf8))
+        XCTAssertEqual(metadata.version, "1.0.43")
+        XCTAssertEqual(metadata.url, "https://github.com/example/releases/download/v1.0.43/MyVPN-1.0.43.ipa")
+        XCTAssertEqual(metadata.sha256, "bbbb")
+        XCTAssertEqual(metadata.size, 222)
+        XCTAssertEqual(metadata.notes, "iOS 1.0.43 notes")
+        XCTAssertEqual(metadata.kind, "ipa")
+        XCTAssertTrue(metadata.isConfig == false)
+        XCTAssertTrue(UpdateService.shouldOffer(metadata, currentVersion: "1.0.42", lastAppliedConfig: ""))
+    }
+
+    func testParseGitHubReleaseListWithoutIPAFails() {
+        let json = #"""
+        [
+          {"tag_name":"v1.0.51-android","draft":false,"prerelease":false,"assets":[{"name":"app.apk","browser_download_url":"https://example.com/app.apk"}]},
+          {"tag_name":"v1.0.52-ios","draft":true,"prerelease":false,"assets":[{"name":"app.ipa","browser_download_url":"https://example.com/draft.ipa"}]}
+        ]
+        """#
+        XCTAssertThrowsError(try UpdateService.parseGitHubRelease(Data(json.utf8))) { error in
+            XCTAssertTrue(error.localizedDescription.contains("当前没有适用于 iOS 的安装包"))
+        }
+    }
+
+    func testGitHubLatestEndpointRequestsReleasesList() {
+        XCTAssertEqual(
+            UpdateService.gitHubRequestURL(for: ServiceEndpoint.defaultUpdateServer)?.absoluteString,
+            "https://api.github.com/repos/sunshuaibo/myvpn/releases?per_page=30"
+        )
+        XCTAssertEqual(
+            UpdateService.gitHubRequestURL(for: "https://api.github.com/repos/sunshuaibo/myvpn/releases?per_page=30")?.absoluteString,
+            "https://api.github.com/repos/sunshuaibo/myvpn/releases?per_page=30"
+        )
+    }
+
     func testMetadataRejectsMissingFields() {
         XCTAssertThrowsError(try UpdateService.parseMetadata(Data(#"{"version":"1.0.1"}"#.utf8)))
         XCTAssertThrowsError(try UpdateService.parseMetadata(Data(#"{"url":"/x"}"#.utf8)))
