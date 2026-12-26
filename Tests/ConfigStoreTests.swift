@@ -139,6 +139,77 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertTrue(store.nodes.contains { $0.name == "sub3" })
     }
 
+    // MARK: - 后台节点改名：选中保持与新显示名同步
+
+    func testReplacePlatformNodesKeepsSelectionWhenBackendRenamesNode() {
+        var original = ProxyNode(
+            name: "US-Reality-186.244.214.24",
+            proto: .vless,
+            server: "186.244.214.24",
+            port: 443,
+            uuid: "stable-uuid",
+            network: "tcp",
+            tlsEnabled: true,
+            sni: "example.com"
+        )
+        original.isFree = true
+        original.sourceName = "平台免费"
+        store.add([original])
+        store.select(original.id)
+        defaults.set(original.name, forKey: AppGroup.Key.activeNodeName)
+
+        // 后台只改分享链接 fragment 的名称（UUID/协议/地址/端口/凭证全部不变）。
+        let renamed = ProxyNode(
+            name: "USA",
+            proto: .vless,
+            server: "186.244.214.24",
+            port: 443,
+            uuid: "stable-uuid",
+            network: "tcp",
+            tlsEnabled: true,
+            sni: "example.com"
+        )
+        store.replacePlatformNodes(with: [renamed])
+
+        XCTAssertEqual(store.selectedNode?.name, "USA", "免费节点改名后应保留同线路选中并展示新名")
+        XCTAssertEqual(store.selectedNode?.endpoint, "186.244.214.24:443", "host:port 不应改变")
+        XCTAssertNotEqual(store.selectedNodeID, original.id, "新拉取节点 UUID 应更新")
+        XCTAssertEqual(defaults.string(forKey: AppGroup.Key.activeNodeName), "USA", "activeNodeName 应同步新名")
+    }
+
+    func testReplaceSubscriptionNodesKeepsSelectionWhenBackendRenamesNode() {
+        let original = ProxyNode(
+            name: "US-Reality-186.244.214.24",
+            proto: .vless,
+            server: "186.244.214.24",
+            port: 443,
+            uuid: "stable-uuid",
+            network: "tcp",
+            tlsEnabled: true,
+            sni: "example.com"
+        )
+        store.replaceSubscriptionNodes(with: [original], sourceName: "订阅")
+        store.select(store.selectedNode?.id)
+        XCTAssertEqual(store.selectedNode?.name, original.name)
+        defaults.set(original.name, forKey: AppGroup.Key.activeNodeName)
+
+        let renamed = ProxyNode(
+            name: "USA",
+            proto: .vless,
+            server: "186.244.214.24",
+            port: 443,
+            uuid: "stable-uuid",
+            network: "tcp",
+            tlsEnabled: true,
+            sni: "example.com"
+        )
+        store.replaceSubscriptionNodes(with: [renamed], sourceName: "订阅")
+
+        XCTAssertEqual(store.selectedNode?.name, "USA", "订阅节点改名后仍应按线路身份保留选中")
+        XCTAssertEqual(store.selectedNode?.endpoint, "186.244.214.24:443")
+        XCTAssertEqual(defaults.string(forKey: AppGroup.Key.activeNodeName), "USA")
+    }
+
     // MARK: - 设置
 
     func testUpdateSettingsPersists() {
