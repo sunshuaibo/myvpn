@@ -454,7 +454,7 @@ private fun UiTag(text: String, accent: Boolean = true) {
 @Composable
 internal fun MyVpnUi(
     tab: Int, onTabChange: (Int) -> Unit,
-    running: Boolean, starting: Boolean, serviceError: String?, uplink: Long, downlink: Long,
+    running: Boolean, starting: Boolean, serviceError: String?, uplink: Long, downlink: Long, nodesLoading: Boolean = false,
     revision: Int, message: String?, onMessage: (String?) -> Unit,
     onToggleVpn: () -> Unit, onRefresh: () -> Unit,
     showAdd: Boolean, onShowAdd: (Boolean) -> Unit,
@@ -479,7 +479,7 @@ internal fun MyVpnUi(
             // 页面内容：底部留出 Dock 高度（68）+ 底部外边距（22）+ 间距（14）≈ 104dp
             Box(Modifier.fillMaxSize().padding(bottom = 104.dp)) {
                 when (tab) {
-                    0 -> UiHomeScreen(running, starting, serviceError, uplink, downlink, revision, onToggleVpn, { onTabChange(1) })
+                    0 -> UiHomeScreen(running, starting, serviceError, uplink, downlink, revision, onToggleVpn, { onTabChange(1) }, nodesLoading = nodesLoading)
                     1 -> UiNodesScreen(revision, onRefresh, { if (!ClientConfig.uiHideAddNode) onShowAdd(true) }, openSubscription = { onTabChange(2) }, message = onMessage)
                     // key(revision)：设置/订阅的选中态与计数来自 Store 普通对象，refresh() 后强制重建子树，保证点选立即生效
                     2 -> key(revision) { UiSubscriptionScreen(revision, onRefresh, message = onMessage) }
@@ -620,9 +620,11 @@ private fun UiMessageBar(message: String, onDismiss: () -> Unit, modifier: Modif
 @Composable
 private fun UiHomeScreen(
     running: Boolean, starting: Boolean, error: String?, uplink: Long, downlink: Long,
-    revision: Int, toggle: () -> Unit, openNodes: () -> Unit,
+    revision: Int, toggle: () -> Unit, openNodes: () -> Unit, nodesLoading: Boolean = false,
 ) {
     val node = remember(revision) { Store.selected() }
+    // 开箱即连（task-16）：用户已点连接、正在等待免费节点到达（pendingConnect）；按钮/状态胶囊显示明确的加载态
+    val fetchingNodes = nodesLoading && !running && !starting
     val orbInteraction = remember { MutableInteractionSource() }
     val pulse: Float = if (running) {
         val transition = rememberInfiniteTransition(label = "orbPulse")
@@ -672,16 +674,16 @@ private fun UiHomeScreen(
             val statusShape = RoundedCornerShape(999.dp)
             Row(
                 Modifier.height(30.dp).clip(statusShape)
-                    .background(if (running) Color(0x1D3BE3A4) else Color(0x0EFFFFFF))
-                    .border(1.dp, if (running) Color(0x473BE3A4) else ULine, statusShape)
+                    .background(if (running) Color(0x1D3BE3A4) else if (fetchingNodes) Color(0x1FEEBE5C) else Color(0x0EFFFFFF))
+                    .border(1.dp, if (running) Color(0x473BE3A4) else if (fetchingNodes) Color(0x3DEEBE5C) else ULine, statusShape)
                     .padding(start = 10.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(if (running) UAccent else UNavIdle))
+                Box(Modifier.size(6.dp).clip(CircleShape).background(if (running) UAccent else if (fetchingNodes) UWarn else UNavIdle))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    if (running) L.t("已连接", "Connected") else L.t("未连接", "Disconnected"),
-                    color = if (running) UAccent else Color(0xFFB3C5BC), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    if (running) L.t("已连接", "Connected") else if (fetchingNodes) L.t("获取节点中", "Fetching nodes") else L.t("未连接", "Disconnected"),
+                    color = if (running) UAccent else if (fetchingNodes) Color(0xFFF0CE86) else Color(0xFFB3C5BC), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                 )
             }
         }
@@ -721,20 +723,25 @@ private fun UiHomeScreen(
                         ),
                         CircleShape,
                     )
-                    .clickable(interactionSource = orbInteraction, indication = null, role = Role.Button, onClick = { if (!starting) toggle() }),
+                    .clickable(interactionSource = orbInteraction, indication = null, role = Role.Button, onClick = { if (!starting && !fetchingNodes) toggle() }),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        if (running) Icons.Outlined.Shield else Icons.Outlined.PowerSettingsNew,
-                        contentDescription = null,
-                        tint = if (running) UAccent else Color(0xFFB9CCC3),
-                        modifier = Modifier.size(if (running) 40.dp else 40.dp),
-                    )
+                    if (fetchingNodes) {
+                        // 加载态：主按钮图标位换 accent spinner（按钮文字同步为「正在获取节点…」）
+                        CircularProgressIndicator(color = UAccent, strokeWidth = 2.dp, modifier = Modifier.size(30.dp))
+                    } else {
+                        Icon(
+                            if (running) Icons.Outlined.Shield else Icons.Outlined.PowerSettingsNew,
+                            contentDescription = null,
+                            tint = if (running) UAccent else Color(0xFFB9CCC3),
+                            modifier = Modifier.size(40.dp),
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        if (running) L.t("点击断开", "Tap to Disconnect") else L.t("点击连接", "Tap to Connect"),
-                        color = if (running) Color(0xFFD6FBEB) else Color(0xFFA9BDB4), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        if (running) L.t("点击断开", "Tap to Disconnect") else if (fetchingNodes) L.t("正在获取节点…", "Fetching nodes…") else L.t("点击连接", "Tap to Connect"),
+                        color = if (running) Color(0xFFD6FBEB) else if (fetchingNodes) Color(0xFFD6FBEB) else Color(0xFFA9BDB4), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
@@ -747,7 +754,7 @@ private fun UiHomeScreen(
                 Text(L.t("正在启动 VPN…", "Starting VPN…"), color = UAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
-        if (!starting && !running && node == null) {
+        if (!starting && !running && !fetchingNodes && node == null) {
             Spacer(Modifier.height(4.dp))
             UiInlineBanner(Icons.Outlined.WarningAmber, L.t("未获取到节点：请检查网络，进节点页刷新", "No node loaded: check network and refresh Nodes"), UWarn)
         }

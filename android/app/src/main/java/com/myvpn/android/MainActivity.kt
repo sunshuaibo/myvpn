@@ -141,6 +141,11 @@ private fun MyVpnApp() {
     var showAdd by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var forceUpdate by remember { mutableStateOf<Net.AndroidUpdate?>(null) }
+    // 开箱即连（task-16）：freeLoading = 免费节点请求在途；pendingConnect = 用户在无节点时点了连接，等待节点到达后自动继续；
+    // freeFetchDoneTick = 拉取成功且可连接时递增，由 LaunchedEffect 在主线程继续走 VPN 授权/启动流程。
+    var freeLoading by remember { mutableStateOf(false) }
+    var pendingConnect by remember { mutableStateOf(false) }
+    var freeFetchDoneTick by remember { mutableIntStateOf(0) }
     val currentVersion = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0" }.getOrDefault("0")
     }
@@ -149,15 +154,37 @@ private fun MyVpnApp() {
         (Store.settings.language == "system" && Locale.getDefault().language == "en")
 
     fun refresh() { revision++ }
+    /**
+     * 拉取平台免费节点（单飞：已有一轮在途时不重复发请求）。
+     * 成功后 Store.replaceFree 保持既有节点/已选不变（只替换 free 节点，且仅在没有有效选中时才选第一台）。
+     * 若用户在无节点时点过连接（pendingConnect）：成功则递增 freeFetchDoneTick 触发自动继续连接；失败/空列表给明确提示并清 pending。
+     */
     fun fetchFreeNodes() {
+        if (freeLoading) return
+        freeLoading = true
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { Net.fetchFreeNodes(context) } }
-            result.onSuccess {
-                android.util.Log.d("MyVPN", "free nodes: ${it.size}")
-                Store.replaceFree(it); refresh()
+            freeLoading = false
+            result.onSuccess { nodes ->
+                android.util.Log.d("MyVPN", "free nodes: ${nodes.size}")
+                Store.replaceFree(nodes); refresh()
+                if (pendingConnect) {
+                    if (nodes.isNotEmpty() && Store.selected() != null) {
+                        // 自动继续连接：由 LaunchedEffect(freeFetchDoneTick) 在主线程走 VPN 授权/启动流程（无需用户再点一次）
+                        freeFetchDoneTick++
+                    } else {
+                        pendingConnect = false
+                        message = L.t("未获取到可用免费节点，请稍后重试", "No free nodes are available right now. Please try again later.")
+                    }
+                }
             }.onFailure {
                 android.util.Log.e("MyVPN", "free nodes failed", it)
-                message = L.t("免费节点获取失败，请检查网络", "Failed to load free nodes")
+                if (pendingConnect) {
+                    pendingConnect = false
+                    message = L.t("免费节点获取失败，无法自动连接，请检查网络后重试", "Couldn't load free nodes, so we couldn't connect. Check your network and try again.")
+                } else {
+                    message = L.t("免费节点获取失败，请检查网络", "Failed to load free nodes")
+                }
             }
         }
     }
@@ -174,8 +201,9 @@ private fun MyVpnApp() {
         }
         val node = Store.selected()
         if (node == null) {
-            message = L.t("正在获取免费节点，请稍候再点连接", "Loading free nodes, tap Connect again")
-            fetchFreeNodes()
+            // 正常路径由 toggleVpn/continuePendingConnect 保证有节点后才进入这里；若授权期间节点被清空则明确提示，不静默失败
+            pendingConnect = false
+            message = L.t("未获取到可用免费节点，请稍后重试", "No free nodes are available right now. Please try again later.")
             return
         }
         if (!node.valid) { message = L.t("节点配置不完整", "Node configuration is incomplete"); return }
@@ -193,6 +221,37 @@ private fun MyVpnApp() {
         } else {
             message = L.t("需要 VPN 权限才能连接", "VPN permission is required")
         }
+    }
+    /**
+     * 免费节点拉取成功后的自动续接：与 toggleVpn 的点击连接走同一套前置校验 + VPN 授权 + startVpn，
+     * 区别只是由 pendingConnect 触发，用户不需要再点第二次。授权被拒/被禁用/被门禁拦截/空节点时给出明确提示并结束 pending。
+     */
+    fun continuePendingConnect() {
+        if (!pendingConnect) return
+        pendingConnect = false
+        if (forceUpdate != null) {
+            message = L.t("请先更新到最新版本", "Please update to the latest version first")
+            return
+        }
+        if (!running && ClientConfig.deviceBlocked) {
+            Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, "设备已被禁用", "该设备已被后台禁止连接")
+            message = "该设备已被后台禁止连接"
+            return
+        }
+        if (!running && ConnectGatePolicy.blocked(context)) {
+            ConnectGatePolicy.notifyBlocked(context)
+            message = ClientConfig.connectGateNoticeBody
+            return
+        }
+        // 等待节点期间用户可能已经连上/已有启动在进行中：不重复授权、不重复启动
+        if (running || starting) return
+        if (Store.selected() == null) {
+            message = L.t("未获取到可用免费节点，请稍后重试", "No free nodes are available right now. Please try again later.")
+            return
+        }
+        val intent = VpnService.prepare(context)
+        CrashReporter.event(context, "prepare_auto", if (intent != null) "dialog" else "already-granted")
+        if (intent != null) vpnPermission.launch(intent) else startVpn()
     }
     fun toggleVpn() {
         if (forceUpdate != null) {
@@ -212,8 +271,10 @@ private fun MyVpnApp() {
         CrashReporter.event(context, "connect_click", "node=${Store.selected()?.name ?: "none"} running=$running")
         if (running) { MyVpnService.stop(context); return }
         if (Store.selected() == null) {
-            message = L.t("正在获取免费节点，请稍候再点连接", "Loading free nodes, tap Connect again")
-            fetchFreeNodes()
+            // 无节点（首次启动节点尚未到达 / 平台免费列表为空）：记 pendingConnect，拉取成功后自动继续连接，无需再点第二次
+            pendingConnect = true
+            message = null
+            fetchFreeNodes() // 已有一轮在途时单飞直接返回；该轮完成时因 pendingConnect 会自动续接
             return
         }
         val intent = VpnService.prepare(context)
@@ -223,6 +284,8 @@ private fun MyVpnApp() {
 
     LaunchedEffect(Unit) { fetchFreeNodes() }
     LaunchedEffect(tab) { if (tab == 1) fetchFreeNodes() }
+    // 开箱即连：pendingConnect 的免费节点拉取成功后自动走授权/启动（主线程），不要求用户第二次点击
+    LaunchedEffect(freeFetchDoneTick) { if (freeFetchDoneTick > 0) continuePendingConnect() }
     LaunchedEffect(Unit) {
         var lastUpdateCheck = 0L
         while (true) {
@@ -276,6 +339,7 @@ private fun MyVpnApp() {
         MyVpnUi(
             tab = tab, onTabChange = { tab = it },
             running = running, starting = starting, serviceError = serviceError, uplink = uplink, downlink = downlink,
+            nodesLoading = pendingConnect,
             revision = revision, message = message, onMessage = { message = it },
             onToggleVpn = { toggleVpn() }, onRefresh = { refresh() },
             showAdd = showAdd, onShowAdd = { showAdd = it },
