@@ -307,3 +307,4 @@
 .observed-chip.ignored,.observed-status.ignored{color:#94a3b8;border-color:rgba(148,163,184,.3);background:rgba(148,163,184,.08);}
 .observed-status{display:inline-block;white-space:nowrap;}
 .observed-panel td .actions{flex-wrap:wrap;justify-content:flex-end;}
+.observed-config-chip{display:inline-block;margin-top:3px;color:#7dd3fc;border-color:rgba(125,211,252,.35);background:rgba(125,211,252,.08);}

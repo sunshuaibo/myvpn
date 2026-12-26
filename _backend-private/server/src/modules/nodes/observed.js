@@ -94,19 +94,54 @@ export function listObservedNodes(db, query = {}) {
     }
     if (row.platform) item.platforms.add(String(row.platform));
   }
+  // 合并客户端上报的完整节点配置（observed_node_configs）：同一 nodeKey 取最近上报的一份配置作为收录预填；其余变体计入 configVariantCount
+  const timestampDay = (value) => { const ms = Date.parse(String(value || '')); return Number.isFinite(ms) ? new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10) : String(value || '').slice(0, 10); };
+  const configBuckets = new Map();
+  for (const row of db.prepare(`SELECT id, server, port, protocol, node_key, node_name, config_json, share_link, last_device_id, first_seen_at, last_seen_at, report_count, device_ids_json
+    FROM observed_node_configs ORDER BY last_seen_at DESC, id DESC`).all()) {
+    const key = canonicalNodeKey(row.server, row.port) || parseNodeKey(row.node_key).nodeKey; if (!key) continue;
+    let bucket = configBuckets.get(key);
+    if (!bucket) { bucket = { latest: row, variants: 0, deviceIds: new Set() }; configBuckets.set(key, bucket); }
+    bucket.variants += 1;
+    try { for (const deviceId of JSON.parse(row.device_ids_json || '[]')) if (typeof deviceId === 'string' && deviceId) bucket.deviceIds.add(deviceId); } catch {}
+  }
+  for (const [key, bucket] of configBuckets) {
+    if (groups.has(key)) continue;
+    const parsed = parseNodeKey(key);
+    groups.set(key, { nodeKey: key, server: parsed.server, port: parsed.port, parseable: parsed.parseable, deviceIds: new Set(), days: new Set(), usageCount: 0,
+      totalSessionSeconds: 0, totalUpload: 0, totalDownload: 0, firstUsedDay: '', lastUsedDay: '', nameStats: new Map(), platforms: new Set() });
+  }
   const all = [...groups.values()].map((item) => {
-    // nodeName 取出现次数最多者；相同次数取最近出现的名称
+    // 无完整配置时：nodeName 取心跳出现次数最多者（并列取最近）；有完整配置时优先取最近上报的配置 nodeName
     const nameEntry = [...item.nameStats.values()].sort((a, b) => b.count - a.count || b.lastDay.localeCompare(a.lastDay) || a.name.localeCompare(b.name, 'zh-CN'))[0];
     const library = libraryMap.get(item.nodeKey);
     const ignored = ignoredKeys.has(item.nodeKey);
+    const bucket = configBuckets.get(item.nodeKey);
+    let configAvailable = false; let protocol = null; let config = null; let shareLink = null; let configNodeName = null;
+    let configReportCount = 0; let configDeviceCount = 0; let configFirstSeenAt = null; let configLastSeenAt = null; let configVariantCount = 0;
+    let firstUsedDay = item.firstUsedDay; let lastUsedDay = item.lastUsedDay; let nodeName = nameEntry?.name || '';
+    if (bucket) {
+      const latest = bucket.latest;
+      configAvailable = true; protocol = latest.protocol; configNodeName = String(latest.node_name || '').trim() || null;
+      try { const parsedConfig = JSON.parse(latest.config_json || '{}'); config = parsedConfig && typeof parsedConfig === 'object' && !Array.isArray(parsedConfig) ? parsedConfig : {}; } catch { config = {}; }
+      shareLink = latest.share_link || null; configReportCount = Number(latest.report_count || 0); configVariantCount = bucket.variants;
+      configFirstSeenAt = latest.first_seen_at; configLastSeenAt = latest.last_seen_at;
+      configDeviceCount = bucket.deviceIds.size; for (const deviceId of bucket.deviceIds) item.deviceIds.add(deviceId);
+      const configFirstDay = timestampDay(latest.first_seen_at); const configLastDay = timestampDay(latest.last_seen_at);
+      if (configFirstDay && (!firstUsedDay || configFirstDay < firstUsedDay)) firstUsedDay = configFirstDay;
+      if (configLastDay && (!lastUsedDay || configLastDay > lastUsedDay)) lastUsedDay = configLastDay;
+      if (configNodeName) nodeName = configNodeName;
+    }
+    if (!firstUsedDay) firstUsedDay = lastUsedDay; if (!lastUsedDay) lastUsedDay = firstUsedDay;
     return {
       nodeKey: item.nodeKey, server: item.server, port: item.port, parseable: item.parseable,
-      nodeName: nameEntry?.name || '',
-      deviceCount: item.deviceIds.size, usageCount: item.usageCount, daysUsed: item.days.size,
+      nodeName, deviceCount: item.deviceIds.size, usageCount: item.usageCount, daysUsed: item.days.size,
       totalSessionSeconds: item.totalSessionSeconds, totalUpload: item.totalUpload, totalDownload: item.totalDownload,
-      firstUsedDay: item.firstUsedDay, lastUsedDay: item.lastUsedDay,
-      firstUsedAt: item.firstUsedDay, lastUsedAt: item.lastUsedDay,
+      firstUsedDay, lastUsedDay, firstUsedAt: firstUsedDay, lastUsedAt: lastUsedDay,
       platforms: [...item.platforms].sort(),
+      configAvailable, protocol, config, shareLink,
+      configNodeName, configReportCount, configDeviceCount, configVariantCount,
+      configFirstSeenAt, configLastSeenAt,
       ignored, inLibrary: Boolean(library),
       libraryNodeId: library ? Number(library.id) : null,
       libraryNodeName: library ? library.name : null,

@@ -92,6 +92,9 @@ export function getClientConfig(app) {
     domainStatsEnabled: values.get('privacy_domain_stats_enabled') !== '0',
     diagnosticLogsEnabled: values.get('privacy_diagnostic_logs_enabled') !== '0',
   };
+  // 用户启用过的节点完整配置上报开关：默认开启；关闭时客户端不上报，服务端 /api/telemetry/used-node 也忽略
+  result.usedNodeReportEnabled = values.get('used_node_report_enabled') !== '0';
+  result.privacy.usedNodeReportEnabled = result.usedNodeReportEnabled;
   result.connectGate = {
     enabled: values.get('connect_gate_enabled') === '1',
     minAndroidVersion: values.get('connect_gate_min_android_version') || '',
@@ -231,6 +234,11 @@ export default async function clientConfigRoutes(app) {
       updates.push([dbKey, value]);
     }
   if (body.freeNodesGateEnabled !== undefined) updates.push(['free_nodes_gate_enabled', body.freeNodesGateEnabled ? '1' : '0']);
+  const usedNodeReportRaw = body.usedNodeReportEnabled !== undefined ? body.usedNodeReportEnabled : body.privacy?.usedNodeReportEnabled;
+  if (usedNodeReportRaw !== undefined) {
+    const disabled = usedNodeReportRaw === false || usedNodeReportRaw === 0 || usedNodeReportRaw === '0' || usedNodeReportRaw === 'false' || usedNodeReportRaw === '';
+    updates.push(['used_node_report_enabled', disabled ? '0' : '1']);
+  }
   // 吞吐量测试配置：同时支持嵌套 body.speedTest 与后台表单扁平字段 speedTestXxx；后台可完全覆盖默认 URL/时长/上限
   let speedTestNested = {};
   if (body.speedTest !== undefined) {

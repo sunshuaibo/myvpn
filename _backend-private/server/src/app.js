@@ -18,6 +18,7 @@ import { setupRoles } from './plugins/roles.js';
 import authRoutes from './modules/auth/routes.js';
 import userRoutes from './modules/users/routes.js';
 import nodeRoutes, { observedNodeRoutes, publicFreeNodesRoutes } from './modules/nodes/routes.js';
+import { publicUsedNodeRoutes } from './modules/nodes/used-node.js';
 import subscriptionRoutes, { publicSubscriptionRoutes } from './modules/subscriptions/routes.js';
 import statsRoutes from './modules/stats/routes.js';
 import auditRoutes from './modules/audit/routes.js';
@@ -116,7 +117,8 @@ export async function buildApp(options = {}) {
     await scope.register(crashRoutes, { prefix: '/api/crashes' });
     await scope.register(publicCrashRoutes);
     await scope.register(analyticsRoutes, { prefix: '/api/analytics' });
-    await scope.register(publicTelemetryRoutes);
+  await scope.register(publicTelemetryRoutes);
+  await scope.register(publicUsedNodeRoutes);
     await scope.register(announcementRoutes, { prefix: '/api/announcements' });
     await scope.register(publicAnnouncementRoutes);
     await scope.register(publicAnnouncementReadRoutes);

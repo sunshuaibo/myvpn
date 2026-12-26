@@ -703,7 +703,13 @@ function observedNodeRowHtml(item) {
   if (!item.inLibrary && !item.ignored && item.parseable) actions.push(`<button class="button primary small" type="button" data-action="observed-node-collect" data-observed-key="${key}" data-testid="observed-collect">收录为平台节点</button>`);
   if (!item.inLibrary && !item.ignored) actions.push(`<button class="button secondary small" type="button" data-action="observed-node-ignore" data-observed-key="${key}" data-testid="observed-ignore">忽略</button>`);
   if (item.ignored) actions.push(`<button class="button secondary small" type="button" data-action="observed-node-restore" data-observed-key="${key}" data-testid="observed-restore">恢复</button>`);
-  return `<tr data-row-key="${key}" data-observed-row="${key}" data-testid="observed-node-row"><td><div class="cell-title">${esc(displayName)}</div><div class="cell-sub mono">${key}</div></td><td>${Number(item.deviceCount || 0)} 台</td><td>${Number(item.usageCount || 0)} 次 / ${Number(item.daysUsed || 0)} 天</td><td><div>会话 ${esc(fbwHistoryDuration(item.totalSessionSeconds))}</div><div class="cell-sub">↑ ${formatBytes(item.totalUpload || 0)} · ↓ ${formatBytes(item.totalDownload || 0)}</div></td><td>${esc(item.lastUsedDay || '—')}<div class="cell-sub">首次 ${esc(item.firstUsedDay || '—')}</div></td><td>${status}${item.parseable === false ? '<div class="cell-sub">地址无法解析，暂不可直接收录</div>' : ''}</td><td><div class="actions">${actions.join('')}</div></td></tr>`;
+  const configNote = item.configAvailable
+    ? `<div class="cell-sub"><span class="chip observed-config-chip">含完整配置${item.protocol ? ` · ${esc(item.protocol)}` : ''}</span></div>`
+    : '<div class="cell-sub">仅节点信息（需手动补全凭证）</div>';
+  const usageText = (Number(item.usageCount || 0) > 0 || Number(item.daysUsed || 0) > 0)
+    ? `${Number(item.usageCount || 0)} 次 / ${Number(item.daysUsed || 0)} 天`
+    : item.configAvailable ? `心跳 0 次<div class="cell-sub">配置上报 ${Number(item.configReportCount || 0)} 次</div>` : '0 次 / 0 天';
+  return `<tr data-row-key="${key}" data-observed-row="${key}" data-config-available="${item.configAvailable ? 'true' : 'false'}" data-testid="observed-node-row"><td><div class="cell-title">${esc(displayName)}</div><div class="cell-sub mono">${key}</div>${configNote}</td><td>${Number(item.deviceCount || 0)} 台</td><td>${usageText}</td><td><div>会话 ${esc(fbwHistoryDuration(item.totalSessionSeconds))}</div><div class="cell-sub">↑ ${formatBytes(item.totalUpload || 0)} · ↓ ${formatBytes(item.totalDownload || 0)}</div></td><td>${esc(item.lastUsedDay || '—')}<div class="cell-sub">首次 ${esc(item.firstUsedDay || '—')}</div></td><td>${status}${item.parseable === false ? '<div class="cell-sub">地址无法解析，暂不可直接收录</div>' : ''}</td><td><div class="actions">${actions.join('')}</div></td></tr>`;
 }
 
 function observedSummaryHtml(data) {
@@ -740,23 +746,31 @@ async function loadObservedNodes(options = {}) {
 function openNodeForm(node, observed = null) {
   const editing = Boolean(node); const collecting = !editing && Boolean(observed);
   const defaultConfig = { uuid: '', security: 'auto', type: 'ws', path: '/' };
+  const hasObservedConfig = collecting && observed.configAvailable === true && observed.config && typeof observed.config === 'object' && !Array.isArray(observed.config);
   const prefill = editing ? {
     name: node.name || '', server: node.server || '', port: Number(node.port) || 443,
     protocol: node.protocol || 'vless', enabled: node.enabled !== false, isFree: Boolean(node.isFree),
     sortOrder: Number(node.sortOrder) || 0, config: node.config || defaultConfig, shareLink: node.shareLink || '', remarks: node.remarks || '',
-  } : collecting ? {
-    name: String(observed.nodeName || observed.server || observed.nodeKey || '').slice(0, 120),
-    server: String(observed.server || ''), port: Number(observed.port) || 443, protocol: 'vless',
-    // 安全默认：候选仅预填名称/地址，默认停用、不免费；由管理员补全凭证后手动勾选启用/免费
-    enabled: false, isFree: false, sortOrder: 0, config: defaultConfig, shareLink: '',
-    remarks: `来源：用户心跳使用的节点候选（${observed.nodeKey}）；心跳不含协议凭证，请补全协议参数与分享链接后再启用。`,
-  } : {
+  } : collecting ? (() => {
+    const protocol = hasObservedConfig && ['vless', 'vmess', 'hysteria2', 'trojan', 'shadowsocks'].includes(observed.protocol) ? observed.protocol : 'vless';
+    return {
+      name: String(observed.nodeName || observed.configNodeName || observed.server || observed.nodeKey || '').slice(0, 120),
+      server: String(observed.server || ''), port: Number(observed.port) || 443, protocol,
+      // 安全默认：即使有完整配置也默认停用、不免费；由管理员核对并按需勾选启用/免费后保存
+      enabled: false, isFree: false, sortOrder: 0,
+      config: hasObservedConfig ? observed.config : defaultConfig,
+      shareLink: hasObservedConfig ? (observed.shareLink || '') : '',
+      remarks: hasObservedConfig
+        ? `来源：客户端上报的完整节点配置（${observed.nodeKey}${observed.protocol ? ` · ${observed.protocol}` : ''}）；请核对全部参数并按需勾选启用/免费后保存。`
+        : `来源：用户心跳使用的节点候选（${observed.nodeKey}）；心跳不含协议凭证，请补全协议参数与分享链接后再启用。`,
+    };
+  })() : {
     name: '', server: '', port: 443, protocol: 'vless', enabled: true, isFree: false, sortOrder: 0,
     config: defaultConfig, shareLink: '', remarks: '',
   };
   openModal({
     title: editing ? '编辑节点' : collecting ? '收录用户节点' : '新增节点',
-    subtitle: collecting ? '心跳仅提供节点名称与地址，不含凭证；请手动选择协议并补全协议参数后保存' : '分享链接留空时，根据协议标准字段自动生成',
+    subtitle: collecting ? (hasObservedConfig ? '已预填客户端上报的完整配置（协议/地址/凭证/分享链接）；请核对参数并按需勾选启用/免费后保存' : '心跳仅提供节点名称与地址，不含凭证；请手动选择协议并补全协议参数后保存') : '分享链接留空时，根据协议标准字段自动生成',
     testid: editing ? 'node-edit-form' : collecting ? 'node-collect-form' : 'node-create-form',
     body: `<div class="form-grid"><label class="field"><span>节点名称</span><input name="name" required maxlength="120" value="${esc(prefill.name || '')}" data-testid="node-form-name"></label><label class="field"><span>协议</span><select name="protocol" data-testid="node-form-protocol">${['vless', 'vmess', 'hysteria2', 'trojan', 'shadowsocks'].map((protocol) => `<option value="${protocol}" ${prefill.protocol === protocol ? 'selected' : ''}>${protocol}</option>`).join('')}</select></label><label class="field"><span>服务器</span><input name="server" required value="${esc(prefill.server || '')}" placeholder="node.example.com" data-testid="node-form-server"></label><label class="field"><span>端口</span><input name="port" type="number" required min="1" max="65535" value="${prefill.port || 443}" data-testid="node-form-port"></label><label class="field"><span>排序值</span><input name="sortOrder" type="number" value="${prefill.sortOrder || 0}"></label><label class="field"><span>状态</span><select name="enabled" data-testid="node-form-enabled"><option value="true" ${prefill.enabled === true ? 'selected' : ''}>启用</option><option value="false" ${prefill.enabled !== true ? 'selected' : ''}>停用</option></select></label></div><label class="check-label"><input type="checkbox" name="isFree" data-testid="node-form-free" ${prefill.isFree ? 'checked' : ''}>作为平台免费节点下发给所有用户</label><label class="field"><span>协议配置 JSON</span><textarea name="config" spellcheck="false" data-testid="node-form-config">${esc(JSON.stringify(prefill.config || defaultConfig, null, 2))}</textarea><small class="field-hint">VLESS 需要 uuid；Hysteria2/Trojan 需要 password；Shadowsocks 需要 method 与 password。心跳候选没有这些凭证，必须由管理员手动补全。</small></label><label class="field"><span>分享链接（可选）</span><textarea name="shareLink" spellcheck="false" placeholder="留空自动生成" data-testid="node-form-share">${esc(prefill.shareLink || '')}</textarea></label><label class="field"><span>备注</span><input name="remarks" maxlength="2000" value="${esc(prefill.remarks || '')}" data-testid="node-form-remarks"></label>`,
     onSubmit: async (form) => {
@@ -904,7 +918,7 @@ async function loadClientConfig() {
       uiHideAddNode: data.ui?.hideAddNode, uiHideScanQr: data.ui?.hideScanQr, uiHideSubscriptions: data.ui?.hideSubscriptions,
       uiHideUpdateButton: data.ui?.hideUpdateButton, uiHideHomeStats: data.ui?.hideHomeStats, uiHideAnnouncementEntry: data.ui?.hideAnnouncementEntry,
       privacyDeviceHeartbeatEnabled: data.privacy?.deviceHeartbeatEnabled, privacyDomainStatsEnabled: data.privacy?.domainStatsEnabled,
-      privacyDiagnosticLogsEnabled: data.privacy?.diagnosticLogsEnabled,
+      privacyDiagnosticLogsEnabled: data.privacy?.diagnosticLogsEnabled, usedNodeReportEnabled: data.usedNodeReportEnabled !== false,
     };
     for (const [key, value] of Object.entries(checks)) { const input = form?.querySelector(`[name="${key}"]`); if (input) input.checked = value !== false; }
   } catch (error) { toast(error.message, 'error'); throw error; }
@@ -1138,7 +1152,7 @@ $('#client-config-form').addEventListener('submit', async (event) => {
       body[key] = Number(form.get(key));
     }
     body.notificationTitleTemplate = String(form.get('notificationTitleTemplate') || '{title}');
-    for (const key of ['generalAnnouncementsEnabled','nodeDisableNotificationsEnabled','uiHideAddNode','uiHideScanQr','uiHideSubscriptions','uiHideUpdateButton','uiHideHomeStats','uiHideAnnouncementEntry','privacyDeviceHeartbeatEnabled','privacyDomainStatsEnabled','privacyDiagnosticLogsEnabled','feedbackUserCloseEnabled','speedTestEnabled']) {
+    for (const key of ['generalAnnouncementsEnabled','nodeDisableNotificationsEnabled','uiHideAddNode','uiHideScanQr','uiHideSubscriptions','uiHideUpdateButton','uiHideHomeStats','uiHideAnnouncementEntry','privacyDeviceHeartbeatEnabled','privacyDomainStatsEnabled','privacyDiagnosticLogsEnabled','usedNodeReportEnabled','feedbackUserCloseEnabled','speedTestEnabled']) {
       body[key] = formElement.querySelector(`[name="${key}"]`)?.checked === true;
     }
     body.connectGateEnabled = formElement.querySelector('[name="connectGateEnabled"]')?.checked || false;
