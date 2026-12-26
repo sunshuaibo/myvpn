@@ -368,3 +368,8 @@
 "正在加载视频预览…" = "Loading video preview…";
 "视频预览加载中" = "Loading video preview";
 "播放视频：%@" = "Play video: %@";
+
+/* Latency test */
+"超时/不可达" = "Timeout / Unreachable";
+"该协议暂不支持测速" = "Latency test is not supported for this protocol";
+"正在测速 %lld/%lld" = "Testing %lld/%lld";
