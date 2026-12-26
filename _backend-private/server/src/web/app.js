@@ -977,7 +977,7 @@ $('#content').addEventListener('click', async (event) => {
     if (action === 'device-policy') { openDevicePolicy(button.dataset.id); return; }
     if (action === 'feedback-open') {
       const targetId = Number(button.dataset.id);
-      if (Number(state.feedback.activeId) === targetId && state.feedback.active && !state.feedback.active._loading) { renderFeedbackActive(); return; }
+      if (Number(state.feedback.activeId) === targetId && state.feedback.active && !state.feedback.active._loading && !state.feedback.active._loadError) { renderFeedbackActive(); return; }
       await openFeedbackThread(targetId); return;
     }
     if (action === 'feedback-open-device') { await openDeviceFromFeedback(button.dataset.id); return; }
@@ -1358,7 +1358,7 @@ function renderFeedbackActive() {
   updateFeedbackE2eeAlert(active);
   const msgBox = $('#feedback-messages');
   if (active._loading) msgBox.innerHTML = '<div class="fbw-empty" data-testid="feedback-chat-loading">正在加载会话…</div>';
-  else if (active._loadError) msgBox.innerHTML = `<div class="fbw-empty" data-testid="feedback-chat-load-error">加载会话失败：${esc(active._loadError)}</div>`;
+  else if (active._loadError) msgBox.innerHTML = `<div class="fbw-empty" data-testid="feedback-chat-load-error">加载会话失败：${esc(active._loadError)} <button type="button" class="fbw-retry-btn" data-action="feedback-open" data-id="${esc(String(active.thread?.id || ''))}">点击重试</button></div>`;
   else msgBox.innerHTML = (active.messages || []).length ? (active.messages || []).map(feedbackMessageHtml).join('') : '<div class="fbw-empty">暂无消息</div>';
   fbwBindImageFallbacks(msgBox);
   msgBox.scrollTop = msgBox.scrollHeight;
