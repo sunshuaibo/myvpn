@@ -438,4 +438,71 @@ class LinkParserTest {
         assertFalse(TrafficReporter.clearsInflight(400))
         assertFalse(TrafficReporter.clearsInflight(-1))
     }
+
+    @Test fun tunnelSettingsPolicyNormalizationAndEffectiveKey() {
+        assertEquals("https://dns.google/dns-query", TunnelSettingsPolicy.normalizeDohUrl(" https://DNS.Google:443/dns-query "))
+        assertEquals("https://doh.example:8443/custom", TunnelSettingsPolicy.normalizeDohUrl("https://doh.example:8443/custom"))
+        assertNull(TunnelSettingsPolicy.normalizeDohUrl("http://insecure.example/dns-query"))
+        assertNull(TunnelSettingsPolicy.normalizeDohUrl("not a url"))
+        assertNull(TunnelSettingsPolicy.normalizeDohUrl("https://user:pw@dns.example/dns-query"))
+        assertEquals("223.5.5.5", TunnelSettingsPolicy.normalizeLocalDns(" 223.5.5.5 "))
+        assertNull(TunnelSettingsPolicy.normalizeLocalDns("999.1.1.1"))
+        assertNull(TunnelSettingsPolicy.normalizeLocalDns("dns.example.com"))
+        assertNotNull(TunnelSettingsPolicy.normalizeLocalDns("2606:4700:4700::1111"))
+
+        val base = Settings()
+        val baseKey = TunnelSettingsPolicy.key(base)
+        assertEquals("explicit :443 and default path/whitespace normalize to same effective key", baseKey,
+            TunnelSettingsPolicy.key(base.copy(dohUrl = " https://1.1.1.1:443/dns-query ")))
+        assertFalse(baseKey == TunnelSettingsPolicy.key(base.copy(mode = RoutingMode.GLOBAL)))
+        assertFalse(baseKey == TunnelSettingsPolicy.key(base.copy(bypassPrivate = false)))
+        assertFalse(baseKey == TunnelSettingsPolicy.key(base.copy(enableIpv6 = true)))
+        assertFalse(baseKey == TunnelSettingsPolicy.key(base.copy(dohUrl = "https://dns.google/dns-query")))
+        assertFalse(baseKey == TunnelSettingsPolicy.key(base.copy(localDns = "9.9.9.9")))
+        // 无效 raw 值回退默认有效值：与默认配置 key 相同 → 不应触发重启
+        assertEquals(baseKey, TunnelSettingsPolicy.key(base.copy(dohUrl = "garbage", localDns = "not-an-ip")))
+        assertEquals(TunnelSettingsPolicy.DEFAULT_DOH_URL, TunnelSettingsPolicy.effective(base.copy(dohUrl = "bad")).dohUrl)
+    }
+
+    @Test fun configBuilderReflectsTunnelSettings() {
+        val node = Node(name = "test-vless", proto = Proto.VLESS, server = "example.com", port = 443, uuid = "11111111-1111-4111-8111-111111111111")
+        val custom = Settings(
+            mode = RoutingMode.GLOBAL, bypassPrivate = false, enableIpv6 = false,
+            dohUrl = "https://doh.example:8443/custom", localDns = "9.9.9.9",
+        )
+        val off = JSONObject(ConfigBuilder.build(node, RoutingMode.GLOBAL, null, custom))
+        val dnsOff = off.getJSONObject("dns")
+        val serversOff = dnsOff.getJSONArray("servers")
+        val remote = serversOff.getJSONObject(0)
+        assertEquals("https", remote.getString("type"))
+        assertEquals("doh.example", remote.getString("server"))
+        assertEquals("/custom", remote.getString("path"))
+        assertEquals(8443, remote.getInt("server_port"))
+        assertEquals("proxy", remote.getString("detour"))
+        assertEquals("9.9.9.9", serversOff.getJSONObject(1).getString("server"))
+        assertEquals("udp", serversOff.getJSONObject(1).getString("type"))
+        assertEquals("ipv4_only", dnsOff.getString("strategy"))
+        assertEquals("dns-remote", dnsOff.getString("final"))
+        val routeOff = off.getJSONObject("route")
+        val rulesOff = routeOff.getJSONArray("rules")
+        assertTrue("bypassPrivate=false must not emit ip_is_private direct rule", (0 until rulesOff.length()).none { rulesOff.getJSONObject(it).optBoolean("ip_is_private", false) })
+        assertEquals(1, off.getJSONArray("inbounds").getJSONObject(0).getJSONArray("address").length())
+
+        val on = Settings(mode = RoutingMode.RULE, bypassPrivate = true, enableIpv6 = true)
+        val configOn = JSONObject(ConfigBuilder.build(node, RoutingMode.RULE, null, on))
+        val dnsOn = configOn.getJSONObject("dns")
+        assertEquals("prefer_ipv4", dnsOn.getString("strategy"))
+        val dnsRules = dnsOn.getJSONArray("rules")
+        assertTrue((0 until dnsRules.length()).any { dnsRules.getJSONObject(it).optString("server") == "dns-direct" && dnsRules.getJSONObject(it).has("domain_suffix") })
+        val tunOn = configOn.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals(2, tunOn.getJSONArray("address").length())
+        assertTrue(tunOn.getJSONArray("address").toString().contains("fdfe:dcba:9876::1/126"))
+        val rulesOn = configOn.getJSONObject("route").getJSONArray("rules")
+        assertTrue((0 until rulesOn.length()).any { rulesOn.getJSONObject(it).optBoolean("ip_is_private", false) })
+        assertEquals("dns-remote", configOn.getJSONObject("dns").getString("final"))
+
+        val direct = JSONObject(ConfigBuilder.build(node, RoutingMode.DIRECT, null, on))
+        assertEquals("dns-direct", direct.getJSONObject("dns").getString("final"))
+        assertEquals("dns-direct", direct.getJSONObject("route").getString("default_domain_resolver"))
+    }
 }

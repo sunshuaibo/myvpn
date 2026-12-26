@@ -63,7 +63,10 @@ data class Node(
 data class Settings(
     var mode: RoutingMode = RoutingMode.RULE,
     var language: String = "system",
-    var bypassPrivate: Boolean = true
+    var bypassPrivate: Boolean = true,
+    var enableIpv6: Boolean = false,
+    var dohUrl: String = TunnelSettingsPolicy.DEFAULT_DOH_URL,
+    var localDns: String = TunnelSettingsPolicy.DEFAULT_LOCAL_DNS,
 )
 
 object Store {
@@ -80,7 +83,10 @@ object Store {
         settings = Settings(
             mode = runCatching { RoutingMode.valueOf(prefs.getString("mode", "RULE")!!) }.getOrDefault(RoutingMode.RULE),
             language = prefs.getString("language", "system") ?: "system",
-            bypassPrivate = prefs.getBoolean("bypassPrivate", true)
+            bypassPrivate = prefs.getBoolean("bypassPrivate", true),
+            enableIpv6 = prefs.getBoolean("enableIpv6", false),
+            dohUrl = prefs.getString("dohUrl", TunnelSettingsPolicy.DEFAULT_DOH_URL) ?: TunnelSettingsPolicy.DEFAULT_DOH_URL,
+            localDns = prefs.getString("localDns", TunnelSettingsPolicy.DEFAULT_LOCAL_DNS) ?: TunnelSettingsPolicy.DEFAULT_LOCAL_DNS,
         )
         nodes.clear()
         val raw = prefs.getString("nodes", "[]") ?: "[]"
@@ -104,6 +110,9 @@ object Store {
             .putString("mode", settings.mode.name)
             .putString("language", settings.language)
             .putBoolean("bypassPrivate", settings.bypassPrivate)
+            .putBoolean("enableIpv6", settings.enableIpv6)
+            .putString("dohUrl", settings.dohUrl)
+            .putString("localDns", settings.localDns)
             .apply()
     }
 

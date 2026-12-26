@@ -260,11 +260,45 @@ private fun MyVpnApp() {
         }
     }
     /**
+     * 统一静默隧道重启入口（切节点 / 设置生效共用）：
+     * 仅在 VPN running/starting 时触发；switching/pending 期间忽略重复请求，避免与切节点重启打架；
+     * 保存由调用方先完成，silent stop 后由 LaunchedEffect(pendingRoutingRestart) 用最新 Store 配置 startVpn。
+     */
+    fun beginSilentTunnelRestart(reason: String, userMessage: String): Boolean {
+        if (VpnState.switching || pendingRoutingRestart) {
+            android.util.Log.d("MyVPN", "restart ignored while switching reason=$reason")
+            return false
+        }
+        if (!(running || starting)) return false
+        pendingRoutingRestart = true
+        VpnState.switching = true
+        message = userMessage
+        android.util.Log.d("MyVPN", "tunnel restart requested reason=$reason switching=true")
+        runCatching { MyVpnService.stop(context, silent = true) }
+        return true
+    }
+
+    /** 设置有效值变化后的回调：已连接/启动中静默重启并提示「正在应用设置…」；未连接只保存。 */
+    fun handleTunnelSettingsChanged(reason: String) {
+        if (VpnState.switching || pendingRoutingRestart) {
+            android.util.Log.d("MyVPN", "settings restart ignored while switching reason=$reason")
+            return
+        }
+        if (!beginSilentTunnelRestart("settings:$reason", L.t("正在应用设置…", "Applying settings…"))) {
+            message = L.t("设置已保存，连接后生效", "Settings saved · Applies next connection")
+        }
+    }
+
+    /**
      * 节点切换统一入口（节点列表点击 / 单测/批量测速结果所在节点行等）：
      * 先保存选中；已连接/启动中且确实切换节点时静默停旧核心→由 LaunchedEffect 自动用新节点 startVpn；
      * 同一节点、未连接或订阅/免费刷新导致的保持选中都不触发重启。
      */
     fun selectNode(node: Node) {
+        if (VpnState.switching || pendingRoutingRestart) {
+            android.util.Log.d("MyVPN", "node switch ignored: restart already switching")
+            return
+        }
         val previousId = Store.selectedId ?: Store.selected()?.id
         if (previousId == node.id) return
         val previous = Store.nodes.firstOrNull { it.id == previousId } ?: Store.selected()
@@ -272,11 +306,8 @@ private fun MyVpnApp() {
         Store.save()
         refresh()
         if (running || starting) {
-            pendingRoutingRestart = true
-            VpnState.switching = true
-            message = L.t("正在切换到 ${node.name}…", "Switching to ${node.name}…")
             android.util.Log.d("MyVPN", "node switch requested from=${previous?.name ?: "none"} to=${node.name} id=${node.id}")
-            runCatching { MyVpnService.stop(context, silent = true) }
+            beginSilentTunnelRestart("node", L.t("正在切换到 ${node.name}…", "Switching to ${node.name}…"))
         }
     }
     val vpnPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -378,7 +409,7 @@ private fun MyVpnApp() {
     }
     // 开箱即连：pendingConnect 的免费节点拉取成功后自动走授权/启动（主线程），不要求用户第二次点击
     LaunchedEffect(freeFetchDoneTick) { if (freeFetchDoneTick > 0) continuePendingConnect() }
-    // 分流模式自动重启：stopVpn 把 running/starting 置 false 后，以最新 Store.settings.mode 重新构建配置并启动同一节点
+    // 设置/节点静默重启：stopVpn 把 running/starting 置 false 后，以最新 Store 配置重新构建并启动同一节点
     LaunchedEffect(pendingRoutingRestart, running, starting) {
         if (pendingRoutingRestart && !running && !starting) {
             pendingRoutingRestart = false
@@ -452,13 +483,7 @@ private fun MyVpnApp() {
             updateRequest = updateRequest,
             onOpenFeedback = { showFeedback = true },
             onDownloadUpdate = { update -> UpdateInstaller.start(context, update.url, update.version) },
-            onRestartVpn = {
-                if (running || starting) {
-                    pendingRoutingRestart = true
-                    VpnState.switching = true
-                    runCatching { MyVpnService.stop(context, silent = true) }
-                }
-            },
+            onTunnelSettingsChanged = { reason -> handleTunnelSettingsChanged(reason) },
             onSelectNode = { node -> selectNode(node) },
             onReloadFreeNodes = { fetchFreeNodes() },
         )

@@ -405,11 +405,12 @@ class MyVpnService : VpnService(), CommandServerHandler {
         }
 
         fun start(context: Context, node: Node) {
-            val config = ConfigBuilder.build(node, Store.settings.mode, context.filesDir.absolutePath + "/singbox.log")
+            val config = ConfigBuilder.build(node, Store.settings.mode, context.filesDir.absolutePath + "/singbox.log", Store.settings)
             Store.selectedId = node.id
             Store.save()
             pendingStartNode = node.copy()
-            android.util.Log.d("MyVPN", "start config routing=${Store.settings.mode.name} node=${node.name}")
+            val eff = TunnelSettingsPolicy.effective(Store.settings)
+            android.util.Log.d("MyVPN", "start config routing=${eff.mode.name} node=${node.name} bypassPrivate=${eff.bypassPrivate} enableIpv6=${eff.enableIpv6} dohHost=${TunnelSettingsPolicy.parseDohEndpoint(eff.dohUrl).host} localDns=${eff.localDns}")
             VpnState.starting.value = true
             VpnState.error.value = null
             val intent = Intent(context, MyVpnService::class.java)
@@ -460,9 +461,11 @@ private class AndroidPlatform(private val service: MyVpnService) : PlatformInter
         }
         runCatching {
             options.inet6Address?.let {
+                var hasIpv6 = false
                 while (it.hasNext()) {
-                    val p = it.next(); builder.addAddress(p.address(), p.prefix())
+                    val p = it.next(); hasIpv6 = true; builder.addAddress(p.address(), p.prefix())
                 }
+                if (hasIpv6) runCatching { builder.addRoute("::", 0) }
             }
         }
             val pfd = builder.establish() ?: throw IllegalStateException(L.t("VpnService.establish 失败", "VpnService.establish failed"))

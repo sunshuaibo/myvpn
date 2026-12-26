@@ -36,7 +36,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -96,6 +98,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -472,7 +475,7 @@ internal fun MyVpnUi(
     updateRequest: Int = 0,
     onOpenFeedback: () -> Unit = {},
     onDownloadUpdate: (Net.AndroidUpdate) -> Unit = {},
-    onRestartVpn: () -> Unit = {},
+    onTunnelSettingsChanged: (String) -> Unit = {},
     onSelectNode: (Node) -> Unit = {},
     onReloadFreeNodes: () -> Unit = {},
 ) {
@@ -500,7 +503,7 @@ internal fun MyVpnUi(
                         UiSettingsScreen(
                             revision, onRefresh, running, updateRequest = updateRequest,
                             onOpenFeedback = onOpenFeedback, message = onMessage,
-                            starting = starting, onRestartVpn = onRestartVpn,
+                            starting = starting, onTunnelSettingsChanged = onTunnelSettingsChanged,
                         )
                     }
                 }
@@ -1685,11 +1688,20 @@ private fun UiSubscriptionScreen(revision: Int, refresh: () -> Unit, message: (S
 private fun UiSettingsScreen(
     revision: Int, refresh: () -> Unit, running: Boolean, updateRequest: Int = 0,
     onOpenFeedback: () -> Unit = {}, message: (String) -> Unit,
-    starting: Boolean = false, onRestartVpn: () -> Unit = {},
+    starting: Boolean = false, onTunnelSettingsChanged: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val scrollState = rememberScrollState()
+    var dohDraft by remember(revision) { mutableStateOf(Store.settings.dohUrl) }
+    var localDnsDraft by remember(revision) { mutableStateOf(Store.settings.localDns) }
+    var dohFocused by remember { mutableStateOf(false) }
+    var dohHadFocus by remember { mutableStateOf(false) }
+    var dohSaveSeq by remember { mutableIntStateOf(0) }
+    var localDnsFocused by remember { mutableStateOf(false) }
+    var localDnsHadFocus by remember { mutableStateOf(false) }
+    var localDnsSaveSeq by remember { mutableIntStateOf(0) }
     var showClear by remember { mutableStateOf(false) }
     var updateText by remember { mutableStateOf<String?>(null) }
     var updateNotes by remember { mutableStateOf<String?>(null) }
@@ -1698,6 +1710,52 @@ private fun UiSettingsScreen(
     var availableUpdate by remember { mutableStateOf<Net.AndroidUpdate?>(null) }
     // 全局下载状态 StateFlow：离开设置页/重组后仍保留；更新进度 250ms 级刷新，通知栏 800ms 节拍独立
     val updateDownload by UpdateInstaller.state.collectAsStateWithLifecycle()
+    fun commitTunnelSetting(reason: String, mutate: (Settings) -> Unit) {
+        val before = TunnelSettingsPolicy.key(Store.settings)
+        mutate(Store.settings)
+        if (TunnelSettingsPolicy.key(Store.settings) == before) return
+        Store.save(); refresh(); onTunnelSettingsChanged(reason)
+    }
+    fun commitDohDraft() {
+        val normalized = TunnelSettingsPolicy.normalizeDohUrl(dohDraft)
+        if (normalized == null) {
+            dohDraft = Store.settings.dohUrl
+            message(L.t("DoH 地址无效，未保存", "Invalid DoH URL · Not saved"))
+            return
+        }
+        if (normalized == Store.settings.dohUrl) { dohDraft = normalized; return }
+        val before = TunnelSettingsPolicy.key(Store.settings)
+        Store.settings.dohUrl = normalized
+        if (TunnelSettingsPolicy.key(Store.settings) == before) { dohDraft = normalized; return }
+        dohDraft = normalized
+        Store.save(); refresh(); onTunnelSettingsChanged("dohUrl")
+    }
+    fun commitLocalDnsDraft() {
+        val normalized = TunnelSettingsPolicy.normalizeLocalDns(localDnsDraft)
+        if (normalized == null) {
+            localDnsDraft = Store.settings.localDns
+            message(L.t("本地 DNS 地址无效，未保存", "Invalid local DNS address · Not saved"))
+            return
+        }
+        if (normalized == Store.settings.localDns) { localDnsDraft = normalized; return }
+        val before = TunnelSettingsPolicy.key(Store.settings)
+        Store.settings.localDns = normalized
+        if (TunnelSettingsPolicy.key(Store.settings) == before) { localDnsDraft = normalized; return }
+        localDnsDraft = normalized
+        Store.save(); refresh(); onTunnelSettingsChanged("localDns")
+    }
+    LaunchedEffect(dohSaveSeq) {
+        if (dohSaveSeq > 0) {
+            delay(TunnelSettingsPolicy.TEXT_DEBOUNCE_MS)
+            if (!dohFocused) commitDohDraft()
+        }
+    }
+    LaunchedEffect(localDnsSaveSeq) {
+        if (localDnsSaveSeq > 0) {
+            delay(TunnelSettingsPolicy.TEXT_DEBOUNCE_MS)
+            if (!localDnsFocused) commitLocalDnsDraft()
+        }
+    }
     fun checkUpdate() {
         if (checking) return
         checking = true; updateError = false; availableUpdate = null
@@ -1763,19 +1821,95 @@ private fun UiSettingsScreen(
                 selectedKey = Store.settings.mode.name,
                 onSelect = { key ->
                     val mode = RoutingMode.entries.firstOrNull { it.name == key } ?: return@UiSegmented
-                    if (Store.settings.mode != mode) {
-                        Store.settings.mode = mode; Store.save(); refresh()
-                        val modeName = L.t(mode.label, when (mode) { RoutingMode.RULE -> "Rule"; RoutingMode.GLOBAL -> "Global"; RoutingMode.DIRECT -> "Direct" })
-                        if (running || starting) {
-                            // 已连接/正在连接时切换分流模式：自动重启隧道以应用新配置，无需用户手动断开再连
-                            message(L.t("正在应用「$modeName」并重启 VPN…", "Applying $modeName · Restarting VPN…"))
-                            onRestartVpn()
-                        } else {
-                            message(L.t("分流已切换为「$modeName」，连接后生效", "Routing set to $modeName · Applies when you connect"))
+                    if (Store.settings.mode == mode) return@UiSegmented
+                    commitTunnelSetting("mode") { it.mode = mode }
+                },
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        // 2b. 域名解析与网络：DoH / 本地 DNS 文本失焦后 0.8s 防抖提交；IPv6 / 私有网段开关立即生效
+        UiGlassCard(padding = PaddingValues(start = 15.dp, end = 15.dp, top = 14.dp, bottom = 15.dp)) {
+            UiSectionLabel(Icons.Outlined.Dns, L.t("域名解析与网络", "DNS & Network"))
+            Spacer(Modifier.height(10.dp))
+            val fieldShape = RoundedCornerShape(14.dp)
+            Text(L.t("DoH 地址", "DoH URL"), color = UMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            BasicTextField(
+                value = dohDraft, onValueChange = { dohDraft = it }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+                    .onFocusChanged { state ->
+                        if (state.isFocused) { dohHadFocus = true; dohFocused = true }
+                        else {
+                            dohFocused = false
+                            if (dohHadFocus) { dohHadFocus = false; dohSaveSeq += 1 }
                         }
+                    }
+                    .clip(fieldShape).background(Color(0x8C040A08))
+                    .border(1.dp, if (dohFocused) Color(0x753BE3A4) else Color(0x1AB0E0D0), fieldShape),
+                textStyle = TextStyle(color = UText, fontSize = 13.sp),
+                cursorBrush = SolidColor(UAccent),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
+                        if (dohDraft.isEmpty()) Text(TunnelSettingsPolicy.DEFAULT_DOH_URL, color = Color(0xFF6F857B), fontSize = 13.sp)
+                        inner()
                     }
                 },
             )
+            Spacer(Modifier.height(10.dp))
+            Text(L.t("国内 DNS", "Local DNS"), color = UMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            BasicTextField(
+                value = localDnsDraft, onValueChange = { localDnsDraft = it }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+                    .onFocusChanged { state ->
+                        if (state.isFocused) { localDnsHadFocus = true; localDnsFocused = true }
+                        else {
+                            localDnsFocused = false
+                            if (localDnsHadFocus) { localDnsHadFocus = false; localDnsSaveSeq += 1 }
+                        }
+                    }
+                    .clip(fieldShape).background(Color(0x8C040A08))
+                    .border(1.dp, if (localDnsFocused) Color(0x753BE3A4) else Color(0x1AB0E0D0), fieldShape),
+                textStyle = TextStyle(color = UText, fontSize = 13.sp),
+                cursorBrush = SolidColor(UAccent),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
+                        if (localDnsDraft.isEmpty()) Text(TunnelSettingsPolicy.DEFAULT_LOCAL_DNS, color = Color(0xFF6F857B), fontSize = 13.sp)
+                        inner()
+                    }
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            UiSettingSwitch(
+                title = L.t("启用 IPv6", "Enable IPv6"),
+                detail = L.t("同时配置 IPv6 隧道地址与 DNS 策略", "Add IPv6 tunnel address and DNS strategy"),
+                checked = Store.settings.enableIpv6,
+                onCheckedChange = { checked ->
+                    if (checked != Store.settings.enableIpv6) commitTunnelSetting("ipv6") { it.enableIpv6 = checked }
+                },
+            )
+            UiSettingSwitch(
+                title = L.t("绕过局域网/私有网段直连", "Bypass LAN & private networks"),
+                detail = L.t("避免本地设备与私有地址进入代理", "Keep local devices and private addresses direct"),
+                checked = Store.settings.bypassPrivate,
+                onCheckedChange = { checked ->
+                    if (checked != Store.settings.bypassPrivate) commitTunnelSetting("bypassPrivate") { it.bypassPrivate = checked }
+                },
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                Icon(Icons.Outlined.Info, contentDescription = null, tint = Color(0xFF6B9385), modifier = Modifier.padding(top = 1.dp).size(11.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    L.t("DoH / 国内 DNS 输入完成后轻点键盘完成或移开焦点，约 0.8 秒后保存；连接中修改有效设置会自动静默重启 VPN 生效。",
+                        "Tap Done or leave the DNS field to save after 0.8s. Valid changes restart the VPN silently while connected."),
+                    color = Color(0xFF61786D), fontSize = 10.5.sp, lineHeight = 15.sp,
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
         // 3. 语言
@@ -1912,6 +2046,36 @@ private fun UiSettingsScreen(
                 message(L.t("本地数据已清除", "Local data cleared"))
             },
         )
+    }
+}
+
+@Composable
+private fun UiSettingSwitch(
+    title: String,
+    detail: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange).padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = UTextSoft, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(2.dp))
+            Text(detail, color = UDim, fontSize = 11.sp, lineHeight = 15.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Box(
+            Modifier.width(44.dp).height(26.dp).clip(RoundedCornerShape(999.dp))
+                .background(if (checked) Color(0x553BE3A4) else Color(0x1FFFFFFF))
+                .border(1.dp, if (checked) Color(0x883BE3A4) else Color(0x22B0E0D0), RoundedCornerShape(999.dp))
+                .padding(3.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(Modifier.size(20.dp).clip(CircleShape).background(if (checked) UAccent else Color(0xFF8FA39B)))
+        }
     }
 }
 

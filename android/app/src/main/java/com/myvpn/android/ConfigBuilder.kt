@@ -12,8 +12,10 @@ object ConfigBuilder {
         "gov.cn", "edu.cn", "com.cn", "net.cn", "org.cn", "cn", "gitee.com", "csdn.net"
     )
 
-    fun build(node: Node, mode: RoutingMode, logPath: String? = null): String {
+    fun build(node: Node, mode: RoutingMode, logPath: String? = null, settings: Settings = Settings(mode = mode)): String {
         require(node.valid) { "节点配置不完整" }
+        val eff = TunnelSettingsPolicy.effective(settings.copy(mode = mode))
+        val doh = TunnelSettingsPolicy.parseDohEndpoint(eff.dohUrl)
         val root = JSONObject()
         val log = JSONObject().put("level", "debug").put("timestamp", true)
         if (!logPath.isNullOrBlank()) log.put("output", logPath)
@@ -22,17 +24,27 @@ object ConfigBuilder {
         val dns = JSONObject()
         val servers = JSONArray()
         val remote = JSONObject().put("type", "https").put("tag", "dns-remote")
-            .put("server", "1.1.1.1").put("path", "/dns-query")
+            .put("server", doh.host).put("path", doh.path)
+        doh.port?.let { remote.put("server_port", it) }
         if (mode != RoutingMode.DIRECT) remote.put("detour", "proxy")
         servers.put(remote)
+        servers.put(JSONObject().put("type", "udp").put("tag", "dns-direct").put("server", eff.localDns))
+        val dnsRules = JSONArray()
+        if (mode == RoutingMode.RULE) {
+            dnsRules.put(JSONObject().put("domain_suffix", JSONArray(china)).put("server", "dns-direct"))
+        }
+        dnsRules.put(JSONObject().put("domain", JSONArray().put("vpn.sunshuaibo.online")).put("server", "dns-direct"))
         dns.put("servers", servers)
-        dns.put("final", "dns-remote")
-        dns.put("strategy", "ipv4_only")
+        dns.put("rules", dnsRules)
+        dns.put("final", if (mode == RoutingMode.DIRECT) "dns-direct" else "dns-remote")
+        dns.put("strategy", if (eff.enableIpv6) "prefer_ipv4" else "ipv4_only")
         root.put("dns", dns)
 
+        val addresses = JSONArray().put("172.19.0.1/30")
+        if (eff.enableIpv6) addresses.put("fdfe:dcba:9876::1/126")
         val tun = JSONObject()
             .put("type", "tun").put("tag", "tun-in")
-            .put("address", JSONArray().put("172.19.0.1/30"))
+            .put("address", addresses)
             .put("mtu", 1400).put("auto_route", true).put("strict_route", false)
             .put("stack", "gvisor")
         root.put("inbounds", JSONArray().put(tun))
@@ -48,14 +60,14 @@ object ConfigBuilder {
         rules.put(JSONObject().put("action", "sniff"))
         rules.put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
         rules.put(JSONObject().put("domain", JSONArray().put("vpn.sunshuaibo.online")).put("outbound", "direct"))
-        rules.put(JSONObject().put("ip_is_private", true).put("outbound", "direct"))
+        if (eff.bypassPrivate) rules.put(JSONObject().put("ip_is_private", true).put("outbound", "direct"))
         if (mode == RoutingMode.RULE) {
             rules.put(JSONObject().put("domain_suffix", JSONArray(china)).put("outbound", "direct"))
         }
         route.put("rules", rules)
         route.put("final", if (mode == RoutingMode.DIRECT) "direct" else "proxy")
         route.put("auto_detect_interface", true)
-        route.put("default_domain_resolver", "dns-remote")
+        route.put("default_domain_resolver", if (mode == RoutingMode.DIRECT) "dns-direct" else "dns-remote")
         root.put("route", route)
         root.put("experimental", JSONObject()
             .put("cache_file", JSONObject().put("enabled", true))
