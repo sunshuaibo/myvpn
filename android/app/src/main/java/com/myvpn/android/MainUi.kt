@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -105,6 +106,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import java.util.Locale
@@ -1266,20 +1268,26 @@ private fun UiSettingsScreen(
     var updateNotes by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<Net.AndroidUpdate?>(null) }
+    // 全局下载状态 StateFlow：离开设置页/重组后仍保留；更新进度 250ms 级刷新，通知栏 800ms 节拍独立
+    val updateDownload by UpdateInstaller.state.collectAsStateWithLifecycle()
     fun checkUpdate() {
         if (checking) return
-        checking = true; updateError = false
-        updateText = L.t("检查中…", "Checking…")
-        updateNotes = null
+        checking = true; updateError = false; availableUpdate = null
+        updateText = L.t("检查中…", "Checking…"); updateNotes = null
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { Net.fetchLatestRelease() } }
+            // 后台 /api/app/latest/android 优先（失败时 Net.fetchAndroidUpdate 内部自动回退 GitHub Release）
+            val result = withContext(Dispatchers.IO) { runCatching { Net.fetchAndroidUpdate() } }
             result.onSuccess { r ->
                 val current = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0" }.getOrDefault("0")
-                updateText = if (Net.compareVersion(r.version, current) > 0) L.t("发现新版本 v${r.version}", "New version v${r.version}") else L.t("当前已是最新版本 v$current", "Up to date v$current")
-                updateNotes = r.notes
+                val newer = Net.compareVersion(r.version, current) > 0
+                availableUpdate = if (newer) r else null
+                updateText = if (newer) L.t("发现新版本 v${r.version}", "New version v${r.version}") else L.t("当前已是最新版本 v$current", "Up to date v$current")
+                updateNotes = null
             }.onFailure {
                 updateError = true
-                updateText = it.message ?: L.t("检查更新失败", "Update check failed")
+                availableUpdate = null
+                updateText = L.t("检查更新失败", "Update check failed") + (it.message?.let { m -> "：$m" } ?: "")
                 updateNotes = null
             }
             checking = false
@@ -1391,6 +1399,24 @@ private fun UiSettingsScreen(
                 updateNotes?.takeIf { it.isNotBlank() }?.let {
                     Spacer(Modifier.height(4.dp))
                     Text(it, color = UDim, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+                availableUpdate?.let { upd ->
+                    if (updateDownload.phase == UpdatePhase.IDLE) {
+                        Spacer(Modifier.height(10.dp))
+                        UiPrimaryButton(
+                            text = L.t("立即更新", "Update now"), modifier = Modifier.fillMaxWidth(), height = 44.dp, radius = 13.dp,
+                            icon = Icons.Outlined.SystemUpdateAlt,
+                            onClick = { UpdateInstaller.start(context, upd.url, upd.version) },
+                        )
+                    }
+                }
+                if (updateDownload.phase != UpdatePhase.IDLE) {
+                    Spacer(Modifier.height(10.dp))
+                    UiUpdateProgressCard(
+                        state = updateDownload,
+                        onRetry = { UpdateInstaller.retry(context) },
+                        onDismiss = { UpdateInstaller.reset() },
+                    )
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -1622,7 +1648,9 @@ private fun UiConfirmClearDialog(onCancel: () -> Unit, onConfirm: () -> Unit) {
 
 @Composable
 private fun UiForceUpdateDialog(currentVersion: String, update: Net.AndroidUpdate, onDownload: () -> Unit) {
-    var preparing by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    // 强制更新弹窗同样读取全局下载状态：点立即更新后原地切换为实时进度卡片（离开再返回仍显示当前阶段）
+    val updateDownload by UpdateInstaller.state.collectAsStateWithLifecycle()
     UiDialogCard(dismissible = false, onDismiss = {}) {
         UiDialogHeader(Icons.Outlined.SystemUpdateAlt, UAccent, L.t("需要更新", "Update Required"))
         Spacer(Modifier.height(12.dp))
@@ -1636,12 +1664,142 @@ private fun UiForceUpdateDialog(currentVersion: String, update: Net.AndroidUpdat
             },
             color = USoftBody, fontSize = 13.sp, lineHeight = 21.sp,
         )
-        Spacer(Modifier.height(18.dp))
-        UiPrimaryButton(
-            text = if (preparing) L.t("正在准备更新…", "Preparing update…") else L.t("立即更新", "Update now"),
-            modifier = Modifier.fillMaxWidth(), height = 48.dp, radius = 15.dp, loading = preparing, enabled = !preparing,
-            onClick = { if (!preparing) { preparing = true; onDownload() } },
-        )
+        Spacer(Modifier.height(16.dp))
+        if (updateDownload.phase == UpdatePhase.IDLE) {
+            UiPrimaryButton(
+                text = L.t("立即更新", "Update now"),
+                modifier = Modifier.fillMaxWidth(), height = 48.dp, radius = 15.dp,
+                onClick = { onDownload() },
+            )
+        } else {
+            UiUpdateProgressCard(
+                state = updateDownload,
+                onRetry = { UpdateInstaller.retry(context) },
+                onDismiss = null,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+private fun formatBytesUi(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val units = arrayOf("B", "KB", "MB", "GB")
+    var value = bytes.toDouble(); var index = 0
+    while (value >= 1024 && index < units.lastIndex) { value /= 1024; index++ }
+    return if (index == 0) "${value.toLong()} ${units[index]}" else String.format(Locale.US, "%.1f %s", value, units[index])
+}
+
+/**
+ * 应用内更新实时进度卡片（设置页与强制更新弹窗共用）：
+ * 进度条 + 百分比 + 已下载/总大小 + 实时速度；完成显示「下载完成，正在安装…」；失败显示可读错误 + 重试。
+ */
+@Composable
+private fun UiUpdateProgressCard(
+    state: UpdateDownloadState,
+    onRetry: () -> Unit,
+    onDismiss: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val failed = state.phase == UpdatePhase.FAILED
+    val borderColor = if (failed) Color(0x3DFF8B8B) else Color(0x333BE3A4)
+    Column(
+        modifier.fillMaxWidth().clip(shape).background(Color(0x14103A2D)).border(1.dp, borderColor, shape).padding(13.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            when (state.phase) {
+                UpdatePhase.FAILED -> Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = UDanger, modifier = Modifier.size(18.dp))
+                UpdatePhase.INSTALLING -> Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = UAccent, modifier = Modifier.size(18.dp))
+                else -> CircularProgressIndicator(color = UAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            val title = when (state.phase) {
+                UpdatePhase.PREPARING -> L.t("准备更新…", "Preparing update…")
+                UpdatePhase.DOWNLOADING -> L.t("正在下载更新", "Downloading update")
+                UpdatePhase.VERIFYING -> L.t("正在校验更新包…", "Verifying update package…")
+                UpdatePhase.INSTALLING -> L.t("下载完成，正在安装…", "Download complete. Installing…")
+                UpdatePhase.FAILED -> L.t("下载失败", "Download failed")
+                UpdatePhase.IDLE -> ""
+            }
+            Text(title, color = if (failed) UDangerText else UTextStrong, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (state.phase == UpdatePhase.DOWNLOADING || state.phase == UpdatePhase.VERIFYING || state.phase == UpdatePhase.INSTALLING) {
+                Text(if (state.progress >= 0) "${state.progress}%" else "…", color = if (failed) UDangerText else UAccent, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+            }
+            if (onDismiss != null && (state.phase == UpdatePhase.FAILED || state.phase == UpdatePhase.INSTALLING)) {
+                Box(Modifier.padding(start = 6.dp).size(28.dp).clip(CircleShape).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Close, contentDescription = L.t("关闭", "Close"), tint = UMuted, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+        when (state.phase) {
+            UpdatePhase.PREPARING -> {
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    L.t("准备下载更新包…如跳转到「安装未知应用」授权页，请允许后返回，会自动继续下载。", "Preparing the update package… If you're asked to allow app installs, grant permission and come back — the download continues automatically."),
+                    color = UMuted, fontSize = 11.5.sp, lineHeight = 17.sp,
+                )
+                Spacer(Modifier.height(9.dp))
+                UiGhostButton(L.t("继续下载", "Continue"), height = 38.dp, radius = 12.dp, fontSize = 12, icon = Icons.Outlined.Refresh, onClick = onRetry)
+            }
+            UpdatePhase.DOWNLOADING -> {
+                Spacer(Modifier.height(11.dp))
+                val barModifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp))
+                if (state.progress >= 0) {
+                    LinearProgressIndicator(progress = { (state.progress.coerceIn(0, 100)) / 100f }, modifier = barModifier, color = UAccent, trackColor = Color(0x24FFFFFF))
+                } else {
+                    LinearProgressIndicator(modifier = barModifier, color = UAccent, trackColor = Color(0x24FFFFFF))
+                }
+                Spacer(Modifier.height(9.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        formatBytesUi(state.downloadedBytes) + " / " + if (state.totalBytes > 0) formatBytesUi(state.totalBytes) else "…",
+                        color = UMuted, fontSize = 11.5.sp, style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(L.t("速度 ", "Speed ") + formatRateUi(state.speedBytesPerSec), color = UAccent2, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
+                }
+            }
+            UpdatePhase.VERIFYING -> {
+                Spacer(Modifier.height(11.dp))
+                LinearProgressIndicator(progress = { 1f }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)), color = UAccent, trackColor = Color(0x24FFFFFF))
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    formatBytesUi(state.downloadedBytes) + " / " + formatBytesUi(state.totalBytes) + " · " + L.t("正在校验更新包…", "Verifying update package…"),
+                    color = UMuted, fontSize = 11.5.sp,
+                )
+            }
+            UpdatePhase.INSTALLING -> {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    L.t("下载完成，正在安装…", "Download complete. Installing…") + " · " + formatBytesUi(state.downloadedBytes),
+                    color = UAccent2, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(L.t("如系统安装器未弹出，请稍候或重新检查更新。", "If the system installer didn't appear, wait a moment or check again."), color = UMuted, fontSize = 11.5.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+                    if (onDismiss != null) {
+                        Spacer(Modifier.width(8.dp))
+                        UiGhostButton(L.t("关闭", "Close"), height = 36.dp, radius = 11.dp, fontSize = 12, onClick = onDismiss)
+                    }
+                }
+            }
+            UpdatePhase.FAILED -> {
+                Spacer(Modifier.height(8.dp))
+                Text(state.error ?: L.t("下载失败，请重试", "Download failed. Please try again."), color = UDangerText, fontSize = 12.5.sp, lineHeight = 18.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    UiPrimaryButton(
+                        text = L.t("重试", "Retry"), modifier = Modifier.weight(1f), height = 40.dp, radius = 12.dp,
+                        icon = Icons.Outlined.Refresh, onClick = onRetry,
+                    )
+                    if (onDismiss != null) {
+                        UiGhostButton(L.t("关闭", "Close"), height = 40.dp, radius = 12.dp, fontSize = 12, onClick = onDismiss)
+                    }
+                }
+            }
+            UpdatePhase.IDLE -> {}
+        }
     }
 }
 

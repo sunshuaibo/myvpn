@@ -322,14 +322,20 @@ private fun MyVpnApp() {
                 val result = withContext(Dispatchers.IO) { runCatching { Net.fetchAndroidUpdate() } }
                 result.onSuccess { update ->
                     val newer = Net.compareVersion(update.version, currentVersion) > 0
-                    if (policyRequired || newer) {
+                    if (policyRequired) {
+                        // 仅后台最低版本策略判定为强制更新时才弹不可关闭的强制更新对话框
                         forceUpdate = update
                         if (newer) {
                             Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, L.t("MyVPN 新版本", "MyVPN update"), L.t("发现新版本 ${update.version}，请更新后连接", "Version ${update.version} is available. Update to connect."))
                         }
                     } else {
+                        // 可选更新不锁死界面：保留通知提醒，用户在设置→更新与补丁点「检查更新 / 立即更新」查看应用内实时进度；离开设置再回来仍可看到进度
                         forceUpdate = null
-                        Notifications.cancel(context, Notifications.UPDATE_ID)
+                        if (newer) {
+                            Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, L.t("MyVPN 新版本", "MyVPN update"), L.t("发现新版本 ${update.version}，请更新后连接", "Version ${update.version} is available. Update to connect."))
+                        } else {
+                            Notifications.cancel(context, Notifications.UPDATE_ID)
+                        }
                     }
                 }
             }
