@@ -80,6 +80,8 @@ enum FBError: LocalizedError {
     case noAdminKey, cryptoFailed, attachmentsDisabled, adminKeyInvalid, missingThreadKey, keychainFailed
     case adminKeyUnavailable(String)
     case uploadFailed(String)
+    /// 服务端返回 409 THREAD_CLOSED：会话已结束（可能 WS 关闭事件晚到/漏收），客户端应立刻切只读并同步状态。
+    case threadClosed(String)
     case server(String)
 
     var errorDescription: String? {
@@ -92,6 +94,7 @@ enum FBError: LocalizedError {
         case .keychainFailed: return "无法在本机安全保存会话密钥，已取消端到端加密提交"
         case .adminKeyUnavailable(let reason): return "无法获取管理员加密公钥（\(reason)）"
         case .uploadFailed(let reason): return reason
+        case .threadClosed(let message): return message
         case .server(let message): return message
         }
     }
@@ -274,9 +277,12 @@ enum FBService {
 
     private static func error(from data: Data, status: Int) -> Error {
         if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let error = root["error"] as? [String: Any],
-           let message = error["message"] as? String, !message.isEmpty {
-            return FBError.server(message)
+           let error = root["error"] as? [String: Any] {
+            let message = error["message"] as? String ?? ""
+            if status == 409, (error["code"] as? String) == "THREAD_CLOSED" {
+                return FBError.threadClosed(message.isEmpty ? "该反馈会话已结束" : message)
+            }
+            if !message.isEmpty { return FBError.server(message) }
         }
         return URLError(.badServerResponse)
     }
@@ -2387,6 +2393,16 @@ struct FeedbackView: View {
                 replyFocused = false
                 sendSocket(["type": "typing", "threadId": thread.id, "isTyping": false])
                 await loadThread(thread.id)
+            } catch let error as FBError {
+                if case .threadClosed = error {
+                    // 服务端已判定会话结束（WS 事件可能晚到/漏收）：立即切只读、收起错误横幅并同步列表；不重试、不回落明文。
+                    replyFocused = false
+                    applyThreadStatusEvent(threadId: thread.id, status: "closed")
+                    errorMessage = nil
+                    refreshThreads()
+                } else {
+                    errorMessage = "发送失败：" + fbReadableError(error)
+                }
             } catch {
                 errorMessage = "发送失败：" + fbReadableError(error)
             }
