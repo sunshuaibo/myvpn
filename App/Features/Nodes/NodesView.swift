@@ -9,8 +9,9 @@ struct NodesView: View {
 
     @State private var editingNode: ProxyNode?
     @State private var showEditor = false
-    @State private var latencies: [UUID: Int?] = [:]
+    @State private var latencies: [UUID: LatencyTester.Outcome] = [:]
     @State private var isTesting = false
+    @State private var latencyProgress: (done: Int, total: Int)?
     @State private var toast: String?
     @State private var searchText = ""
     @State private var selectedProtocol: ProxyProtocol?
@@ -148,7 +149,11 @@ struct NodesView: View {
                         } else {
                             Image(systemName: "speedometer")
                         }
-                        Text(isTesting ? "正在测速" : "批量测速")
+                        if isTesting, let progress = latencyProgress {
+                            Text("正在测速 \(progress.done)/\(progress.total)")
+                        } else {
+                            Text(isTesting ? "正在测速" : "批量测速")
+                        }
                     }
                 }
                 .buttonStyle(SecondaryButtonStyle())
@@ -262,6 +267,8 @@ struct NodesView: View {
                 Text(LocalizedStringKey(latency.text))
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(latency.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .frame(minWidth: 58)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
@@ -326,19 +333,25 @@ struct NodesView: View {
     // MARK: - 展示辅助
 
     private func latencyText(_ id: UUID) -> (text: String, color: Color) {
-        guard let cached = latencies[id] else {
+        guard let outcome = latencies[id] else {
             return ("待测", Theme.textTertiary)
         }
-        guard let milliseconds = cached else {
-            return ("超时", Theme.danger)
+        switch outcome {
+        case .success(let milliseconds):
+            let color: Color
+            switch milliseconds {
+            case ..<300: color = Theme.accent
+            case ..<800: color = Theme.warning
+            default: color = Theme.danger
+            }
+            return ("\(milliseconds) ms", color)
+        case .timeout:
+            return ("超时/不可达", Theme.danger)
+        case .failed:
+            return ("连接失败", Theme.danger)
+        case .unsupported:
+            return ("该协议暂不支持测速", Theme.textTertiary)
         }
-        let color: Color
-        switch milliseconds {
-        case ..<300: color = Theme.accent
-        case ..<800: color = Theme.warning
-        default: color = Theme.danger
-        }
-        return ("\(milliseconds) ms", color)
     }
 
     private func color(for proto: ProxyProtocol) -> Color {
@@ -374,9 +387,13 @@ struct NodesView: View {
         guard !isTesting, !store.nodes.isEmpty else { return }
         isTesting = true
         let nodes = store.nodes
+        latencyProgress = (0, nodes.count)
         Task { @MainActor in
-            let result = await LatencyTester.measureAll(nodes)
+            let result = await LatencyTester.measureAll(nodes) { done, total in
+                latencyProgress = (done, total)
+            }
             latencies = result
+            latencyProgress = nil
             isTesting = false
         }
     }
