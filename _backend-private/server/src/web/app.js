@@ -601,6 +601,9 @@ async function loadClientConfig() {
   if (form?.querySelector('[name="feedbackRetentionDays"]')) form.querySelector('[name="feedbackRetentionDays"]').value = data.feedback?.retentionDays ?? 30;
   if (form?.querySelector('[name="feedbackClosedRetentionDays"]')) form.querySelector('[name="feedbackClosedRetentionDays"]').value = data.feedback?.closedRetentionDays ?? 7;
   if (form?.querySelector('[name="feedbackAutoCloseDays"]')) form.querySelector('[name="feedbackAutoCloseDays"]').value = data.feedback?.autoCloseDays ?? 7;
+  if (form?.querySelector('[name="feedbackClientCacheDays"]')) form.querySelector('[name="feedbackClientCacheDays"]').value = data.feedback?.feedbackClientCacheDays ?? data.feedback?.clientCacheDays ?? 7;
+  if (form?.querySelector('[name="feedbackCleanupIntervalHours"]')) form.querySelector('[name="feedbackCleanupIntervalHours"]').value = data.feedback?.cleanupIntervalHours ?? 6;
+  if (form?.querySelector('[name="feedbackUserCloseEnabled"]')) form.querySelector('[name="feedbackUserCloseEnabled"]').checked = data.feedback?.userCloseEnabled !== false;
     if (form?.querySelector('[name="notificationTitleTemplate"]')) form.querySelector('[name="notificationTitleTemplate"]').value = data.announcement?.titleTemplate || '{title}';
     const checks = {
       generalAnnouncementsEnabled: data.announcement?.generalEnabled, nodeDisableNotificationsEnabled: data.announcement?.nodeDisableEnabled,
@@ -722,11 +725,11 @@ $('#client-config-form').addEventListener('submit', async (event) => {
   const form = new FormData(formElement);
   try {
     const body = {};
-    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays']) {
+    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays','feedbackClientCacheDays','feedbackCleanupIntervalHours']) {
       body[key] = Number(form.get(key));
     }
     body.notificationTitleTemplate = String(form.get('notificationTitleTemplate') || '{title}');
-    for (const key of ['generalAnnouncementsEnabled','nodeDisableNotificationsEnabled','uiHideAddNode','uiHideScanQr','uiHideSubscriptions','uiHideUpdateButton','uiHideHomeStats','uiHideAnnouncementEntry','privacyDeviceHeartbeatEnabled','privacyDomainStatsEnabled','privacyDiagnosticLogsEnabled']) {
+    for (const key of ['generalAnnouncementsEnabled','nodeDisableNotificationsEnabled','uiHideAddNode','uiHideScanQr','uiHideSubscriptions','uiHideUpdateButton','uiHideHomeStats','uiHideAnnouncementEntry','privacyDeviceHeartbeatEnabled','privacyDomainStatsEnabled','privacyDiagnosticLogsEnabled','feedbackUserCloseEnabled']) {
       body[key] = formElement.querySelector(`[name="${key}"]`)?.checked === true;
     }
     body.connectGateEnabled = formElement.querySelector('[name="connectGateEnabled"]')?.checked || false;
@@ -947,7 +950,7 @@ function fbwStatus(thread) {
 }
 function fbwIsClosedThread(thread) { return String(thread?.status || '').toLowerCase() === 'closed'; }
 function fbwThreadClosed(active) { return Boolean(active && fbwIsClosedThread(active.thread)); }
-function fbwCloseReasonLabel(reason) { return reason === 'auto' ? '自动结束' : '人工结束'; }
+function fbwCloseReasonLabel(reason) { return reason === 'auto' ? '自动结束' : (reason === 'user' ? '用户结束' : '人工结束'); }
 function fbwThreadTitle(row) { return `${row.categoryName || '其他'} · ${row.deviceModel || '未知设备'}`; }
 function fbwPreview(row) {
   const text = String(row.lastMessage || '').replace(/\s+/g, ' ').trim();
@@ -1039,7 +1042,7 @@ async function loadFeedback() {
 
 function renderFeedbackThreads() {
   const q = ($('#feedback-search')?.value || '').trim().toLowerCase();
-  const haystack = (row) => [row.deviceModel, row.categoryName, row.description, row.lastMessage, row.deviceId, row.platform, row.appVersion, row.status, row.closeReason, fbwStatus(row).text, row.closeReason === 'auto' ? '自动结束' : '人工结束'].join(' ').toLowerCase();
+  const haystack = (row) => [row.deviceModel, row.categoryName, row.description, row.lastMessage, row.deviceId, row.platform, row.appVersion, row.status, row.closeReason, fbwStatus(row).text, row.closeReason === 'auto' ? '自动结束' : (row.closeReason === 'user' ? '用户结束 用户自行结束' : '人工结束')].join(' ').toLowerCase();
   const items = state.feedback.threads.filter((row) => !q || haystack(row).includes(q));
   const box = $('#feedback-thread-list');
   if (!box) return;
@@ -1049,7 +1052,7 @@ function renderFeedbackThreads() {
     const typing = !closed && (state.feedback.typing[row.id] || 0) > Date.now();
     const preview = typing ? '对方正在输入…' : fbwPreview(row);
     const dot = active || (!closed && Number(row.unreadAdmin || 0) > 0);
-    const badge = closed ? `<span class="fbw-tstate" title="${row.closeReason === 'auto' ? '超过保留期无新内容，系统自动结束' : '管理员人工结束'}">${row.closeReason === 'auto' ? '已结束·自动' : '已结束·人工'}</span>` : '';
+    const badge = closed ? `<span class="fbw-tstate" title="${row.closeReason === 'auto' ? '超过保留期无新内容，系统自动结束' : (row.closeReason === 'user' ? '用户自行结束会话' : '管理员人工结束')}">${row.closeReason === 'auto' ? '已结束·自动' : (row.closeReason === 'user' ? '已结束·用户' : '已结束·人工')}</span>` : '';
     return `<button type="button" class="fbw-thread${active ? ' active' : ''}${closed ? ' closed' : ''}" data-action="feedback-open" data-id="${row.id}"><span class="fbw-tav">${esc(fbwAvatar(row, active))}</span><span class="fbw-tcopy"><span class="fbw-tname">${esc(fbwThreadTitle(row))}</span><span class="fbw-tpreview${typing ? ' typing' : ''}">${esc(preview)}</span><span class="fbw-tmeta">${esc(fbwThreadMeta(row))}${badge}</span></span>${dot ? `<span class="fbw-unread" title="${active ? '当前会话' : '有未读消息'}"></span>` : ''}</button>`;
   }).join('') : `<div class="fbw-empty">${q ? '没有匹配的反馈会话' : '暂无用户反馈'}</div>`;
   const active = state.feedback.active;
@@ -1154,8 +1157,10 @@ function renderFeedbackActive() {
   const status = fbwStatus(thread);
   const closed = fbwIsClosedThread(thread);
   const e2ee = (thread.encryptionMode || 'server') === 'e2ee';
+  const lifecycleLabel = closed ? '重新打开' : '结束会话';
+  const lifecycleTitle = closed ? '重新打开会话，恢复收发消息' : '结束会话（结束后双方只读）';
   const closedHint = closed ? `<span class="fbw-closed-hint" data-testid="feedback-closed-hint">已结束 · 仅可查看历史消息 · ${esc(fbwCloseReasonLabel(thread.closeReason))}</span>` : '';
-  $('#feedback-chat-head').innerHTML = `<div class="fbw-chat-av">${esc(fbwAvatar(thread))}</div><div class="fbw-chat-title"><div class="fbw-chat-namerow"><span class="fbw-chat-name">${esc(fbwThreadTitle(thread))}</span><span class="fbw-tag ${status.cls}" data-testid="feedback-status-tag">${esc(status.text)}</span>${e2ee ? '<span class="fbw-tag e2ee">🔒 端到端加密</span>' : ''}</div><div class="fbw-chat-sub"><span id="feedback-presence" class="fbw-presence ${inChat ? 'online' : ''}">● ${inChat ? '用户正在聊天页' : '用户未在聊天页'}</span><span id="feedback-typing" class="fbw-typing">${(state.feedback.typing[thread.id] || 0) > Date.now() ? '对方正在输入…' : ''}</span>${closedHint}</div></div><span class="fbw-cid">#FB-${esc(String(thread.id ?? ''))}</span>`;
+  $('#feedback-chat-head').innerHTML = `<div class="fbw-chat-av">${esc(fbwAvatar(thread))}</div><div class="fbw-chat-title"><div class="fbw-chat-namerow"><span class="fbw-chat-name">${esc(fbwThreadTitle(thread))}</span><span class="fbw-tag ${status.cls}" data-testid="feedback-status-tag">${esc(status.text)}</span>${e2ee ? '<span class="fbw-tag e2ee">🔒 端到端加密</span>' : ''}</div><div class="fbw-chat-sub"><span id="feedback-presence" class="fbw-presence ${inChat ? 'online' : ''}">● ${inChat ? '用户正在聊天页' : '用户未在聊天页'}</span><span id="feedback-typing" class="fbw-typing">${(state.feedback.typing[thread.id] || 0) > Date.now() ? '对方正在输入…' : ''}</span>${closedHint}</div></div><button class="fbw-chat-action" id="feedback-head-toggle" type="button" data-action="feedback-toggle-status" data-testid="feedback-head-toggle" data-closed="${closed ? '1' : '0'}" title="${lifecycleTitle}">${lifecycleLabel}</button><span class="fbw-cid">#FB-${esc(String(thread.id ?? ''))}</span>`;
   updateFeedbackE2eeAlert(active);
   const msgBox = $('#feedback-messages');
   msgBox.innerHTML = (active.messages || []).length ? (active.messages || []).map(feedbackMessageHtml).join('') : '<div class="fbw-empty">暂无消息</div>';
@@ -1199,13 +1204,19 @@ function renderFeedbackActive() {
     input.placeholder = closed ? '会话已结束，无法回复' : (blocked ? '无法回复：缺少该会话的管理员私钥' : (e2ee ? '回复用户…（内容将端到端加密）' : '回复用户…'));
   }
   if (send) send.disabled = blocked || busyHere;
-  const toggleBtn = $('#feedback-toggle-status');
-  if (toggleBtn) {
-    toggleBtn.hidden = false;
-    toggleBtn.textContent = closed ? '重新打开' : '结束会话';
-    toggleBtn.title = closed ? '重新打开会话，恢复收发消息' : '结束会话（结束后双方只读）';
-    toggleBtn.dataset.closed = closed ? '1' : '0';
+  // task-19: 会话头部主按钮 + 右侧「当前反馈」区「会话状态」主按钮，选中会话即醒目显示
+  const lifecycleBox = $('#feedback-lifecycle'); if (lifecycleBox) { lifecycleBox.hidden = false; lifecycleBox.dataset.closed = closed ? '1' : '0'; }
+  const lifecycleStatus = $('#feedback-lifecycle-status');
+  if (lifecycleStatus) {
+    lifecycleStatus.textContent = closed ? `已结束 · ${fbwCloseReasonLabel(thread.closeReason)}` : status.text;
+    lifecycleStatus.className = `fbw-tag ${closed ? 'done' : status.cls}`;
+    lifecycleStatus.dataset.closed = closed ? '1' : '0';
   }
+  const lifecycleHint = $('#feedback-lifecycle-hint');
+  if (lifecycleHint) lifecycleHint.textContent = closed ? '当前会话只读，仅可查看历史消息；可随时重新打开恢复对话。' : '结束后用户与管理员只能查看历史消息；已结束会话到期自动清理。';
+  document.querySelectorAll('[data-action="feedback-toggle-status"]').forEach((btn) => {
+    btn.hidden = false; btn.textContent = lifecycleLabel; btn.title = lifecycleTitle; btn.dataset.closed = closed ? '1' : '0';
+  });
   // 管理员加密附件入口：仅 E2EE 会话显示；加密附件先在浏览器用线程密钥加密，再 presign→PUT→随回复提交
   const attachBtn = $('#feedback-reply-attach');
   const fileInput = $('#feedback-reply-file');
@@ -1239,7 +1250,9 @@ function renderFeedbackEmpty() {
   const send = $('#feedback-reply-form button[type="submit"]'); if (send) send.disabled = true;
   const attachBtn = $('#feedback-reply-attach'); if (attachBtn) { attachBtn.hidden = true; attachBtn.disabled = true; }
   const chip = $('#feedback-attachment-chip'); if (chip) { chip.hidden = true; chip.innerHTML = ''; }
-  const toggleBtn = $('#feedback-toggle-status'); if (toggleBtn) toggleBtn.hidden = true;
+  const lifecycleBox = $('#feedback-lifecycle'); if (lifecycleBox) lifecycleBox.hidden = true;
+  const lifecycleStatus = $('#feedback-lifecycle-status'); if (lifecycleStatus) { lifecycleStatus.textContent = '未选择'; lifecycleStatus.className = 'fbw-tag'; }
+  document.querySelectorAll('[data-action="feedback-toggle-status"]').forEach((btn) => { btn.hidden = true; });
   renderFeedbackThreads();
 }
 

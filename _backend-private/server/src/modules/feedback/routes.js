@@ -43,17 +43,21 @@ function clampDays(value, fallback, min = 1, max = 3650) {
 function feedbackRetentionSettings(db) {
   const read = (key) => { try { return db.prepare('SELECT value FROM client_config WHERE key = ?').get(key)?.value; } catch { return undefined; } };
   const autoRaw = read('feedback_auto_close_days');
+  const clientCacheRaw = read('feedback_client_cache_days');
   return {
     retentionDays: clampDays(read('feedback_retention_days'), 30, 1, 3650),
     closedRetentionDays: clampDays(read('feedback_closed_retention_days'), 7, 1, 3650),
     // 键缺失时默认 7；显式配置为 0 或空字符串表示关闭自动结束规则
     autoCloseDays: autoRaw === undefined || autoRaw === null ? 7 : (String(autoRaw).trim() === '' ? 0 : clampDays(autoRaw, 7, 0, 3650)),
+    clientCacheDays: clientCacheRaw === undefined || clientCacheRaw === null ? 7 : (String(clientCacheRaw).trim() === '' ? 0 : clampDays(clientCacheRaw, 7, 0, 3650)),
+    userCloseEnabled: read('feedback_user_close_enabled') !== '0',
+    cleanupIntervalHours: clampDays(read('feedback_cleanup_interval_hours'), 6, 1, 168),
   };
 }
 function getFeedbackCleanupState(db) {
   let state = feedbackCleanupStates.get(db);
   if (!state) {
-    state = { intervalMs: FEEDBACK_CLEANUP_INTERVAL_MS, lastCleanupAt: null, lastCleanup: null, nextCleanupAt: null, running: null, runner: null };
+    state = { intervalMs: FEEDBACK_CLEANUP_INTERVAL_MS, scheduledIntervalMs: null, lastCleanupAt: null, lastCleanup: null, nextCleanupAt: null, running: null, runner: null };
     feedbackCleanupStates.set(db, state);
   }
   return state;
@@ -455,11 +459,25 @@ export async function publicFeedbackRoutes(app) {
   cleanupState.runner = runFeedbackSweep;
   app.addHook('onReady', async () => {
     await runFeedbackSweep('startup').catch(() => {});
-    cleanupState.nextCleanupAt = new Date(Date.now() + cleanupState.intervalMs).toISOString();
-    const timer = setInterval(() => {
-      cleanupState.nextCleanupAt = new Date(Date.now() + cleanupState.intervalMs).toISOString();
-      runFeedbackSweep('timer').catch(() => {});
-    }, cleanupState.intervalMs);
+    const initialIntervalMs = feedbackRetentionSettings(db).cleanupIntervalHours * 60 * 60 * 1000;
+    cleanupState.scheduledIntervalMs = initialIntervalMs;
+    cleanupState.nextCleanupAt = new Date(Date.now() + initialIntervalMs).toISOString();
+    // 每 60 秒检查配置与到期时间：后台修改 feedbackCleanupIntervalHours 后 1 分钟内动态生效，无需重启
+    const tick = () => {
+      try {
+        const intervalMs = feedbackRetentionSettings(db).cleanupIntervalHours * 60 * 60 * 1000;
+        if (cleanupState.scheduledIntervalMs !== intervalMs) {
+          cleanupState.scheduledIntervalMs = intervalMs;
+          cleanupState.nextCleanupAt = new Date(Date.now() + intervalMs).toISOString();
+        }
+        const due = !cleanupState.nextCleanupAt || Date.now() >= Date.parse(cleanupState.nextCleanupAt);
+        if (due) {
+          cleanupState.nextCleanupAt = new Date(Date.now() + intervalMs).toISOString();
+          runFeedbackSweep('timer').catch(() => {});
+        }
+      } catch {}
+    };
+    const timer = setInterval(tick, 60 * 1000);
     timer.unref?.();
   });
 
@@ -690,6 +708,29 @@ export async function publicFeedbackRoutes(app) {
     db.prepare(`UPDATE feedback_messages SET user_read_at = ? WHERE thread_id = ? AND sender = 'admin' AND user_read_at IS NULL`).run(now, id);
     toAdmins({ type: 'thread.read', threadId: id, reader: 'user', readAt: now });
     reply.code(200).send({ ok: true });
+  });
+
+  // task-19: 用户端自行结束会话（幂等；仅用户本人 deviceId 可操作；重开仍仅管理员可用）
+  app.post('/api/feedback/threads/:id/close', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id) || id < 1) throw badRequest('反馈会话不存在');
+    const deviceId = text(request.body?.deviceId, 128);
+    if (!deviceRx.test(deviceId)) throw badRequest('deviceId 无效');
+    const settings = feedbackRetentionSettings(db);
+    if (!settings.userCloseEnabled) throw new AppError(403, 'USER_CLOSE_DISABLED', '当前暂不支持用户自行结束反馈会话');
+    const thread = db.prepare('SELECT * FROM feedback_threads WHERE id = ? AND device_id = ?').get(id, deviceId);
+    if (!thread) throw badRequest('反馈会话不存在');
+    if (isClosedStatus(thread.status)) {
+      const current = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(id);
+      reply.code(200).send({ ok: true, changed: false, thread: threadItem(current) });
+      return;
+    }
+    const now = new Date().toISOString();
+    const previousStatus = String(thread.status || '').toLowerCase() === 'pending' ? 'pending' : 'open';
+    db.prepare("UPDATE feedback_threads SET status = 'closed', closed_at = ?, closed_by = NULL, close_reason = 'user', status_before_closed = ?, updated_at = ? WHERE id = ?").run(now, previousStatus, now, id);
+    const updated = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(id);
+    broadcast({ type: 'thread.closed', threadId: id, status: 'closed', closedAt: now, closedBy: null, closeReason: 'user', thread: threadItem(updated, true), at: now }, updated.device_id);
+    reply.code(200).send({ ok: true, changed: true, thread: threadItem(updated) });
   });
 
   app.get('/api/feedback/threads/:id/e2ee', async (request) => {
@@ -1139,10 +1180,12 @@ export async function feedbackAdminRoutes(app) {
     const settings = feedbackRetentionSettings(db);
     return {
       ok: true,
-      intervalHours: state.intervalMs / (60 * 60 * 1000),
+      intervalHours: settings.cleanupIntervalHours,
       retentionDays: settings.retentionDays,
       closedRetentionDays: settings.closedRetentionDays,
       autoCloseDays: settings.autoCloseDays,
+      clientCacheDays: settings.clientCacheDays,
+      userCloseEnabled: settings.userCloseEnabled,
       lastCleanupAt: state.lastCleanupAt,
       nextCleanupAt: state.nextCleanupAt,
       lastCleanup: state.lastCleanup,

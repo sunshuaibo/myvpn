@@ -233,3 +233,19 @@
 .fbw-cleanup-info b{color:#8d9bb0;font-weight:600}
 .fbw-closed-hint{font-size:9px;color:#7dd6b8;white-space:nowrap}
 .fbw-perm-save:disabled,.fbw-switch-input:disabled+.fbw-switch,.fbw-size-val input:disabled{opacity:.5;cursor:not-allowed}
+
+/* task-19: 会话头部主按钮 + 右侧「当前反馈」区会话状态/结束重开主按钮（醒目、仅选中会话显示） */
+.fbw-chat-action{flex:none;height:32px;padding:0 15px;border-radius:10px;border:1px solid rgba(255,255,255,.12);background:linear-gradient(135deg,#e36a78,#c34d63);color:#fff;font-size:11.5px;font-weight:700;font-family:inherit;cursor:pointer;box-shadow:0 4px 14px rgba(195,77,99,.25);white-space:nowrap;display:inline-flex;align-items:center;gap:6px;transition:filter .15s,transform .15s}
+.fbw-chat-action:hover{filter:brightness(1.08)}
+.fbw-chat-action[data-closed="1"]{background:linear-gradient(135deg,#39bf95,#239973);box-shadow:0 4px 14px rgba(35,153,115,.24)}
+.fbw-chat-action:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.fbw-lifecycle{margin:8px 0 10px;padding:10px;border-radius:12px;border:1px solid rgba(227,106,120,.28);background:linear-gradient(180deg,rgba(227,106,120,.10),rgba(13,20,30,.25))}
+.fbw-lifecycle[hidden]{display:none}
+.fbw-lifecycle-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.fbw-lifecycle-head .fbw-side-title{margin-bottom:0}
+.fbw-lifecycle-btn{width:100%;height:38px;border-radius:10px;border:0;background:linear-gradient(135deg,#e36a78,#c34d63);color:#fff;font-size:12px;font-weight:700;font-family:inherit;cursor:pointer;letter-spacing:.3px;box-shadow:0 5px 16px rgba(195,77,99,.26);transition:filter .15s}
+.fbw-lifecycle-btn:hover{filter:brightness(1.08)}
+.fbw-lifecycle-btn[data-closed="1"]{background:linear-gradient(135deg,#39bf95,#239973);box-shadow:0 5px 16px rgba(35,153,115,.24)}
+.fbw-lifecycle-btn:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.fbw-lifecycle-hint{margin-top:7px;color:#8b99ad;font-size:9.5px;line-height:1.55}
+.fbw-lifecycle[data-closed="1"]{border-color:rgba(57,191,149,.28);background:linear-gradient(180deg,rgba(57,191,149,.10),rgba(13,20,30,.25))}

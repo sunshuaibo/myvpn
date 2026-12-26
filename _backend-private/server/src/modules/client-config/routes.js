@@ -27,11 +27,20 @@ export function getClientConfig(app) {
   });
   result.forceUpdate = { android: force('android'), ios: force('ios') };
   const feedbackAutoCloseRaw = values.get('feedback_auto_close_days');
+  const feedbackClientCacheRaw = values.get('feedback_client_cache_days');
+  const feedbackClientCacheDays = feedbackClientCacheRaw === undefined ? 7 : (String(feedbackClientCacheRaw).trim() === '' ? 0 : clamp(feedbackClientCacheRaw, 0, 3650, 7));
   result.feedback = {
     retentionDays: Math.min(Math.max(Number(values.get('feedback_retention_days')) || 30, 1), 3650),
     closedRetentionDays: clamp(values.get('feedback_closed_retention_days') ?? 7, 1, 3650, 7),
     // 0 或空字符串表示关闭「长期无新内容自动结束」规则；键缺失默认 7 天
     autoCloseDays: feedbackAutoCloseRaw === undefined ? 7 : (String(feedbackAutoCloseRaw).trim() === '' ? 0 : clamp(feedbackAutoCloseRaw, 0, 3650, 7)),
+    // 客户端本地反馈缓存保留天数：0=永久保留；feedbackClientCacheDays 为规范字段，clientCacheDays 为同值别名
+    clientCacheDays: feedbackClientCacheDays,
+    feedbackClientCacheDays,
+    // 是否允许用户在客户端自行结束会话（false 时用户 close 接口返回 403 USER_CLOSE_DISABLED）
+    userCloseEnabled: values.get('feedback_user_close_enabled') !== '0',
+    // 服务端自动结束+清理 sweep 的执行间隔（小时）
+    cleanupIntervalHours: clamp(values.get('feedback_cleanup_interval_hours') ?? 6, 1, 168, 6),
   };
   result.announcement = {
     pollIntervalSeconds: Math.min(Math.max(Number(values.get('announcement_poll_interval_seconds')) || 60, 5), 3600),
@@ -110,6 +119,20 @@ export default async function clientConfigRoutes(app) {
       const value = raw === '' || raw === null ? 0 : Number(raw);
       if (!Number.isFinite(value) || value < 0 || value > 3650) throw badRequest('自动结束天数需在 0-3650 天（0 表示关闭自动结束）');
       updates.push(['feedback_auto_close_days', String(Math.round(value))]);
+    }
+    const clientCacheInput = body.feedbackClientCacheDays !== undefined ? body.feedbackClientCacheDays : body.clientCacheDays;
+    if (clientCacheInput !== undefined) {
+      const value = clientCacheInput === '' || clientCacheInput === null ? 0 : Number(clientCacheInput);
+      if (!Number.isFinite(value) || value < 0 || value > 3650) throw badRequest('客户端反馈本地缓存保留天数需在 0-3650 天（0 表示永久保留）');
+      updates.push(['feedback_client_cache_days', String(Math.round(value))]);
+    }
+    if (body.feedbackUserCloseEnabled !== undefined) {
+      updates.push(['feedback_user_close_enabled', body.feedbackUserCloseEnabled ? '1' : '0']);
+    }
+    if (body.feedbackCleanupIntervalHours !== undefined) {
+      const value = Number(body.feedbackCleanupIntervalHours);
+      if (!Number.isFinite(value) || value < 1 || value > 168) throw badRequest('自动清理执行间隔需在 1-168 小时');
+      updates.push(['feedback_cleanup_interval_hours', String(Math.round(value))]);
     }
     if (body.announcementPollIntervalSeconds !== undefined) {
       const value = Number(body.announcementPollIntervalSeconds);

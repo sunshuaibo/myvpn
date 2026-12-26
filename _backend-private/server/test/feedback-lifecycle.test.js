@@ -462,6 +462,205 @@ test('管理端清理接口 + 配置：默认 7/7/30，可修改/禁用自动结
   assert.equal(fakeOss.objects.has(oldKey), false);
 });
 
+test('用户端结束会话：归属校验、closeReason=user/closedBy=null、幂等、列表/未读/重开、用户端无 reopen', async (t) => {
+  const { app, auth } = await createApp(t);
+  const dev = `device-life-userclose-${randomBytes(3).toString('hex')}`;
+  const otherDev = `device-life-other-${randomBytes(3).toString('hex')}`;
+  const thread = await createThread(app, dev, '用户自行结束测试');
+  const reply = await app.inject({ method: 'POST', url: `/api/admin/feedback/threads/${thread.id}/messages`, headers: auth, payload: { body: '管理员回复' } });
+  assert.equal(reply.statusCode, 201, reply.body);
+  const closeUrl = `/api/feedback/threads/${thread.id}/close`;
+
+  // deviceId 校验
+  let res = await app.inject({ method: 'POST', url: closeUrl, payload: {} });
+  assert.equal(res.statusCode, 400, res.body);
+  assert.deepEqual(res.json(), { error: { code: 'VALIDATION_ERROR', message: 'deviceId 无效' } });
+  res = await app.inject({ method: 'POST', url: closeUrl, payload: { deviceId: 'x' } });
+  assert.equal(res.statusCode, 400, res.body);
+  assert.deepEqual(res.json(), { error: { code: 'VALIDATION_ERROR', message: 'deviceId 无效' } });
+  // 非本设备 / 不存在 → 同一 400 文案（不区分存在性）
+  res = await app.inject({ method: 'POST', url: closeUrl, payload: { deviceId: otherDev } });
+  assert.equal(res.statusCode, 400, res.body);
+  assert.deepEqual(res.json(), { error: { code: 'VALIDATION_ERROR', message: '反馈会话不存在' } });
+  res = await app.inject({ method: 'POST', url: '/api/feedback/threads/999999/close', payload: { deviceId: dev } });
+  assert.equal(res.statusCode, 400, res.body);
+  assert.deepEqual(res.json(), { error: { code: 'VALIDATION_ERROR', message: '反馈会话不存在' } });
+  assert.equal(app.db.prepare('SELECT status FROM feedback_threads WHERE id = ?').get(thread.id).status, 'pending');
+
+  // 首次关闭成功
+  res = await app.inject({ method: 'POST', url: closeUrl, payload: { deviceId: dev } });
+  assert.equal(res.statusCode, 200, res.body);
+  let body = res.json();
+  assert.equal(body.ok, true); assert.equal(body.changed, true);
+  assert.equal(body.thread.id, thread.id); assert.equal(body.thread.status, 'closed');
+  assert.equal(body.thread.closeReason, 'user'); assert.equal(body.thread.closedBy, null);
+  assert.ok(Number.isFinite(Date.parse(body.thread.closedAt)));
+  assert.equal(body.thread.updatedAt, body.thread.closedAt);
+  assert.equal(body.thread.ip, undefined, '用户侧响应是 public threadItem，不含管理端 ip 字段');
+  const closedAt = body.thread.closedAt;
+  // 幂等：已关闭再次调用 → 200 changed:false，closedAt 不变
+  res = await app.inject({ method: 'POST', url: closeUrl, payload: { deviceId: dev } });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(res.json().ok, true); assert.equal(res.json().changed, false);
+  assert.equal(res.json().thread.status, 'closed'); assert.equal(res.json().thread.closedAt, closedAt); assert.equal(res.json().thread.closeReason, 'user');
+
+  // 用户列表/详情：仍返回 closed，字段 closeReason=user；未读归零、/unread 排除
+  const pubList = await app.inject({ method: 'GET', url: `/api/feedback/threads?deviceId=${dev}` });
+  assert.equal(pubList.statusCode, 200, pubList.body);
+  const pubThread = pubList.json().items.find((row) => row.id === thread.id);
+  assert.equal(pubThread.status, 'closed'); assert.equal(pubThread.closeReason, 'user'); assert.equal(pubThread.closedBy, null); assert.equal(pubThread.closedAt, closedAt);
+  assert.equal(pubThread.unreadUser, 0); assert.equal(pubThread.unreadAdmin, 0);
+  const unread = await app.inject({ method: 'GET', url: `/api/feedback/unread?deviceId=${dev}` });
+  assert.equal(unread.statusCode, 200, unread.body);
+  assert.deepEqual(unread.json().items, []);
+  const pubDetail = await app.inject({ method: 'GET', url: `/api/feedback/threads/${thread.id}?deviceId=${dev}` });
+  assert.equal(pubDetail.statusCode, 200, pubDetail.body);
+  assert.equal(pubDetail.json().thread.status, 'closed'); assert.equal(pubDetail.json().messages.length, 2);
+  // 关闭后用户仍需被 409 THREAD_CLOSED 拒绝写入
+  res = await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/messages`, payload: { deviceId: dev, body: '关闭后写入' } });
+  assert.equal(res.statusCode, 409, res.body);
+  assert.deepEqual(res.json(), { error: { code: 'THREAD_CLOSED', message: '该反馈会话已结束，无法发送消息' } });
+  // 管理员列表可见用户关闭原因；管理员 reopen 恢复关闭前 pending
+  const adminList = await app.inject({ method: 'GET', url: '/api/admin/feedback/threads', headers: auth });
+  const adminRow = adminList.json().items.find((row) => row.id === thread.id);
+  assert.equal(adminRow.status, 'closed'); assert.equal(adminRow.closeReason, 'user'); assert.equal(adminRow.closedBy, null);
+  res = await reopenThread(app, auth, thread.id);
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(res.json().changed, true); assert.equal(res.json().thread.status, 'pending');
+  assert.equal(res.json().thread.closedAt, null); assert.equal(res.json().thread.closedBy, null); assert.equal(res.json().thread.closeReason, null);
+  // 用户端没有 reopen 接口
+  res = await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/reopen`, payload: { deviceId: dev } });
+  assert.equal(res.statusCode, 404, res.body);
+  assert.equal(res.json().error.code, 'NOT_FOUND');
+});
+
+test('用户结束开关：feedbackUserCloseEnabled=false → 公开 feedback.userCloseEnabled=false，用户 close 403 USER_CLOSE_DISABLED，管理员仍可人工结束/重开', async (t) => {
+  const { app, auth } = await createApp(t);
+  const dev = `device-life-toggle-${randomBytes(3).toString('hex')}`;
+  const thread = await createThread(app, dev, '用户结束开关测试');
+  let put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { feedbackUserCloseEnabled: false } });
+  assert.equal(put.statusCode, 200, put.body);
+  let pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  assert.equal(pubCfg.json().feedback.userCloseEnabled, false);
+  let res = await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/close`, payload: { deviceId: dev } });
+  assert.equal(res.statusCode, 403, res.body);
+  assert.deepEqual(res.json(), { error: { code: 'USER_CLOSE_DISABLED', message: '当前暂不支持用户自行结束反馈会话' } });
+  assert.equal(app.db.prepare('SELECT status, closed_at, close_reason FROM feedback_threads WHERE id = ?').get(thread.id).status, 'open');
+  // 开关关闭时管理员人工结束仍可用
+  res = await closeThread(app, auth, thread.id);
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(res.json().thread.status, 'closed'); assert.equal(res.json().thread.closeReason, 'manual');
+  // 重新开启后用户可关闭（管理员先重开恢复 open）
+  res = await reopenThread(app, auth, thread.id);
+  assert.equal(res.statusCode, 200, res.body);
+  put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { feedbackUserCloseEnabled: true } });
+  assert.equal(put.statusCode, 200, put.body);
+  pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  assert.equal(pubCfg.json().feedback.userCloseEnabled, true);
+  res = await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/close`, payload: { deviceId: dev } });
+  assert.equal(res.statusCode, 200, res.body);
+  assert.equal(res.json().changed, true); assert.equal(res.json().thread.closeReason, 'user');
+});
+
+test('task-19 配置：feedbackClientCacheDays 默认7/0=永久、userCloseEnabled、cleanupIntervalHours 可配，公开 /api/client-config 与 /api/announcements/active 同步暴露', async (t) => {
+  const { app, auth } = await createApp(t);
+  let cfg = await app.inject({ method: 'GET', url: '/api/admin/client-config', headers: auth });
+  assert.equal(cfg.statusCode, 200, cfg.body);
+  let fb = cfg.json().feedback;
+  assert.equal(fb.retentionDays, 30); assert.equal(fb.closedRetentionDays, 7); assert.equal(fb.autoCloseDays, 7);
+  assert.equal(fb.clientCacheDays, 7); assert.equal(fb.feedbackClientCacheDays, 7);
+  assert.equal(fb.userCloseEnabled, true); assert.equal(fb.cleanupIntervalHours, 6);
+  let pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  assert.equal(pubCfg.json().feedback.feedbackClientCacheDays, 7);
+  assert.equal(pubCfg.json().feedback.clientCacheDays, 7);
+  assert.equal(pubCfg.json().feedback.userCloseEnabled, true);
+  assert.equal(pubCfg.json().feedback.cleanupIntervalHours, 6);
+  const active = await app.inject({ method: 'GET', url: '/api/announcements/active?deviceId=device-life-cfg-0001' });
+  assert.equal(active.statusCode, 200, active.body);
+  assert.equal(active.json().feedback.feedbackClientCacheDays, 7, '/api/announcements/active 根对象同样带 feedback 配置');
+  assert.equal(active.json().feedback.userCloseEnabled, true);
+
+  // 修改缓存天数、清理间隔
+  let put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { feedbackClientCacheDays: 30, feedbackCleanupIntervalHours: 12 } });
+  assert.equal(put.statusCode, 200, put.body);
+  pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  assert.equal(pubCfg.json().feedback.feedbackClientCacheDays, 30);
+  assert.equal(pubCfg.json().feedback.clientCacheDays, 30);
+  assert.equal(pubCfg.json().feedback.cleanupIntervalHours, 12);
+  let cleanupStatus = await app.inject({ method: 'GET', url: '/api/admin/feedback/cleanup', headers: auth });
+  assert.equal(cleanupStatus.json().intervalHours, 12); assert.equal(cleanupStatus.json().clientCacheDays, 30); assert.equal(cleanupStatus.json().userCloseEnabled, true);
+
+  // 0 / 空 / 别名都等价于永久保留（0）
+  put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { feedbackClientCacheDays: 0 } });
+  assert.equal(put.statusCode, 200, put.body);
+  pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  assert.equal(pubCfg.json().feedback.feedbackClientCacheDays, 0); assert.equal(pubCfg.json().feedback.clientCacheDays, 0);
+  put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { feedbackClientCacheDays: '' } });
+  assert.equal(put.statusCode, 200, put.body);
+  assert.equal(app.db.prepare("SELECT value FROM client_config WHERE key = 'feedback_client_cache_days'").get().value, '0');
+  put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { clientCacheDays: 5 } });
+  assert.equal(put.statusCode, 200, put.body);
+  pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  assert.equal(pubCfg.json().feedback.feedbackClientCacheDays, 5);
+  // 非法边界
+  for (const [payload, pattern] of [
+    [{ feedbackClientCacheDays: -1 }, /客户端反馈本地缓存保留天数/], [{ feedbackClientCacheDays: 3651 }, /客户端反馈本地缓存保留天数/],
+    [{ feedbackCleanupIntervalHours: 0 }, /自动清理执行间隔/], [{ feedbackCleanupIntervalHours: 169 }, /自动清理执行间隔/],
+  ]) {
+    put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload });
+    assert.equal(put.statusCode, 400, put.body);
+    assert.match(put.json().error.message, pattern);
+  }
+  // 用户结束开关
+  put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { feedbackUserCloseEnabled: false } });
+  assert.equal(put.statusCode, 200, put.body);
+  pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  assert.equal(pubCfg.json().feedback.userCloseEnabled, false);
+  put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { feedbackUserCloseEnabled: true } });
+  assert.equal(put.statusCode, 200, put.body);
+  pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  assert.equal(pubCfg.json().feedback.userCloseEnabled, true);
+});
+
+test('WS 用户自行关闭：设备与管理员连接均收到 thread.closed（closeReason=user, closedBy=null），管理员重开恢复 open', async (t) => {
+  const { app, auth } = await createApp(t);
+  const address = await app.listen({ port: 0, host: '127.0.0.1' });
+  const wsBase = `ws://127.0.0.1:${new URL(address).port}/ws/feedback`;
+  const dev = 'device-life-ws-userclose-0001';
+  const thread = await createThread(app, dev, 'WS 用户关闭广播测试');
+  const userTicket = await app.inject({ method: 'POST', url: '/api/feedback/ws-ticket', payload: { deviceId: dev } });
+  const adminTicket = await app.inject({ method: 'POST', url: '/api/admin/feedback/ws-ticket', headers: auth });
+  const userSocket = await connectWs(`${wsBase}?ticket=${encodeURIComponent(userTicket.json().ticket)}`);
+  const adminSocket = await connectWs(`${wsBase}?ticket=${encodeURIComponent(adminTicket.json().ticket)}`);
+  try {
+    await userSocket.wait((m) => m.type === 'connected' && m.role === 'user');
+    await adminSocket.wait((m) => m.type === 'connected' && m.role === 'admin');
+    let res = await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/close`, payload: { deviceId: dev } });
+    assert.equal(res.statusCode, 200, res.body);
+    const closedAt = res.json().thread.closedAt;
+    for (const sock of [userSocket, adminSocket]) {
+      const event = await sock.wait((m) => m.type === 'thread.closed' && m.threadId === thread.id);
+      assert.equal(event.status, 'closed'); assert.equal(event.closeReason, 'user'); assert.equal(event.closedBy, null); assert.equal(event.closedAt, closedAt);
+      assert.ok(Number.isFinite(Date.parse(event.at)));
+      assert.equal(event.thread.id, thread.id); assert.equal(event.thread.status, 'closed'); assert.equal(event.thread.closeReason, 'user'); assert.equal(event.thread.closedBy, null);
+    }
+    // 幂等重复关闭不应重复广播：再调用 changed=false，短等后应没有第二个 thread.closed
+    res = await app.inject({ method: 'POST', url: `/api/feedback/threads/${thread.id}/close`, payload: { deviceId: dev } });
+    assert.equal(res.json().changed, false);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(userSocket.messages.filter((m) => m.type === 'thread.closed' && m.threadId === thread.id).length, 1);
+    assert.equal(adminSocket.messages.filter((m) => m.type === 'thread.closed' && m.threadId === thread.id).length, 1);
+    // 管理员重开 → thread.reopened（恢复 open）
+    res = await reopenThread(app, auth, thread.id);
+    assert.equal(res.statusCode, 200, res.body);
+    for (const sock of [userSocket, adminSocket]) {
+      const event = await sock.wait((m) => m.type === 'thread.reopened' && m.threadId === thread.id);
+      assert.equal(event.status, 'open'); assert.equal(event.closedAt, null); assert.equal(event.closedBy, null); assert.equal(event.closeReason, null);
+      assert.equal(event.thread.status, 'open');
+    }
+  } finally { userSocket.close(); adminSocket.close(); }
+});
+
 function connectWs(url) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url);
