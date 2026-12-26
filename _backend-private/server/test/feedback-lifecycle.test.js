@@ -622,6 +622,70 @@ test('task-19 配置：feedbackClientCacheDays 默认7/0=永久、userCloseEnabl
   assert.equal(pubCfg.json().feedback.userCloseEnabled, true);
 });
 
+test('客户端阈值配置：E2EE 临时文件查看/后台 TTL 与附件/位图内存缓存 MB 默认值=现值，可后台配置并同步公开 client-config/announcements active', async (t) => {
+  const { app, auth } = await createApp(t);
+  const keys = ['e2eeTempViewTtlSeconds', 'e2eeTempBackgroundTtlSeconds', 'attachmentMemCacheMB', 'imageMemCacheMB'];
+  const defaults = { e2eeTempViewTtlSeconds: 120, e2eeTempBackgroundTtlSeconds: 180, attachmentMemCacheMB: 24, imageMemCacheMB: 12 };
+  let cfg = await app.inject({ method: 'GET', url: '/api/admin/client-config', headers: auth });
+  assert.equal(cfg.statusCode, 200, cfg.body);
+  for (const key of keys) assert.equal(cfg.json().feedback[key], defaults[key], `admin 默认 ${key}`);
+  let pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  assert.equal(pubCfg.statusCode, 200, pubCfg.body);
+  for (const key of keys) assert.equal(pubCfg.json().feedback[key], defaults[key], `公开默认 ${key}`);
+  let active = await app.inject({ method: 'GET', url: '/api/announcements/active?deviceId=device-thresholds-0001' });
+  assert.equal(active.statusCode, 200, active.body);
+  for (const key of keys) assert.equal(active.json().feedback[key], defaults[key], `announcements active 默认 ${key}`);
+
+  // 修改全部四项：公开 client-config 与 announcements active 同步生效（Android 读 feedback.e2eeTempViewTtlSeconds 等）
+  let put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { feedbackE2eeTempViewTtlSeconds: 60, feedbackE2eeTempBackgroundTtlSeconds: 300, feedbackAttachmentMemCacheMB: 48, feedbackImageMemCacheMB: 8 } });
+  assert.equal(put.statusCode, 200, put.body);
+  const changed = { e2eeTempViewTtlSeconds: 60, e2eeTempBackgroundTtlSeconds: 300, attachmentMemCacheMB: 48, imageMemCacheMB: 8 };
+  pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  for (const key of keys) assert.equal(pubCfg.json().feedback[key], changed[key], `公开修改后 ${key}`);
+  active = await app.inject({ method: 'GET', url: '/api/announcements/active?deviceId=device-thresholds-0001' });
+  for (const key of keys) assert.equal(active.json().feedback[key], changed[key], `announcements active 修改后 ${key}`);
+  cfg = await app.inject({ method: 'GET', url: '/api/admin/client-config', headers: auth });
+  for (const key of keys) assert.equal(cfg.json().feedback[key], changed[key], `admin 修改后 ${key}`);
+
+  // 边界值可保存：view 30-900、background 30-1800、attachment/image 1-512
+  for (const payload of [
+    { feedbackE2eeTempViewTtlSeconds: 30, feedbackE2eeTempBackgroundTtlSeconds: 30, feedbackAttachmentMemCacheMB: 1, feedbackImageMemCacheMB: 1 },
+    { feedbackE2eeTempViewTtlSeconds: 900, feedbackE2eeTempBackgroundTtlSeconds: 1800, feedbackAttachmentMemCacheMB: 512, feedbackImageMemCacheMB: 512 },
+  ]) {
+    put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload });
+    assert.equal(put.statusCode, 200, put.body);
+    pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+    for (const [apiKey, value] of Object.entries(payload)) {
+      const stripped = apiKey.replace(/^feedback/, '');
+      const publicKey = stripped[0].toLowerCase() + stripped.slice(1);
+      assert.equal(pubCfg.json().feedback[publicKey], value, `边界 ${apiKey}`);
+    }
+  }
+  // 非法边界 400，且保持上次成功值（900/1800/512/512）
+  for (const [payload, pattern] of [
+    [{ feedbackE2eeTempViewTtlSeconds: 29 }, /E2EE 解密临时文件外部查看保留秒数/],
+    [{ feedbackE2eeTempViewTtlSeconds: 901 }, /E2EE 解密临时文件外部查看保留秒数/],
+    [{ feedbackE2eeTempBackgroundTtlSeconds: 29 }, /E2EE 解密临时文件后台保留秒数/],
+    [{ feedbackE2eeTempBackgroundTtlSeconds: 1801 }, /E2EE 解密临时文件后台保留秒数/],
+    [{ feedbackAttachmentMemCacheMB: 0 }, /解密附件内存缓存上限/],
+    [{ feedbackAttachmentMemCacheMB: 513 }, /解密附件内存缓存上限/],
+    [{ feedbackImageMemCacheMB: 0 }, /解密图片位图缓存上限/],
+    [{ feedbackImageMemCacheMB: 513 }, /解密图片位图缓存上限/],
+  ]) {
+    put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload });
+    assert.equal(put.statusCode, 400, put.body);
+    assert.match(put.json().error.message, pattern);
+  }
+  pubCfg = await app.inject({ method: 'GET', url: '/api/client-config' });
+  assert.equal(pubCfg.json().feedback.e2eeTempViewTtlSeconds, 900);
+  assert.equal(pubCfg.json().feedback.e2eeTempBackgroundTtlSeconds, 1800);
+  assert.equal(pubCfg.json().feedback.attachmentMemCacheMB, 512);
+  assert.equal(pubCfg.json().feedback.imageMemCacheMB, 512);
+  // 恢复契约默认值，避免影响同文件后续用例
+  put = await app.inject({ method: 'PUT', url: '/api/admin/client-config', headers: auth, payload: { feedbackE2eeTempViewTtlSeconds: 120, feedbackE2eeTempBackgroundTtlSeconds: 180, feedbackAttachmentMemCacheMB: 24, feedbackImageMemCacheMB: 12 } });
+  assert.equal(put.statusCode, 200, put.body);
+});
+
 test('WS 用户自行关闭：设备与管理员连接均收到 thread.closed（closeReason=user, closedBy=null），管理员重开恢复 open', async (t) => {
   const { app, auth } = await createApp(t);
   const address = await app.listen({ port: 0, host: '127.0.0.1' });

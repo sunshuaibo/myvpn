@@ -41,6 +41,11 @@ export function getClientConfig(app) {
     userCloseEnabled: values.get('feedback_user_close_enabled') !== '0',
     // 服务端自动结束+清理 sweep 的执行间隔（小时）
     cleanupIntervalHours: clamp(values.get('feedback_cleanup_interval_hours') ?? 6, 1, 168, 6),
+    // 客户端反馈 E2EE 明文临时文件保留 TTL（秒）与解密附件内存缓存上限（MB）；默认=客户端原写死值
+    e2eeTempViewTtlSeconds: clamp(values.get('feedback_e2ee_temp_view_ttl_seconds') ?? 120, 30, 900, 120),
+    e2eeTempBackgroundTtlSeconds: clamp(values.get('feedback_e2ee_temp_background_ttl_seconds') ?? 180, 30, 1800, 180),
+    attachmentMemCacheMB: clamp(values.get('feedback_attachment_mem_cache_mb') ?? 24, 1, 512, 24),
+    imageMemCacheMB: clamp(values.get('feedback_image_mem_cache_mb') ?? 12, 1, 512, 12),
   };
   result.announcement = {
     pollIntervalSeconds: Math.min(Math.max(Number(values.get('announcement_poll_interval_seconds')) || 60, 5), 3600),
@@ -133,6 +138,17 @@ export default async function clientConfigRoutes(app) {
       const value = Number(body.feedbackCleanupIntervalHours);
       if (!Number.isFinite(value) || value < 1 || value > 168) throw badRequest('自动清理执行间隔需在 1-168 小时');
       updates.push(['feedback_cleanup_interval_hours', String(Math.round(value))]);
+    }
+    for (const [apiKey, dbKey, min, max, message] of [
+      ['feedbackE2eeTempViewTtlSeconds', 'feedback_e2ee_temp_view_ttl_seconds', 30, 900, 'E2EE 解密临时文件外部查看保留秒数需在 30-900 秒'],
+      ['feedbackE2eeTempBackgroundTtlSeconds', 'feedback_e2ee_temp_background_ttl_seconds', 30, 1800, 'E2EE 解密临时文件后台保留秒数需在 30-1800 秒'],
+      ['feedbackAttachmentMemCacheMB', 'feedback_attachment_mem_cache_mb', 1, 512, '解密附件内存缓存上限需在 1-512 MB'],
+      ['feedbackImageMemCacheMB', 'feedback_image_mem_cache_mb', 1, 512, '解密图片位图缓存上限需在 1-512 MB'],
+    ]) {
+      if (body[apiKey] === undefined) continue;
+      const value = Number(body[apiKey]);
+      if (!Number.isFinite(value) || value < min || value > max) throw badRequest(message);
+      updates.push([dbKey, String(Math.round(value))]);
     }
     if (body.announcementPollIntervalSeconds !== undefined) {
       const value = Number(body.announcementPollIntervalSeconds);

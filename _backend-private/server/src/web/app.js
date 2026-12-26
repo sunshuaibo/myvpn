@@ -604,6 +604,10 @@ async function loadClientConfig() {
   if (form?.querySelector('[name="feedbackClientCacheDays"]')) form.querySelector('[name="feedbackClientCacheDays"]').value = data.feedback?.feedbackClientCacheDays ?? data.feedback?.clientCacheDays ?? 7;
   if (form?.querySelector('[name="feedbackCleanupIntervalHours"]')) form.querySelector('[name="feedbackCleanupIntervalHours"]').value = data.feedback?.cleanupIntervalHours ?? 6;
   if (form?.querySelector('[name="feedbackUserCloseEnabled"]')) form.querySelector('[name="feedbackUserCloseEnabled"]').checked = data.feedback?.userCloseEnabled !== false;
+  if (form?.querySelector('[name="feedbackE2eeTempViewTtlSeconds"]')) form.querySelector('[name="feedbackE2eeTempViewTtlSeconds"]').value = data.feedback?.e2eeTempViewTtlSeconds ?? 120;
+  if (form?.querySelector('[name="feedbackE2eeTempBackgroundTtlSeconds"]')) form.querySelector('[name="feedbackE2eeTempBackgroundTtlSeconds"]').value = data.feedback?.e2eeTempBackgroundTtlSeconds ?? 180;
+  if (form?.querySelector('[name="feedbackAttachmentMemCacheMB"]')) form.querySelector('[name="feedbackAttachmentMemCacheMB"]').value = data.feedback?.attachmentMemCacheMB ?? 24;
+  if (form?.querySelector('[name="feedbackImageMemCacheMB"]')) form.querySelector('[name="feedbackImageMemCacheMB"]').value = data.feedback?.imageMemCacheMB ?? 12;
     if (form?.querySelector('[name="notificationTitleTemplate"]')) form.querySelector('[name="notificationTitleTemplate"]').value = data.announcement?.titleTemplate || '{title}';
     const checks = {
       generalAnnouncementsEnabled: data.announcement?.generalEnabled, nodeDisableNotificationsEnabled: data.announcement?.nodeDisableEnabled,
@@ -725,7 +729,7 @@ $('#client-config-form').addEventListener('submit', async (event) => {
   const form = new FormData(formElement);
   try {
     const body = {};
-    for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays','feedbackClientCacheDays','feedbackCleanupIntervalHours']) {
+  for (const key of ['nodeCheckIntervalSeconds','appHeartbeatIntervalSeconds','vpnHeartbeatIntervalSeconds','onlineTimeoutSeconds','deviceRetentionDays','liveRetentionHours','announcementPollIntervalSeconds','feedbackRetentionDays','feedbackClosedRetentionDays','feedbackAutoCloseDays','feedbackClientCacheDays','feedbackCleanupIntervalHours','feedbackE2eeTempViewTtlSeconds','feedbackE2eeTempBackgroundTtlSeconds','feedbackAttachmentMemCacheMB','feedbackImageMemCacheMB']) {
       body[key] = Number(form.get(key));
     }
     body.notificationTitleTemplate = String(form.get('notificationTitleTemplate') || '{title}');
