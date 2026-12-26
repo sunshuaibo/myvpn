@@ -3,7 +3,8 @@ import XCTest
 /// 反馈受控持久缓存（文本 + 解密/明文附件）单元测试：安全文件名、线程级删除、按 feedbackClientCacheDays 定期清理。
 final class FeedbackCacheTests: XCTestCase {
     private var tempRoot: URL!
-    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    // 使用测试运行时的真实当前时间作为“现在”，否则固定未来时间会把刚写入的 fresh 缓存也判成过期。
+    private let now = Date()
 
     override func setUp() {
         super.setUp()
