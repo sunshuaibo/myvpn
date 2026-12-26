@@ -1,5 +1,5 @@
 import { id } from '../../lib/validate.js';
-import { generateShareLink } from '../../lib/subscription.js';
+import { applyShareLinkName, generateShareLink } from '../../lib/subscription.js';
 import { recordAudit } from '../audit/service.js';
 import { createNode, deleteNode, getNode, listFreeNodes, listNodes, nodeItem, updateNode } from './service.js';
 import { validateCreateNode, validateNodeQuery, validateUpdateNode } from './validation.js';
@@ -88,7 +88,7 @@ export async function publicFreeNodesRoutes(app) {
     }
     const rows = listFreeNodes(app.db);
     const links = rows.map((row) => {
-      if (row.share_link) return row.share_link;
+      if (row.share_link) return applyShareLinkName(row.share_link, row.name);
       let config = {};
       try { config = JSON.parse(row.config_json); } catch { config = {}; }
       return generateShareLink({
