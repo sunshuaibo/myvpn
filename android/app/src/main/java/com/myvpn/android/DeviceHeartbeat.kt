@@ -57,6 +57,8 @@ object DeviceHeartbeat {
     fun setAppForeground(context: Context, active: Boolean) {
         appForeground = active
         if (!active) return
+        // task-17：debug/测试包指向远端(生产)后端时不上报设备心跳，也不启动前台心跳循环，避免污染生产设备列表
+        if (ReportGate.suppresses(context, "device-heartbeat-loop")) return
         send(context, appForeground = true, vpnConnected = VpnState.running.value)
         if (appLoopRunning) return
         appLoopRunning = true
@@ -83,6 +85,8 @@ object DeviceHeartbeat {
 
     fun send(context: Context, appForeground: Boolean = false, vpnConnected: Boolean = false) {
         if (!ClientConfig.privacyDeviceHeartbeatEnabled) return
+        // task-17：debug/测试包指向远端(生产)后端时跳过设备心跳（mock 构建仍按 Net.BACKEND 打到本地 mock）
+        if (ReportGate.suppresses(context, "device-heartbeat")) return
         val app = context.applicationContext
         kotlin.concurrent.thread(name = "myvpn-device-heartbeat") {
             runCatching {

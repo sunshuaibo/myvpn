@@ -186,6 +186,8 @@ object Announcements {
     }
 
     fun ack(context: Context, announcementId: Int, delivered: Boolean = true, error: String = "") {
+        // task-17：debug/测试包指向远端(生产)后端时不写公告送达回执（mock 构建仍按 Net.BACKEND 打到本地 mock）
+        if (ReportGate.suppresses(context, "announcement-receipt")) return
         runCatching {
             val connection = (java.net.URL("${Net.BACKEND}/api/announcements/$announcementId/receipt").openConnection() as java.net.HttpURLConnection).apply {
                 connectTimeout = 5000; readTimeout = 5000
@@ -198,6 +200,8 @@ object Announcements {
     }
 
     fun ackRead(context: Context, id: Int) {
+        // task-17：debug/测试包指向远端(生产)后端时不写公告已读回执
+        if (ReportGate.suppresses(context, "announcement-read")) return
         kotlin.concurrent.thread {
             runCatching {
                 val connection = (java.net.URL("${Net.BACKEND}/api/announcements/$id/read").openConnection() as java.net.HttpURLConnection).apply {
@@ -215,6 +219,8 @@ object Announcements {
 /** 节点停用等系统通知：设备已在停用瞬间被定向写入，只处理自己的通知。 */
 object SystemNotifications {
     fun poll(context: Context, onNodeDisabled: ((String) -> Unit)? = null) {
+        // task-17：debug/测试包指向远端(生产)后端时不轮询/不回写系统通知回执
+        if (ReportGate.suppresses(context, "system-notifications")) return
         runCatching {
             val deviceId = java.net.URLEncoder.encode(DeviceHeartbeat.deviceId(context), "UTF-8")
             val root = org.json.JSONObject(Net.get("${Net.BACKEND}/api/system-notifications/active?deviceId=$deviceId", "application/json"))

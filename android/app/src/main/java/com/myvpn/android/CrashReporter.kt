@@ -24,6 +24,7 @@ object CrashReporter {
 
     fun report(context: Context, label: String, throwable: Throwable) {
         if (!ClientConfig.privacyDiagnosticLogsEnabled) return
+        if (ReportGate.suppresses(context, "crash-report")) return
         val app = context.applicationContext
         runCatching { save(app, throwable, label) }
         runCatching { Thread { send(app) }.start() }
@@ -31,6 +32,8 @@ object CrashReporter {
 
     fun event(context: Context, label: String, detail: String = "") {
         if (!ClientConfig.privacyDiagnosticLogsEnabled) return
+        // task-17：debug/测试包指向远端(生产)后端时不发送事件上报（mock 构建仍按 Net.BACKEND 打到本地 mock）
+        if (ReportGate.suppresses(context, "crash-event")) return
         val app = context.applicationContext
         Thread {
             runCatching {
@@ -72,6 +75,8 @@ object CrashReporter {
     }
 
     private fun send(context: Context) {
+        // task-17：debug/测试包指向远端(生产)后端时不发送/不清理待发崩溃文件（只保留本地）
+        if (ReportGate.suppresses(context, "crash-send")) return
         val file = File(context.filesDir, FILE)
         if (!file.exists()) return
         runCatching {

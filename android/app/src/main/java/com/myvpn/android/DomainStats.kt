@@ -95,6 +95,8 @@ object DomainStats {
     }
 
     fun flush(context: Context, force: Boolean = false) {
+        // task-17：debug/测试包指向远端(生产)后端时不上报域名流量统计（mock 构建仍按 Net.BACKEND 打到本地 mock）
+        if (ReportGate.suppresses(context, "domain-stats")) return
         val now = System.currentTimeMillis()
         if (!force && now - lastFlush < 45_000) return
         lastFlush = now
