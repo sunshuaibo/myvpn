@@ -249,6 +249,29 @@ jobs:
           du -h "$LIB"
           echo "动态 Libbox 共享校验通过"
 
+      - name: Verify simulator dynamic Libbox slice builds
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee sim-build.log
+          SIMAPP="build-sim/Build/Products/Debug-iphonesimulator/MyVPN.app"
+          test -f "$SIMAPP/Frameworks/Libbox.framework/Libbox"
+          echo "=== simulator otool ==="
+          otool -L "$SIMAPP/MyVPN" | grep -F "@rpath/Libbox.framework/Libbox"
+          otool -L "$SIMAPP/PlugIns/MyVPNTunnel.appex/MyVPNTunnel" | grep -F "@rpath/Libbox.framework/Libbox"
+          COUNT=$(find "$SIMAPP" -type f -name Libbox | wc -l | tr -d ' ')
+          test "$COUNT" = "1" || (echo "!! 模拟器 App 中 Libbox 二进制数量 $COUNT（应为 1）" && exit 1)
+          lipo -info "$SIMAPP/Frameworks/Libbox.framework/Libbox"
+          echo "模拟器动态 Libbox 共享校验通过"
+
       - name: Upload build output
         if: failure()
         uses: actions/upload-artifact@v4
