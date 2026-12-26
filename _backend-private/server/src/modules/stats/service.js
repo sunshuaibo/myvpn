@@ -70,15 +70,20 @@ export function overviewStats(db) {
   const traffic = db.prepare(`SELECT COALESCE(SUM(upload), 0) AS upload, COALESCE(SUM(download), 0) AS download
     FROM daily_usage WHERE usage_date = ?`).get(utcDate());
   const domainTraffic = db.prepare(`SELECT COALESCE(SUM(upload_bytes), 0) AS upload, COALESCE(SUM(download_bytes), 0) AS download
-    FROM domain_usage_daily WHERE day = ?`).get(beijingDate());
+FROM domain_usage_daily WHERE day = ?`).get(beijingDate());
+  // 设备流量（心跳/设备侧实时上报累计到设备日表）：按北京日期汇总所有设备，口径与 domainTrafficToday 的 day 一致；
+  // 表里已有数据（含验证/历史数据）照实求和，不做设备过滤。与旧 daily_usage 的 trafficToday、域名统计 domainTrafficToday 三套口径并列保留。
+  const deviceTraffic = db.prepare(`SELECT COALESCE(SUM(upload_bytes), 0) AS upload, COALESCE(SUM(download_bytes), 0) AS download
+FROM client_device_daily WHERE day = ?`).get(beijingDate());
   const devices = deviceStats(db);
   const recentAudit = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 8').all().map(auditItem);
   return {
     users: { total: registrations.total, today: registrations.today, last7Days: registrations.last7Days },
     activeNodes: scalar(db, 'SELECT COUNT(*) AS count FROM nodes WHERE enabled = 1'),
     subscriptions: scalar(db, 'SELECT COUNT(*) AS count FROM subscriptions'),
-    trafficToday: { upload: Number(traffic.upload), download: Number(traffic.download), total: Number(traffic.upload) + Number(traffic.download) },
-    domainTrafficToday: { upload: Number(domainTraffic.upload), download: Number(domainTraffic.download), total: Number(domainTraffic.upload) + Number(domainTraffic.download) },
+  trafficToday: { upload: Number(traffic.upload), download: Number(traffic.download), total: Number(traffic.upload) + Number(traffic.download) },
+  domainTrafficToday: { upload: Number(domainTraffic.upload), download: Number(domainTraffic.download), total: Number(domainTraffic.upload) + Number(domainTraffic.download) },
+  deviceTrafficToday: { upload: Number(deviceTraffic.upload), download: Number(deviceTraffic.download), total: Number(deviceTraffic.upload) + Number(deviceTraffic.download) },
     devices,
     deviceTrend: devices.trend,
     nodes: {
