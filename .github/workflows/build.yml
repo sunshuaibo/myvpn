@@ -132,6 +132,26 @@ jobs:
           echo "=== 导出符号（抽样）==="
           nm -gU "$BIN" 2>/dev/null | grep -E "_Libbox(NewCommandServer|Setup|GetTunnelFileDescriptor)$" || echo "!! 未找到关键导出符号"
 
+      - name: Prepare dynamic Libbox wrapper inputs
+        run: |
+          set -euo pipefail
+          rm -rf LibboxShared/Generated LibboxShared/Static
+          mkdir -p LibboxShared/Generated/Headers LibboxShared/Static
+          DEVICE_BIN=$(find Frameworks/Libbox.xcframework/ios-arm64 -type f -name Libbox | head -n 1)
+          SIM_BIN=$(find Frameworks/Libbox.xcframework/ios-arm64_x86_64-simulator -type f -name Libbox | head -n 1)
+          test -n "$DEVICE_BIN" && test -f "$DEVICE_BIN"
+          test -n "$SIM_BIN" && test -f "$SIM_BIN"
+          cp "$DEVICE_BIN" LibboxShared/Static/device.a
+          cp "$SIM_BIN" LibboxShared/Static/simulator.a
+          DEVICE_HEADERS=$(find Frameworks/Libbox.xcframework/ios-arm64 -type d -name Headers | head -n 1)
+          test -n "$DEVICE_HEADERS"
+          cp -R "$DEVICE_HEADERS/." LibboxShared/Generated/Headers/
+          echo "=== wrapper inputs ==="
+          find LibboxShared -maxdepth 4 -type f | sort
+          file LibboxShared/Static/device.a LibboxShared/Static/simulator.a
+          ls -la LibboxShared/Generated/Headers | head -20
+          find Frameworks/Libbox.xcframework/ios-arm64 -name module.modulemap -exec cat {} \; | head -30 || true
+
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
@@ -185,7 +205,6 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             EXPANDED_CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
-            OTHER_LDFLAGS='$(inherited) -ObjC -Wl,-v' \
             build 2>&1 | tee build-out.log
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
@@ -194,6 +213,41 @@ jobs:
             echo "::endgroup::"
             exit 1
           fi
+
+      - name: Verify shared dynamic Libbox linkage
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/MyVPN.app"
+          TUN="$APP/PlugIns/MyVPNTunnel.appex/MyVPNTunnel"
+          LIB="$APP/Frameworks/Libbox.framework/Libbox"
+          test -f "$APP/MyVPN"
+          test -f "$TUN"
+          test -f "$LIB"
+          echo "=== otool -L MyVPN ==="
+          otool -L "$APP/MyVPN" | tee /tmp/app_otool.txt
+          echo "=== otool -L MyVPNTunnel ==="
+          otool -L "$TUN" | tee /tmp/tun_otool.txt
+          echo "=== otool -L Libbox.framework ==="
+          otool -L "$LIB" | tee /tmp/lib_otool.txt
+          grep -F "@rpath/Libbox.framework/Libbox" /tmp/app_otool.txt
+          grep -F "@rpath/Libbox.framework/Libbox" /tmp/tun_otool.txt
+          echo "=== installed framework locations ==="
+          find "$APP" -type f -name Libbox -exec ls -lh {} \;
+          COUNT=$(find "$APP" -type f -name Libbox | wc -l | tr -d ' ')
+          test "$COUNT" = "1" || (echo "!! IPA 中发现 $COUNT 份 Libbox 二进制（应为 1 份动态库）" && exit 1)
+          echo "=== 确认 App/Tunnel 不再静态包含 Libbox 定义符号 ==="
+          if nm -gU "$APP/MyVPN" 2>/dev/null | grep -qE " _Libbox(Setup|NewCommandServer)$"; then
+            echo "!! MyVPN 仍静态包含 Libbox 符号" && exit 1
+          fi
+          if nm -gU "$TUN" 2>/dev/null | grep -qE " _Libbox(Setup|NewCommandServer)$"; then
+            echo "!! MyVPNTunnel 仍静态包含 Libbox 符号" && exit 1
+          fi
+          echo "=== 动态符号引用抽样 ==="
+          nm -u "$TUN" 2>/dev/null | grep -E "Libbox(Setup|NewCommandServer)" | head -10 || true
+          file "$LIB"
+          lipo -info "$LIB"
+          du -h "$LIB"
+          echo "动态 Libbox 共享校验通过"
 
       - name: Upload build output
         if: failure()
