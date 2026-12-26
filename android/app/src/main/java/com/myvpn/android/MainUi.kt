@@ -2,6 +2,9 @@ package com.myvpn.android
 
 import android.content.Intent
 import android.net.Uri
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -21,12 +24,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +73,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -91,6 +97,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -465,6 +473,8 @@ internal fun MyVpnUi(
     onOpenFeedback: () -> Unit = {},
     onDownloadUpdate: (Net.AndroidUpdate) -> Unit = {},
     onRestartVpn: () -> Unit = {},
+    onSelectNode: (Node) -> Unit = {},
+    onReloadFreeNodes: () -> Unit = {},
 ) {
     // 语言在根组合里按 Store 当前值实时求值：清除本地数据 / 切换语言后立即生效
     L.en = Store.settings.language == "en" || (Store.settings.language == "system" && Locale.getDefault().language == "en")
@@ -483,7 +493,7 @@ internal fun MyVpnUi(
             Box(Modifier.fillMaxSize().padding(bottom = 104.dp)) {
                 when (tab) {
                     0 -> UiHomeScreen(running, starting, serviceError, uplink, downlink, revision, onToggleVpn, { onTabChange(1) }, nodesLoading = nodesLoading)
-                    1 -> UiNodesScreen(revision, onRefresh, { if (!ClientConfig.uiHideAddNode) onShowAdd(true) }, openSubscription = { onTabChange(2) }, message = onMessage)
+            1 -> UiNodesScreen(revision, onRefresh, { if (!ClientConfig.uiHideAddNode) onShowAdd(true) }, openSubscription = { onTabChange(2) }, message = onMessage, onSelectNode = onSelectNode, reloadFreeNodes = onReloadFreeNodes)
                     // key(revision)：设置/订阅的选中态与计数来自 Store 普通对象，refresh() 后强制重建子树，保证点选立即生效
                     2 -> key(revision) { UiSubscriptionScreen(revision, onRefresh, message = onMessage) }
                     else -> key(revision) {
@@ -916,26 +926,295 @@ private fun UiInlineBanner(icon: ImageVector, text: String, tint: Color, modifie
 
 // ───────────── 节点 ─────────────
 
+/** 来源分类（严格按 design/nodes-source-filter：仅认 free/sourceName 字段，不按名称/地址/协议推断）。 */
+private enum class NodeSource { ALL, PLATFORM, SUBSCRIPTION, MANUAL }
+
+private fun nodeSourceOf(node: Node): NodeSource = when {
+    node.free || node.sourceName == "平台免费" -> NodeSource.PLATFORM
+    node.sourceName == "订阅" -> NodeSource.SUBSCRIPTION
+    else -> NodeSource.MANUAL
+}
+
+private fun nodeSourceLabel(node: Node): String = when (nodeSourceOf(node)) {
+    NodeSource.PLATFORM -> L.t("平台免费", "Free")
+    NodeSource.SUBSCRIPTION -> if (node.sourceName == "订阅" || node.sourceName.isNullOrBlank()) L.t("订阅", "Subscription") else node.sourceName.orEmpty()
+    NodeSource.MANUAL -> L.t("手动添加", "Manual")
+    NodeSource.ALL -> ""
+}
+
 @Composable
-private fun UiNodesScreen(revision: Int, refresh: () -> Unit, add: () -> Unit, openSubscription: () -> Unit = {}, message: (String) -> Unit) {
+private fun UiSourceTag(node: Node) {
+    val src = nodeSourceOf(node)
+    val shape = RoundedCornerShape(999.dp)
+    val fg: Color
+    val bg: Color
+    val border: Color
+    when (src) {
+        NodeSource.PLATFORM -> { fg = Color(0xFF7EF2C4); bg = Color(0x1A3BE3A4); border = Color(0x2B3BE3A4) }
+        NodeSource.SUBSCRIPTION -> { fg = Color(0xFF9AD8FF); bg = Color(0x176FD3FF); border = Color(0x306FD3FF) }
+        else -> { fg = Color(0xFFA9BCB3); bg = Color(0x0FFFFFFF); border = Color(0x1CFFFFFF) }
+    }
+    Box(
+        Modifier.height(21.dp).widthIn(max = 108.dp).clip(shape).background(bg).border(1.dp, border, shape).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(nodeSourceLabel(node), color = fg, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+}
+
+@Composable
+private fun UiSourceChip(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.97f else 1f, tween(120), label = "sourceChipScale")
+    Row(
+        Modifier.height(44.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+            .shadow(
+                if (selected) 10.dp else 0.dp, shape, clip = false,
+                ambientColor = Color(0x422ED89E), spotColor = Color(0x422ED89E),
+            )
+            .clip(shape)
+            .then(
+                if (selected) Modifier.background(Brush.linearGradient(listOf(Color(0xFF65EFBC), Color(0xFF32D99C), Color(0xFF24C38D))))
+                    .border(1.dp, Color(0x3DFFFFFF), shape)
+                else Modifier
+            )
+            .semantics { this.selected = selected }
+            .clickable(interactionSource = interaction, indication = null, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label, color = if (selected) Color(0xFF042017) else Color(0xFFA9BCB3),
+            fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold, maxLines = 1, softWrap = false,
+        )
+        Spacer(Modifier.width(5.dp))
+        Box(
+            Modifier.height(19.dp).widthIn(min = 19.dp).clip(RoundedCornerShape(999.dp))
+                .background(if (selected) Color(0x29042017) else Color(0x12FFFFFF)).padding(horizontal = 5.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "$count", color = if (selected) Color(0xFF042017) else Color(0xFF9CB0A7),
+                fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, style = TextStyle(fontFeatureSettings = "tnum"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun UiSourceFilterBar(selected: NodeSource, counts: Map<NodeSource, Int>, onSelect: (NodeSource) -> Unit) {
+    val shape = RoundedCornerShape(22.dp)
+    Box(
+        Modifier.fillMaxWidth().height(58.dp)
+            .shadow(14.dp, shape, clip = false, ambientColor = Color(0x52000000), spotColor = Color(0x52000000))
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(Color(0xB81E3029), Color(0xCC0F1A16), Color(0xE6080E0C))))
+            .border(1.dp, Color(0x1DB0E0D0), shape)
+            .padding(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxSize().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            UiSourceChip(L.t("全部", "All"), counts[NodeSource.ALL] ?: 0, selected == NodeSource.ALL) { onSelect(NodeSource.ALL) }
+            UiSourceChip(L.t("平台节点", "Platform"), counts[NodeSource.PLATFORM] ?: 0, selected == NodeSource.PLATFORM) { onSelect(NodeSource.PLATFORM) }
+            UiSourceChip(L.t("我的订阅", "My Subscriptions"), counts[NodeSource.SUBSCRIPTION] ?: 0, selected == NodeSource.SUBSCRIPTION) { onSelect(NodeSource.SUBSCRIPTION) }
+            if ((counts[NodeSource.MANUAL] ?: 0) > 0) {
+                UiSourceChip(L.t("手动", "Manual"), counts[NodeSource.MANUAL] ?: 0, selected == NodeSource.MANUAL) { onSelect(NodeSource.MANUAL) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UiSourceEmptyState(icon: ImageVector, title: String, body: String, buttonText: String, onClick: () -> Unit, footnote: String? = null) {
+    Column(Modifier.fillMaxSize().padding(top = 64.dp, bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(76.dp).shadow(14.dp, RoundedCornerShape(24.dp), clip = false, ambientColor = Color(0x403BE3A4), spotColor = Color(0x403BE3A4))
+                .clip(RoundedCornerShape(24.dp))
+                .background(Brush.linearGradient(listOf(Color(0x333BE3A4), Color(0x143BE3A4))))
+                .border(1.dp, Color(0x2E3BE3A4), RoundedCornerShape(24.dp)),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, contentDescription = null, tint = UAccent, modifier = Modifier.size(32.dp)) }
+        Spacer(Modifier.height(18.dp))
+        Text(title, color = Color(0xFFF2FAF6), fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        Text(body, color = Color(0xFF8FA39B), fontSize = 12.5.sp, lineHeight = 19.sp, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 280.dp))
+        Spacer(Modifier.height(20.dp))
+        UiPrimaryButton(buttonText, modifier = Modifier.width(230.dp), height = 46.dp, icon = icon, onClick = onClick)
+        if (footnote != null) {
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Lock, contentDescription = null, tint = UDim, modifier = Modifier.size(12.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(footnote, color = UDim, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun UiNodeMenuAction(title: String, subtitle: String?, tint: Color = UTextStrong, enabled: Boolean = true, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.38f).clip(shape)
+            .background(Color(0x0AFFFFFF)).border(1.dp, Color(0x1AB0E0D0), shape)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = tint, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(subtitle, color = Color(0xFF8FA39B), fontSize = 11.5.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun UiNodeActionMenu(
+    node: Node,
+    onDismiss: () -> Unit,
+    onPing: () -> Unit,
+    onThroughput: () -> Unit,
+    onUse: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+) {
+    UiDialogCard(onDismiss = onDismiss, horizontalPadding = 24.dp) {
+        UiDialogHeader(Icons.Outlined.Dns, UAccent, L.t("节点操作", "Node actions"), onClose = onDismiss)
+        Spacer(Modifier.height(10.dp))
+        Text(node.name, color = Color(0xFFF4FAF7), fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(2.dp))
+        Text("${node.proto.label} · ${node.endpoint}", color = Color(0xFF8FA39B), fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+        Spacer(Modifier.height(14.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            UiNodeMenuAction(
+                L.t("Ping（延迟）", "Ping (latency)"),
+                L.t("只测该节点延迟", "Measure latency only"),
+                enabled = true, onClick = onPing,
+            )
+            UiNodeMenuAction(
+                L.t("吞吐量测试（下载/上行 Mbps）", "Throughput test (download/upload Mbps)"),
+                L.t("走该节点真实流量测下行/上行", "Measure real download/upload through this node"),
+                enabled = true, onClick = onThroughput,
+            )
+            UiNodeMenuAction(
+                L.t("设为当前节点", "Set as current"),
+                if (node.id == Store.selectedId) L.t("当前已选", "Currently selected") else L.t("连接中会自动切换并重启隧道", "When connected, VPN restarts automatically"),
+                tint = UAccentSoftText, enabled = node.id != Store.selectedId, onClick = onUse,
+            )
+            UiNodeMenuAction(
+                L.t("复制分享链接", "Copy share link"),
+                null,
+                enabled = true, onClick = onCopy,
+            )
+            if (onEdit != null) {
+                UiNodeMenuAction(L.t("编辑节点", "Edit node"), null, onClick = onEdit)
+            }
+            if (onDelete != null) {
+                UiNodeMenuAction(L.t("删除节点", "Delete node"), null, tint = UDangerTextStrong, onClick = onDelete)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        UiGhostButton(L.t("取消", "Cancel"), modifier = Modifier.fillMaxWidth(), height = 44.dp, radius = 14.dp, onClick = onDismiss)
+    }
+}
+
+@Composable
+private fun UiNodesScreen(
+    revision: Int, refresh: () -> Unit, add: () -> Unit,
+    openSubscription: () -> Unit = {}, message: (String) -> Unit,
+    reloadFreeNodes: () -> Unit = {},
+    onSelectNode: (Node) -> Unit = {},
+) {
     val nodes = remember(revision) { Store.nodes.toList() }
-    var query by remember { mutableStateOf("") }
-    var protoFilter by remember { mutableStateOf<String?>(null) }
+    val nodesKey = remember(nodes) { nodes.joinToString("|") { it.id + ":" + it.name + ":" + it.server + ":" + it.port + ":" + it.proto.name } }
+    // 离开节点页：取消批次并清空进度/延迟/排序；节点列表刷新（id/名称/地址/协议变化）同样清空恢复原顺序
+    DisposableEffect(Unit) { onDispose { NodeSpeedTest.leaveNodesPage() } }
+    LaunchedEffect(nodesKey) { NodeSpeedTest.leaveNodesPage() }
+    var query by rememberSaveable { mutableStateOf("") }
+    var protoFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var sourceKey by rememberSaveable { mutableStateOf(NodeSource.ALL.name) }
+    val source = runCatching { NodeSource.valueOf(sourceKey) }.getOrDefault(NodeSource.ALL)
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val platformNodes = remember(nodes) { nodes.filter { nodeSourceOf(it) == NodeSource.PLATFORM } }
+    val subscriptionNodes = remember(nodes) { nodes.filter { nodeSourceOf(it) == NodeSource.SUBSCRIPTION } }
+    val manualNodes = remember(nodes) { nodes.filter { nodeSourceOf(it) == NodeSource.MANUAL } }
+    val sourceCounts = mapOf(
+        NodeSource.ALL to nodes.size,
+        NodeSource.PLATFORM to platformNodes.size,
+        NodeSource.SUBSCRIPTION to subscriptionNodes.size,
+        NodeSource.MANUAL to manualNodes.size,
+    )
+    val sourceNodes = when (source) {
+        NodeSource.ALL -> nodes
+        NodeSource.PLATFORM -> platformNodes
+        NodeSource.SUBSCRIPTION -> subscriptionNodes
+        NodeSource.MANUAL -> manualNodes
+    }
     val protos = remember(revision) { nodes.map { it.proto.label }.distinct() }
     val activeProto = protoFilter?.takeIf { it in protos }
-    val filtered = nodes.filter { node ->
+    val filtered = sourceNodes.filter { node ->
         (activeProto == null || node.proto.label == activeProto) &&
-            (query.isBlank() || node.name.contains(query, true) || node.server.contains(query, true) || node.proto.label.contains(query, true))
+            (query.isBlank() || node.name.contains(query, true) || node.server.contains(query, true) ||
+                node.proto.label.contains(query, true) || (node.sourceName?.contains(query, true) == true) ||
+                nodeSourceLabel(node).contains(query, true))
     }
+    val sortedVisible = if (NodeSpeedTest.sortByLatency.value) {
+        val res = NodeSpeedTest.results
+        filtered.sortedWith(
+            compareBy<Node> { node ->
+                val r = res[node.id]
+                when {
+                    r == null || r.status == SpeedStatus.UNTESTED -> 3
+                    r.status == SpeedStatus.OK && r.delayMs != null -> 0
+                    r.status == SpeedStatus.OK -> 1
+                    else -> 2
+                }
+            }.thenBy { node -> res[node.id]?.delayMs ?: Int.MAX_VALUE }
+        )
+    } else filtered
+    LaunchedEffect(manualNodes.size) {
+        if (source == NodeSource.MANUAL && manualNodes.isEmpty()) sourceKey = NodeSource.ALL.name
+    }
+    val speedConfigTick = ClientConfig.speedTestConfigTick.value
+    val speedRunning = NodeSpeedTest.running.value
+    val speedTotal = NodeSpeedTest.total.value
+    val speedCompleted = NodeSpeedTest.completed.value
+    val speedPhase = NodeSpeedTest.phase.value
+    val speedError = NodeSpeedTest.error.value
+    val speedSortActive = NodeSpeedTest.sortByLatency.value
+    var menuNodeId by remember { mutableStateOf<String?>(null) }
+    val menuNode = menuNodeId?.let { id -> nodes.firstOrNull { it.id == id } }
+    var editNodeId by remember { mutableStateOf<String?>(null) }
+    val editNode = editNodeId?.let { id -> nodes.firstOrNull { it.id == id } }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(L.t("节点", "Nodes"), color = UText, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp, modifier = Modifier.weight(1f))
+            if (ClientConfig.speedTestEnabled) {
+                UiGhostButton(
+                    text = if (speedRunning) L.t("取消测速", "Cancel test") else L.t("批量测速", "Batch test"),
+                    height = 40.dp, radius = 999.dp, fontSize = 12,
+                    enabled = speedRunning || filtered.isNotEmpty(),
+                    onClick = {
+                        if (speedRunning) NodeSpeedTest.cancel()
+                        else NodeSpeedTest.start(context, filtered, SpeedTestMode.LATENCY_ONLY, sortAfter = true)
+                    },
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             if (!ClientConfig.uiHideAddNode) UiAddButton(onClick = add)
         }
-        UiSearchField(value = query, onValueChange = { query = it }, placeholder = L.t("搜索节点名称或地址", "Search name or address"))
-        Spacer(Modifier.height(12.dp))
         if (nodes.isEmpty()) {
-            // 空态：76dp 图标底座 + 标题 19 + 说明 + 主/次按钮
+            // 全部节点为空：不渲染来源框/搜索/协议，沿用现有全空态
             Column(Modifier.fillMaxSize().padding(bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Box(
                     Modifier.size(76.dp).shadow(14.dp, RoundedCornerShape(24.dp), clip = false, ambientColor = Color(0x403BE3A4), spotColor = Color(0x403BE3A4))
@@ -961,60 +1240,159 @@ private fun UiNodesScreen(revision: Int, refresh: () -> Unit, add: () -> Unit, o
                 }
             }
         } else {
-            // 协议筛选 Chips（横向可滚）
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                UiFilterChip(L.t("全部", "All"), activeProto == null) { protoFilter = null }
-                protos.forEach { p -> UiFilterChip(p, activeProto == p) { protoFilter = p } }
-            }
-            Spacer(Modifier.height(12.dp))
-            // 计数行
-            val selectedCount = nodes.count { it.id == Store.selectedId }.let { if (it == 0 && nodes.isNotEmpty()) 1 else it }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    buildAnnotatedString {
-                        withStyle(SpanStyle(color = Color(0xFF7E948A))) { append(L.t("共 ", "")) }
-                        withStyle(SpanStyle(color = Color(0xFFB7C9C0), fontWeight = FontWeight.SemiBold)) { append("${nodes.size}") }
-                        withStyle(SpanStyle(color = Color(0xFF7E948A))) { append(L.t(" 个节点", " nodes")) }
-                    },
-                    style = TextStyle(fontFeatureSettings = "tnum", fontSize = 11.5.sp),
-                )
-                Spacer(Modifier.weight(1f))
-                Text(L.t("已选 $selectedCount 个", "$selectedCount selected"), color = Color(0xFF7E948A), fontSize = 11.5.sp)
-            }
-            Spacer(Modifier.height(9.dp))
-            if (filtered.isEmpty()) {
-                Column(Modifier.fillMaxSize().padding(bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Box(
-                        Modifier.size(64.dp).clip(CircleShape).background(Color(0x0DFFFFFF)).border(1.dp, ULine, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Outlined.Search, contentDescription = null, tint = UDim, modifier = Modifier.size(25.dp)) }
-                    Spacer(Modifier.height(14.dp))
-                    Text(L.t("没有匹配的节点", "No matching nodes"), color = Color(0xFFD6E6DF), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(6.dp))
-                    Text(L.t("换个关键词，或清空筛选重试", "Try another keyword or clear the filters"), color = Color(0xFF8FA39B), fontSize = 12.sp)
-                    Spacer(Modifier.height(16.dp))
-                    UiGhostButton(L.t("清空筛选", "Clear filters"), height = 40.dp, onClick = { query = ""; protoFilter = null })
+            UiSourceFilterBar(
+                selected = source, counts = sourceCounts,
+                onSelect = { next ->
+                    sourceKey = next.name
+                    if (sourceNodes.isNotEmpty()) scope.launch { listState.scrollToItem(0) }
+                },
+            )
+            Spacer(Modifier.height(10.dp))
+            if (sourceNodes.isEmpty()) {
+                when (source) {
+                    NodeSource.SUBSCRIPTION -> UiSourceEmptyState(
+                        Icons.Outlined.Link,
+                        L.t("还没有导入订阅", "No subscription imported yet"),
+                        L.t("在「订阅」页粘贴订阅链接，导入成功后节点会自动出现在这里。", "Paste a subscription link on the Subscription page. Imported nodes will show up here."),
+                        L.t("去订阅页", "Go to Subscription"), openSubscription,
+                        footnote = L.t("订阅地址仅保存在此设备", "Your subscription URL stays on this device."),
+                    )
+                    NodeSource.PLATFORM -> UiSourceEmptyState(
+                        Icons.Outlined.Dns,
+                        L.t("暂时没有可用的平台节点", "No platform nodes available"),
+                        L.t("平台免费节点未下发或获取失败，请检查网络后重试。", "Platform nodes haven't been delivered or couldn't be loaded. Check your connection and try again."),
+                        L.t("重新加载", "Reload"), reloadFreeNodes,
+                    )
+                    else -> {
+                        // 手动=0 时药丸隐藏；若正在手动分类被删空则 LaunchedEffect 切回全部
+                    }
                 }
             } else {
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 2.dp, bottom = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(filtered, key = { it.id }) { node ->
-                        val selected = Store.selectedId == node.id
-                        UiNodeCard(
-                            node = node, selected = selected,
-                            onSelect = { Store.selectedId = node.id; Store.save(); refresh() },
-                            onDelete = if (node.free) null else ({ Store.delete(node); refresh() }),
-                        )
+                UiSearchField(value = query, onValueChange = { query = it }, placeholder = L.t("搜索节点名称或地址", "Search name or address"))
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    UiFilterChip(L.t("全部", "All"), activeProto == null) { protoFilter = null }
+                    protos.forEach { p -> UiFilterChip(p, activeProto == p) { protoFilter = p } }
+                }
+                Spacer(Modifier.height(12.dp))
+                val visibleSelected = filtered.count { it.id == Store.selectedId }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = Color(0xFF7E948A))) { append(L.t("显示 ", "Showing ")) }
+                            withStyle(SpanStyle(color = Color(0xFFB7C9C0), fontWeight = FontWeight.SemiBold)) { append("${filtered.size}") }
+                            withStyle(SpanStyle(color = Color(0xFF7E948A))) { append(" / ${sourceNodes.size}") }
+                            withStyle(SpanStyle(color = Color(0xFF7E948A))) { append(L.t(" 个节点", " nodes")) }
+                        },
+                        style = TextStyle(fontFeatureSettings = "tnum", fontSize = 11.5.sp),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(L.t("已选 $visibleSelected 个", "$visibleSelected selected"), color = Color(0xFF7E948A), fontSize = 11.5.sp)
+                }
+                if (speedRunning) {
+                    Text(
+                        L.t("测速中 $speedCompleted/$speedTotal", "Testing $speedCompleted/$speedTotal"),
+                        color = UAccent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 7.dp, start = 2.dp),
+                    )
+                } else if (NodeSpeedTest.results.isNotEmpty()) {
+                    val counts = NodeSpeedTest.results.values.groupingBy { it.status }.eachCount()
+                    val ok = counts[SpeedStatus.OK] ?: 0
+                    val timeout = counts[SpeedStatus.TIMEOUT] ?: 0
+                    val failed = counts[SpeedStatus.FAILED] ?: 0
+                    val unsupported = counts[SpeedStatus.UNSUPPORTED] ?: 0
+                    val untested = counts[SpeedStatus.UNTESTED] ?: 0
+                    Text(
+                        L.t("测速完成：$ok 成功 · $timeout 超时 · $failed 失败 · $unsupported 不支持 · $untested 未测", "Done: $ok OK · $timeout timeout · $failed failed · $unsupported unsupported · $untested untested") +
+                            if (speedSortActive) L.t(" · 已按延迟排序", " · sorted by latency") else "",
+                        color = UDim, fontSize = 11.5.sp, modifier = Modifier.padding(top = 7.dp, start = 2.dp),
+                    )
+                }
+                if (speedError != null) {
+                    Text(L.t("测速失败：$speedError", "Speed test failed: $speedError"), color = Color(0xFFFF8A80), fontSize = 11.5.sp, modifier = Modifier.padding(top = 5.dp, start = 2.dp))
+                }
+                Spacer(Modifier.height(9.dp))
+                if (filtered.isEmpty()) {
+                    Column(Modifier.fillMaxSize().padding(bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Box(
+                            Modifier.size(64.dp).clip(CircleShape).background(Color(0x0DFFFFFF)).border(1.dp, ULine, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Outlined.Search, contentDescription = null, tint = UDim, modifier = Modifier.size(25.dp)) }
+                        Spacer(Modifier.height(14.dp))
+                        Text(L.t("没有匹配的节点", "No matching nodes"), color = Color(0xFFD6E6DF), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(L.t("换个关键词，或清空筛选重试", "Try another keyword, or clear the filters"), color = Color(0xFF8FA39B), fontSize = 12.sp)
+                        Spacer(Modifier.height(16.dp))
+                        UiGhostButton(L.t("清空筛选", "Clear filters"), height = 40.dp, onClick = { query = ""; protoFilter = null })
+                    }
+                } else {
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        state = listState,
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(sortedVisible, key = { it.id }) { node ->
+                            val selected = Store.selectedId == node.id
+                            UiNodeCard(
+                                node = node, selected = selected,
+                                onSelect = { onSelectNode(node) },
+                                onDelete = if (node.free) null else ({ Store.delete(node); refresh() }),
+                                onLongPress = { menuNodeId = node.id },
+                                speed = NodeSpeedTest.results[node.id],
+                                speedTestRunning = speedRunning,
+                                onSpeedTest = if (ClientConfig.speedTestEnabled) ({
+                                    if (NodeSpeedTest.running.value) message(L.t("测速进行中", "Speed test in progress"))
+                                    else NodeSpeedTest.start(context, listOf(node), SpeedTestMode.FULL, sortAfter = false)
+                                }) else null,
+                            )
+                        }
                     }
                 }
             }
         }
     }
+    if (menuNode != null) {
+        UiNodeActionMenu(
+            node = menuNode,
+            onDismiss = { menuNodeId = null },
+            onPing = {
+                menuNodeId = null
+                if (NodeSpeedTest.running.value) message(L.t("测速进行中", "Speed test in progress"))
+                else NodeSpeedTest.start(context, listOf(menuNode), SpeedTestMode.LATENCY_ONLY, sortAfter = false)
+            },
+            onThroughput = {
+                menuNodeId = null
+                if (NodeSpeedTest.running.value) message(L.t("测速进行中", "Speed test in progress"))
+                else NodeSpeedTest.start(context, listOf(menuNode), SpeedTestMode.THROUGHPUT_ONLY, sortAfter = false)
+            },
+            onUse = { menuNodeId = null; onSelectNode(menuNode) },
+            onCopy = {
+                val link = menuNode.shareLink?.takeIf { it.isNotBlank() } ?: NodeShareLinks.build(menuNode)
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("shareLink", link))
+                }
+                menuNodeId = null
+                message(if (link.isBlank()) L.t("该节点没有可复制的分享链接", "No share link available") else L.t("已复制分享链接", "Share link copied"))
+            },
+            onEdit = if (nodeSourceOf(menuNode) != NodeSource.PLATFORM) ({ menuNodeId = null; editNodeId = menuNode.id }) else null,
+            onDelete = if (nodeSourceOf(menuNode) != NodeSource.PLATFORM) ({ menuNodeId = null; Store.delete(menuNode); refresh() }) else null,
+        )
+    }
+    if (editNode != null) {
+        UiEditNodeDialog(
+            node = editNode,
+            onDismiss = { editNodeId = null },
+            onSave = { updated ->
+                val idx = Store.nodes.indexOfFirst { it.id == updated.id }
+                if (idx >= 0) { Store.nodes[idx] = updated; Store.save() }
+                editNodeId = null
+                MyVpnService.refreshNodeNameIfRunning()
+                refresh()
+            },
+        )
+    }
 }
-
 /** 节点页「+ 添加」：Accent Soft 胶囊（高 40 / r999 / accent 字与图标、玻璃渐变底、外光）——替换旧的紫色实心胶囊。 */
 @Composable
 private fun UiAddButton(onClick: () -> Unit) {
@@ -1037,8 +1415,12 @@ private fun UiAddButton(onClick: () -> Unit) {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun UiNodeCard(node: Node, selected: Boolean, onSelect: () -> Unit, onDelete: (() -> Unit)?) {
+private fun UiNodeCard(
+    node: Node, selected: Boolean, onSelect: () -> Unit, onDelete: (() -> Unit)?, onLongPress: () -> Unit = {},
+    speed: SpeedTestResult? = null, speedTestRunning: Boolean = false, onSpeedTest: (() -> Unit)? = null,
+) {
     val shape = RoundedCornerShape(20.dp)
     val interaction = remember { MutableInteractionSource() }
     val tileShape = RoundedCornerShape(14.dp)
@@ -1063,7 +1445,11 @@ private fun UiNodeCard(node: Node, selected: Boolean, onSelect: () -> Unit, onDe
                 shape,
             )
             .pressScale(interaction, 0.985f)
-            .clickable(interactionSource = interaction, indication = null, role = Role.RadioButton, onClickLabel = L.t("选择该节点", "Select this node"), onClick = onSelect)
+            .combinedClickable(
+                interactionSource = interaction, indication = null, role = Role.RadioButton,
+                onClickLabel = L.t("选择该节点", "Select this node"), onLongClickLabel = L.t("节点操作菜单", "Node actions"),
+                onClick = onSelect, onLongClick = onLongPress,
+            )
             .padding(start = 14.dp, end = if (onDelete != null) 2.dp else 12.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1084,7 +1470,46 @@ private fun UiNodeCard(node: Node, selected: Boolean, onSelect: () -> Unit, onDe
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 UiTag(node.proto.label, accent = true)
-                if (node.free) UiTag(L.t("平台免费", "Free"), accent = false)
+                UiSourceTag(node)
+                if (onSpeedTest != null) {
+                    val testInteraction = remember { MutableInteractionSource() }
+                    Row(
+                        Modifier.clip(RoundedCornerShape(999.dp)).background(Color(0x143BE3A4)).border(1.dp, Color(0x333BE3A4), RoundedCornerShape(999.dp))
+                            .clickable(interactionSource = testInteraction, indication = null, role = Role.Button, onClick = onSpeedTest)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) { Text(L.t("单测", "Test"), color = UAccentSoftText, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+            if (speed != null) {
+                Spacer(Modifier.height(6.dp))
+                val latencyText = when (speed.status) {
+                    SpeedStatus.TESTING -> L.t("测速中…", "Testing…")
+                    SpeedStatus.OK -> if (speed.delayMs != null) L.t("延迟 ${speed.delayMs} ms", "Latency ${speed.delayMs} ms") else L.t("吞吐量测试", "Throughput test")
+                    SpeedStatus.TIMEOUT -> L.t("超时", "Timeout")
+                    SpeedStatus.FAILED -> L.t("连接失败", "Connection failed") + (speed.detail?.takeIf { it.startsWith("HTTP ") }?.let { " · $it" } ?: "")
+                    SpeedStatus.UNSUPPORTED -> L.t("不支持", "Unsupported")
+                    SpeedStatus.UNTESTED -> L.t("未测", "Not tested")
+                }
+                val latencyColor = when (speed.status) {
+                    SpeedStatus.OK -> UAccent
+                    SpeedStatus.TIMEOUT -> Color(0xFFFFB86B)
+                    SpeedStatus.FAILED -> Color(0xFFFF8A80)
+                    else -> UDim
+                }
+                Text(latencyText, color = latencyColor, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                if (speed.status != SpeedStatus.TESTING) {
+                    Spacer(Modifier.height(2.dp))
+                    val down = speed.downMbps?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "—"
+                    val up = speed.upMbps?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "—"
+                    val downLabel = if (speed.downDetail != null) "$down（${speed.downDetail}）" else down
+                    val upLabel = if (speed.upDetail != null) "$up（${speed.upDetail}）" else up
+                    Text(
+                        L.t("下行 $downLabel Mbps · 上行 $upLabel Mbps", "↓ $downLabel Mbps · ↑ $upLabel Mbps"),
+                        color = Color(0xFFB7C9C0), fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
+                }
             }
         }
         if (selected) {
@@ -1549,6 +1974,59 @@ private fun UiDialogHeader(icon: ImageVector, iconTint: Color, title: String, on
                     .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClose),
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Outlined.Close, contentDescription = L.t("关闭", "Close"), tint = Color(0xFFA9BCB3), modifier = Modifier.size(17.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun UiEditNodeDialog(node: Node, onDismiss: () -> Unit, onSave: (Node) -> Unit) {
+    var name by remember(node.id) { mutableStateOf(node.name) }
+    var server by remember(node.id) { mutableStateOf(node.server) }
+    var port by remember(node.id) { mutableStateOf(node.port.toString()) }
+    val usesUuid = node.proto == Proto.VLESS || node.proto == Proto.VMESS
+    var credential by remember(node.id) { mutableStateOf((if (usesUuid) node.uuid else node.password).orEmpty()) }
+    var method by remember(node.id) { mutableStateOf(node.method.orEmpty()) }
+    var sni by remember(node.id) { mutableStateOf(node.sni.orEmpty()) }
+    var path by remember(node.id) { mutableStateOf(node.path.orEmpty()) }
+    var host by remember(node.id) { mutableStateOf(node.host.orEmpty()) }
+    val portNum = port.toIntOrNull()
+    val canSave = name.isNotBlank() && server.isNotBlank() && credential.isNotBlank() && portNum != null && portNum in 1..65535 && (node.proto != Proto.SS || method.isNotBlank())
+    UiDialogCard(onDismiss = onDismiss) {
+        UiDialogHeader(Icons.Outlined.Settings, UAccent, L.t("编辑节点", "Edit Node"), onClose = onDismiss)
+        Spacer(Modifier.height(10.dp))
+        Text("${node.proto.label} · ${L.t("修改后保存在本机，重新连接生效", "Saved on this device; applies on next connect")}", color = Color(0xFF8FA39B), fontSize = 12.sp, lineHeight = 18.sp)
+        Spacer(Modifier.height(14.dp))
+        UiFormField(L.t("名称", "Name"), name, { name = it.take(64) }, L.t("给节点起个名字", "Give this node a name"))
+        Spacer(Modifier.height(11.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            UiFormField(L.t("服务器地址", "Server"), server, { server = it.take(128) }, L.t("域名或 IP 地址", "Host or IP address"), modifier = Modifier.weight(1f))
+            UiFormField(L.t("端口", "Port"), port, { port = it.filter { ch -> ch.isDigit() }.take(5) }, "443", modifier = Modifier.width(92.dp), keyboardType = KeyboardType.Number)
+        }
+        Spacer(Modifier.height(11.dp))
+        UiFormField(if (usesUuid) "UUID" else L.t("密码", "Password"), credential, { credential = it.take(256) }, "", mono = true)
+        if (node.proto == Proto.SS) {
+            Spacer(Modifier.height(11.dp))
+            UiFormField(L.t("加密方式", "Method"), method, { method = it.take(64) }, "aes-128-gcm", mono = true)
+        }
+        Spacer(Modifier.height(11.dp))
+        UiFormField("SNI", sni, { sni = it.take(128) }, L.t("可选", "Optional"), mono = true)
+        Spacer(Modifier.height(11.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            UiFormField("Path", path, { path = it.take(256) }, L.t("可选", "Optional"), modifier = Modifier.weight(1f), mono = true)
+            UiFormField("Host", host, { host = it.take(128) }, L.t("可选", "Optional"), modifier = Modifier.weight(1f), mono = true)
+        }
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            UiGhostButton(L.t("取消", "Cancel"), modifier = Modifier.weight(0.8f), height = 48.dp, radius = 15.dp, fontSize = 14, onClick = onDismiss)
+            UiPrimaryButton(
+                L.t("保存修改", "Save changes"), modifier = Modifier.weight(1.2f), height = 48.dp, radius = 15.dp, enabled = canSave, icon = Icons.Outlined.CheckCircle, onClick = {
+                    if (canSave) {
+                        val updated = if (usesUuid) node.copy(name = name.trim(), server = server.trim(), port = portNum ?: node.port, uuid = credential.trim(), sni = sni.ifBlank { null }, path = path.ifBlank { null }, host = host.ifBlank { null })
+                        else node.copy(name = name.trim(), server = server.trim(), port = portNum ?: node.port, password = credential.trim(), method = if (node.proto == Proto.SS) method.trim() else node.method, sni = sni.ifBlank { null }, path = path.ifBlank { null }, host = host.ifBlank { null })
+                        onSave(updated)
+                    }
+                },
+            )
         }
     }
 }

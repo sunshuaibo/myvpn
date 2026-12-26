@@ -65,6 +65,59 @@ object ConfigBuilder {
         return root.toString(2)
     }
 
+    /**
+     * 批量测速专用无 TUN 入站临时核心配置：包含所有待测节点出站（tag t0..tN），
+     * 仅开启独立 Clash API（127.0.0.1:19091）供 URLTest/delay 接口对每个节点做真实协议测速。
+     */
+    fun buildSpeedTest(nodes: List<Node>): String {
+        require(nodes.isNotEmpty()) { "没有可测速的节点" }
+        val root = JSONObject()
+        root.put("log", JSONObject().put("level", "error").put("timestamp", false))
+        val dns = JSONObject()
+        val servers = JSONArray()
+        servers.put(JSONObject().put("type", "local").put("tag", "dns-local"))
+        dns.put("servers", servers)
+        dns.put("final", "dns-local")
+        dns.put("strategy", "ipv4_only")
+        root.put("dns", dns)
+        val inbounds = JSONArray()
+        val outbounds = JSONArray()
+        val rules = JSONArray()
+        nodes.forEachIndexed { index, node ->
+            require(node.valid) { "节点配置不完整: ${node.name}" }
+            outbounds.put(proxyOutbound(node).put("tag", "t$index"))
+            // 每节点独立本地 mixed 入站（HTTP/SOCKS）→ 路由规则定向到该节点；吞吐量测试走真实代理链路，互不串节点。
+            val inboundTag = "speed-in-$index"
+            inbounds.put(
+                JSONObject()
+                    .put("type", "mixed").put("tag", inboundTag)
+                    .put("listen", "127.0.0.1").put("listen_port", NodeSpeedTest.INBOUND_PORT_BASE + index)
+            )
+            rules.put(JSONObject().put("inbound", JSONArray().put(inboundTag)).put("outbound", "t$index"))
+        }
+        outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
+        root.put("inbounds", inbounds)
+        root.put("outbounds", outbounds)
+        val route = JSONObject()
+            .put("rules", rules)
+            .put("final", "direct")
+            .put("auto_detect_interface", true)
+            .put("default_domain_resolver", "dns-local")
+        root.put("route", route)
+        root.put(
+            "experimental",
+            JSONObject()
+                .put("cache_file", JSONObject().put("enabled", false))
+                .put(
+                    "clash_api",
+                    JSONObject()
+                        .put("external_controller", "127.0.0.1:${NodeSpeedTest.CLASH_PORT}")
+                        .put("secret", NodeSpeedTest.CLASH_SECRET)
+                )
+        )
+        return root.toString(2)
+    }
+
     private fun proxyOutbound(n: Node): JSONObject = when (n.proto) {
         Proto.VLESS -> JSONObject()
             .put("type", "vless").put("tag", "proxy").put("server", n.server).put("server_port", n.port)

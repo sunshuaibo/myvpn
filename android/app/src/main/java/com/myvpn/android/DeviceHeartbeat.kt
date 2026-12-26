@@ -102,7 +102,8 @@ object DeviceHeartbeat {
         // 兜底：只要 VPN 仍真实运行（VpnState.running=true），任何调用方（后台 Worker/Activity 重建/默认参数）都不能把 vpnConnected 报成 false；
         // 真正断开时 stopVpn() 先把 VpnState.running 置 false 再显式上报 false，因此不会阻止离线通知。
         // vpnExplicitOff=true 只允许来自真实断开（stopVpn 已先置 running=false），此时强制 vpnConnected=false 以配合服务端立即清 last_vpn_at。
-        val connected = if (vpnExplicitOff) false else (vpnConnected || VpnState.running.value)
+        // 已连接节点/分流切换的重启窗口（VpnState.switching）内旧核心已静默停止、新核心正在启动：不要误报离线。
+        val connected = if (vpnExplicitOff) false else (vpnConnected || VpnState.running.value || VpnState.switching)
         val app = context.applicationContext
         android.util.Log.d("MyVPN", "heartbeat appForeground=$appForeground vpnConnected=$connected vpnExplicitOff=$vpnExplicitOff appExplicitOff=$appExplicitOff vpnRunning=${VpnState.running.value}")
         kotlin.concurrent.thread(name = "myvpn-device-heartbeat") {

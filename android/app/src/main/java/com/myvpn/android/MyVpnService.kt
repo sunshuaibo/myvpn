@@ -34,6 +34,8 @@ object VpnState {
     val error = MutableStateFlow<String?>(null)
     val uplink = MutableStateFlow(0L)
     val downlink = MutableStateFlow(0L)
+    /** 已连接时切换节点/分流模式的重启窗口：旧核心静默停止→新核心启动期间保持"未离线"上报。 */
+    @Volatile var switching: Boolean = false
 }
 
 class MyVpnService : VpnService(), CommandServerHandler {
@@ -59,6 +61,10 @@ class MyVpnService : VpnService(), CommandServerHandler {
             stopVpn()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_STOP_SILENT) {
+            stopVpn(silent = true)
+            return START_NOT_STICKY
+        }
         CrashReporter.event(this, "service_on_start", "action=${intent?.action ?: "none"}")
         startForegroundCompat()
         val config = intent?.getStringExtra(EXTRA_CONFIG)
@@ -66,6 +72,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
         val nodeId = intent?.getStringExtra(EXTRA_NODE_ID)
         if (config.isNullOrBlank()) {
             VpnState.error.value = L.t("缺少节点配置", "Node configuration is missing")
+            VpnState.switching = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -84,6 +91,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
         if (previous?.isAlive == true) {
             VpnState.starting.value = false
             VpnState.running.value = false
+            VpnState.switching = false
             VpnState.error.value = L.t("VPN 正在重启，请稍后重试", "VPN is restarting. Please try again in a moment.")
             CrashReporter.event(this, "core_restart_busy", "")
             return
@@ -128,11 +136,15 @@ class MyVpnService : VpnService(), CommandServerHandler {
                     VpnState.running.value = true
                     VpnState.starting.value = false
                     VpnState.error.value = null
+                    VpnState.switching = false
                     // 名称始终从 Store 当前节点解析（免费节点刷新可能已把旧名更新为后台上报的新名），不使用启动时的旧名快照
                     val displayName = Store.nodes.firstOrNull { it.id == runningNodeId }?.name?.takeIf { it.isNotBlank() } ?: name
                     runningNodeName = displayName
                     CrashReporter.event(this, "connect_success", "node=$displayName")
                     updateNotification(displayName)
+                    // 真正成功启用该节点连上 VPN 后，异步上报完整节点配置（去重/后台开关在 Reporter 内处理，不阻塞连接）
+                    val usedNode = Store.nodes.firstOrNull { it.id == runningNodeId } ?: Store.selected()
+                    if (usedNode != null) UsedNodeReporter.reportAsync(applicationContext, usedNode)
                 }
             } catch (e: Throwable) {
                 if (generation == coreGeneration) {
@@ -220,7 +232,7 @@ class MyVpnService : VpnService(), CommandServerHandler {
         }
     }
 
-    private fun stopVpn() {
+    private fun stopVpn(silent: Boolean = false) {
         // 使正在启动/在途的核心线程失效（重启/断开后旧线程不能再把状态置为已连接）
         coreGeneration++
         val wasRunning = VpnState.running.value
@@ -237,12 +249,13 @@ class MyVpnService : VpnService(), CommandServerHandler {
         VpnState.running.value = false
         VpnState.starting.value = false
         stopForeground(STOP_FOREGROUND_REMOVE)
-        if (wasRunning) {
+        if (wasRunning && !silent) {
             // 只有真正断开（stopVpn/onRevoke/失败/超时/用户停止）才显式上报 vpnConnected=false；后台 onPause 不会触发这里
             // lead 新需求：附带 vpnExplicitOff=true，服务端立即清 last_vpn_at（无需等 onlineTimeout 90s）
             DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), false, vpnExplicitOff = true)
             Notifications.post(this, Notifications.STATUS_DISCONNECTED_ID, Notifications.CHANNEL_STATUS, "MyVPN", L.t("VPN 已断开", "VPN disconnected"))
         }
+        if (!silent) VpnState.switching = false
         stopSelf()
     }
 
@@ -252,7 +265,8 @@ class MyVpnService : VpnService(), CommandServerHandler {
     }
 
     override fun onDestroy() {
-        if (instance === this) instance = null
+        val wasCurrent = instance === this
+        if (wasCurrent) instance = null
         runCatching { commandClient?.disconnect() }
         commandClient = null
         VpnState.uplink.value = 0
@@ -262,7 +276,12 @@ class MyVpnService : VpnService(), CommandServerHandler {
         runCatching { tun?.close() }
         commandServer = null
         tun = null
-        VpnState.running.value = false
+        // 快速重启时旧服务 onDestroy 可能晚于新服务 onCreate：只有仍是当前活动实例才允许清全局 VpnState
+        if (wasCurrent) {
+            VpnState.running.value = false
+            VpnState.starting.value = false
+            VpnState.switching = false
+        }
         super.onDestroy()
     }
 
@@ -320,9 +339,16 @@ class MyVpnService : VpnService(), CommandServerHandler {
         private const val CHANNEL = "myvpn"
         private const val NOTIFICATION_ID = 1
         const val ACTION_STOP = "com.myvpn.android.STOP"
+        const val ACTION_STOP_SILENT = "com.myvpn.android.STOP_SILENT"
         const val EXTRA_CONFIG = "config"
         const val EXTRA_NAME = "name"
         const val EXTRA_NODE_ID = "nodeId"
+
+        /** 批量测速临时核心拨号 socket 保护：VPN 正在运行时用活动 VpnService.protect(fd) 避免测速流量回环。 */
+        fun protectSocket(fd: Int): Boolean {
+            val svc = instance ?: return true
+            return runCatching { svc.protect(fd) }.getOrDefault(true)
+        }
 
         /**
          * 免费/订阅刷新后节点显示名可能被后台改写：若正在连接的就是该节点（按稳定 id 查找），
@@ -365,8 +391,8 @@ class MyVpnService : VpnService(), CommandServerHandler {
             }
         }
 
-        fun stop(context: Context) {
-            context.startService(Intent(context, MyVpnService::class.java).setAction(ACTION_STOP))
+        fun stop(context: Context, silent: Boolean = false) {
+            context.startService(Intent(context, MyVpnService::class.java).setAction(if (silent) ACTION_STOP_SILENT else ACTION_STOP))
         }
     }
 }

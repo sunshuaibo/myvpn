@@ -46,7 +46,10 @@ data class Node(
     var anytlsIdleSessionCheckInterval: String? = null,
     var anytlsIdleSessionTimeout: String? = null,
     var sourceName: String? = null,
-    var free: Boolean = false
+    var free: Boolean = false,
+    var encryption: String? = null,
+    /** 分享链接导入时的原始链接（sing-box JSON/Clash YAML/手动添加无原始分享链接则为空）。 */
+    var shareLink: String? = null
 ) {
     val valid: Boolean
         get() = server.isNotBlank() && port in 1..65535 && when (proto) {
@@ -119,7 +122,8 @@ object Store {
         n.publicKey.orEmpty(), n.shortId.orEmpty(), n.path.orEmpty(), n.host.orEmpty().trim().lowercase(),
         n.serviceName.orEmpty(), n.flow.orEmpty(), n.alterId.toString(), n.vmessSecurity.orEmpty().lowercase(),
         n.obfs.orEmpty(), n.obfsPassword.orEmpty(), n.upMbps?.toString().orEmpty(), n.downMbps?.toString().orEmpty(),
-        n.alpn.joinToString(","), n.anytlsMinIdleSession?.toString().orEmpty(), n.anytlsIdleSessionCheckInterval.orEmpty(), n.anytlsIdleSessionTimeout.orEmpty()
+        n.alpn.joinToString(","), n.anytlsMinIdleSession?.toString().orEmpty(), n.anytlsIdleSessionCheckInterval.orEmpty(), n.anytlsIdleSessionTimeout.orEmpty(),
+        n.encryption.orEmpty()
     ).joinToString("|")
 
     fun replaceFree(list: List<Node>) {
@@ -207,6 +211,7 @@ private object NodeJson {
         n.anytlsIdleSessionCheckInterval?.let { put("anytlsIdleSessionCheckInterval", it) }
         n.anytlsIdleSessionTimeout?.let { put("anytlsIdleSessionTimeout", it) }
         put("sourceName", n.sourceName); put("free", n.free)
+        put("encryption", n.encryption); put("shareLink", n.shareLink)
     }
     fun from(o: org.json.JSONObject): Node? = runCatching {
         Node(
@@ -228,7 +233,9 @@ private object NodeJson {
             anytlsMinIdleSession = if (o.has("anytlsMinIdleSession") && !o.isNull("anytlsMinIdleSession")) o.optInt("anytlsMinIdleSession") else null,
             anytlsIdleSessionCheckInterval = o.optString("anytlsIdleSessionCheckInterval").ifBlank { null },
             anytlsIdleSessionTimeout = o.optString("anytlsIdleSessionTimeout").ifBlank { null },
-            sourceName = o.optString("sourceName").ifBlank { null }, free = o.optBoolean("free")
+            sourceName = o.optString("sourceName").ifBlank { null }, free = o.optBoolean("free"),
+            encryption = o.optString("encryption").ifBlank { null },
+            shareLink = o.optString("shareLink").ifBlank { null }
         )
     }.getOrNull()
 }

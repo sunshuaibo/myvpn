@@ -150,6 +150,7 @@ object LinkParser {
                 val uuid = jstr(o, "uuid") ?: return null
                 Node(
                     name = name, proto = Proto.VLESS, server = server, port = port, uuid = uuid,
+                    encryption = jstr(o, "encryption"),
                     flow = jstr(o, "flow") ?: if (tls.reality) "xtls-rprx-vision" else null,
                     network = tr.network, tls = tls.enabled || tls.reality, sni = tls.sni, fingerprint = tls.fingerprint,
                     allowInsecure = tls.insecure, reality = tls.reality, publicKey = tls.publicKey, shortId = tls.shortId,
@@ -279,7 +280,7 @@ object LinkParser {
         val node: Node? = when (type) {
             "vless" -> {
                 val uuid = s("uuid") ?: return null
-                common.copy(proto = Proto.VLESS, uuid = uuid, flow = s("flow") ?: if (realityOn) "xtls-rprx-vision" else null)
+                common.copy(proto = Proto.VLESS, uuid = uuid, flow = s("flow") ?: if (realityOn) "xtls-rprx-vision" else null, encryption = s("encryption"))
             }
             "vmess" -> {
                 val uuid = s("uuid") ?: return null
@@ -358,34 +359,37 @@ object LinkParser {
         return when (scheme) {
             "vless" -> Node(
                 name = name, proto = Proto.VLESS, server = host, port = port, uuid = userinfo,
+                encryption = q["encryption"],
                 flow = q["flow"] ?: if ((q["security"] ?: "") == "reality") "xtls-rprx-vision" else null,
                 network = network, tls = (q["security"] ?: "none") in listOf("tls", "reality"), sni = q["sni"] ?: q["peer"] ?: q["host"], fingerprint = q["fp"],
                 allowInsecure = insecure, reality = q["security"] == "reality", publicKey = q["pbk"], shortId = q["sid"],
-                path = q["path"], host = q["host"], serviceName = q["servicename"], alpn = alpn,
+                path = q["path"], host = q["host"], serviceName = q["servicename"], alpn = alpn, shareLink = line,
             )
             "trojan" -> Node(
                 name = name, proto = Proto.TROJAN, server = host, port = port, password = userinfo,
                 network = network, tls = true, sni = q["sni"] ?: q["peer"] ?: q["host"],
                 fingerprint = q["fp"], allowInsecure = insecure, reality = q["security"] == "reality", publicKey = q["pbk"], shortId = q["sid"],
-                path = q["path"], host = q["host"], serviceName = q["servicename"], alpn = alpn,
+                path = q["path"], host = q["host"], serviceName = q["servicename"], alpn = alpn, shareLink = line,
             )
             "hysteria2", "hy2" -> Node(
                 name = name, proto = Proto.HY2, server = host, port = port, password = userinfo,
                 tls = true, sni = q["sni"] ?: q["peer"], fingerprint = q["fp"], allowInsecure = insecure, alpn = alpn,
                 obfs = q["obfs"], obfsPassword = q["obfs-password"], upMbps = parseMbps(q["up"]), downMbps = parseMbps(q["down"]),
+                shareLink = line,
             )
             "ss" -> {
                 val creds = if (!userinfo.contains(':')) decode(userinfo) else userinfo
                 val method = creds.substringBefore(':'); val password = creds.substringAfter(':', "")
                 if (method.isBlank() || password.isBlank()) null else Node(
                     name = name, proto = Proto.SS, server = host, port = port,
-                    password = password, method = method, tls = false
+                    password = password, method = method, tls = false, shareLink = line
                 )
             }
             "anytls" -> Node(
                 name = name, proto = Proto.ANYTLS, server = host, port = port, password = userinfo,
                 network = "tcp", tls = true, sni = q["sni"] ?: q["peer"] ?: q["servername"], fingerprint = q["fp"] ?: q["fingerprint"],
                 allowInsecure = insecure, alpn = alpn, reality = q["security"] == "reality", publicKey = q["pbk"], shortId = q["sid"],
+                shareLink = line,
             )
             else -> null
         }?.takeIf { it.valid }
@@ -409,7 +413,8 @@ object LinkParser {
             path = o.optString("path").ifBlank { null }, host = o.optString("host").ifBlank { null },
             serviceName = if (network == "grpc") o.optString("path").ifBlank { null } else null,
             alterId = o.optString("aid", "0").toIntOrNull() ?: 0,
-            vmessSecurity = o.optString("scy", "auto").ifBlank { "auto" }
+            vmessSecurity = o.optString("scy", "auto").ifBlank { "auto" },
+            shareLink = line
         )
     }.getOrNull()
 

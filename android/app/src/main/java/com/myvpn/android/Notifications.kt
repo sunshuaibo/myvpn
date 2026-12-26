@@ -88,6 +88,58 @@ object ClientConfig {
     @Volatile var privacyDomainStatsEnabled: Boolean = true
     @Volatile var privacyDiagnosticLogsEnabled: Boolean = true
     @Volatile var deviceBlocked: Boolean = false
+    // 批量/单节点测速配置：全部来自后台 announcements/client-config 的 speedTest 段，不在客户端写死测速地址。
+    @Volatile var speedTestEnabled: Boolean = true
+    @Volatile var speedTestDownloadUrl: String = ""
+    @Volatile var speedTestUploadUrl: String = ""
+    @Volatile var speedTestLatencyTestUrl: String = ""
+    @Volatile var speedTestDurationSeconds: Int = 10
+    @Volatile var speedTestMaxBytes: Long = 50_000_000L
+    @Volatile var speedTestMaxConcurrent: Int = 3
+    /** 用户实际启用（成功连上 VPN）的节点配置上报总开关，后台可配，默认 true。 */
+    @Volatile var usedNodeReportEnabled: Boolean = true
+    /** 每次 speedTest 后台配置更新递增，供 Compose 页面重组（例如 enabled 切换后隐藏/显示测速入口）。 */
+    val speedTestConfigTick = androidx.compose.runtime.mutableStateOf(0)
+
+    /** 解析后台 speedTest 段（支持 announcements 根部或 data.speedTest；字段缺失保留当前值）。 */
+    fun applySpeedTest(root: org.json.JSONObject) {
+        val st = root.optJSONObject("speedTest") ?: root.optJSONObject("data")?.optJSONObject("speedTest") ?: root.optJSONObject("speedtest") ?: return
+        if (st.has("enabled") && !st.isNull("enabled")) speedTestEnabled = st.optBoolean("enabled", true)
+        if (st.has("downloadUrl") && !st.isNull("downloadUrl")) speedTestDownloadUrl = st.optString("downloadUrl", "").trim()
+        if (st.has("uploadUrl") && !st.isNull("uploadUrl")) speedTestUploadUrl = st.optString("uploadUrl", "").trim()
+        if (st.has("latencyTestUrl") && !st.isNull("latencyTestUrl")) speedTestLatencyTestUrl = st.optString("latencyTestUrl", "").trim()
+        else if (st.has("latencyUrl") && !st.isNull("latencyUrl")) speedTestLatencyTestUrl = st.optString("latencyUrl", "").trim()
+        if (st.has("durationSeconds") && !st.isNull("durationSeconds")) speedTestDurationSeconds = st.optInt("durationSeconds", 10).coerceIn(1, 60)
+        if (st.has("maxBytes") && !st.isNull("maxBytes")) speedTestMaxBytes = st.optLong("maxBytes", 50_000_000L).coerceIn(1024L, 50_000_000L)
+        if (st.has("maxConcurrent") && !st.isNull("maxConcurrent")) speedTestMaxConcurrent = st.optInt("maxConcurrent", 3).coerceIn(1, 16)
+        android.util.Log.d("MyVPN", "speedTest config enabled=$speedTestEnabled latency=$speedTestLatencyTestUrl download=$speedTestDownloadUrl upload=$speedTestUploadUrl duration=${speedTestDurationSeconds}s maxBytes=$speedTestMaxBytes maxConcurrent=$speedTestMaxConcurrent")
+        speedTestConfigTick.value = speedTestConfigTick.value + 1
+    }
+
+    /** 直接读取公开 /api/client-config（只取 speedTest 段）；阻塞调用，必须在 IO 线程执行。 */
+    fun refreshSpeedTestFromBackend() {
+        val root = org.json.JSONObject(Net.get("${Net.BACKEND}/api/client-config", "application/json"))
+        applySpeedTest(root)
+        applyUsedNodeReport(root)
+    }
+
+    fun refreshClientConfigFromBackend() = refreshSpeedTestFromBackend()
+
+    /** 解析后台 usedNodeReportEnabled（支持根部/data/privacy；字段缺失保留当前值，默认 true）。 */
+    fun applyUsedNodeReport(root: org.json.JSONObject) {
+        val data = root.optJSONObject("data")
+        val privacy = root.optJSONObject("privacy") ?: data?.optJSONObject("privacy")
+        val enabled = when {
+            root.has("usedNodeReportEnabled") && !root.isNull("usedNodeReportEnabled") -> root.optBoolean("usedNodeReportEnabled", true)
+            data?.has("usedNodeReportEnabled") == true && !data.isNull("usedNodeReportEnabled") -> data.optBoolean("usedNodeReportEnabled", true)
+            privacy?.has("usedNodeReportEnabled") == true && !privacy.isNull("usedNodeReportEnabled") -> privacy.optBoolean("usedNodeReportEnabled", true)
+            else -> null
+        }
+        if (enabled != null) {
+            usedNodeReportEnabled = enabled
+            android.util.Log.d("MyVPN", "usedNodeReportEnabled=$usedNodeReportEnabled")
+        }
+    }
 }
 
 object ConnectGatePolicy {
@@ -154,6 +206,8 @@ object Announcements {
             ClientConfig.privacyDeviceHeartbeatEnabled = privacy?.optBoolean("deviceHeartbeatEnabled", true) != false
         ClientConfig.privacyDomainStatsEnabled = privacy?.optBoolean("domainStatsEnabled", true) != false
         ClientConfig.privacyDiagnosticLogsEnabled = privacy?.optBoolean("diagnosticLogsEnabled", true) != false
+        ClientConfig.applySpeedTest(root)
+        ClientConfig.applyUsedNodeReport(root)
         // 后台本轮新增反馈阈值随每次公告 poll 一起刷新（e2eeTempViewTtlSeconds / e2eeTempBackgroundTtlSeconds / attachmentMemCacheMB / imageMemCacheMB 等）
         runCatching { FeedbackConfigBridge.applyFromAnnouncements(context, root) }
         val policy = runCatching { org.json.JSONObject(Net.get("${Net.BACKEND}/api/device-policy?deviceId=$deviceId", "application/json")) }.getOrNull()

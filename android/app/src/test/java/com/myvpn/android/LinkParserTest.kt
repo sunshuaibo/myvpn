@@ -348,4 +348,62 @@ class LinkParserTest {
         assertEquals("httpupgrade", trProxy.getJSONObject("transport").getString("type"))
         assertEquals("up.example.com", trProxy.getJSONObject("transport").getString("host"))
     }
+
+    @Test fun usedNodePayloadContainsAllNodeFieldsAndStableFingerprint() {
+        val rawLink = "vless://55555555-5555-4555-8555-555555555555@used-us.example.com:443?encryption=none&security=reality&sni=reality.example.com&fp=chrome&pbk=LINKPUB&sid=ef56&flow=xtls-rprx-vision&type=tcp&alpn=h2%2Chttp%2F1.1#Used-Node"
+        val node = LinkParser.parseManyReport(rawLink).nodes.single()
+        assertEquals(rawLink, node.shareLink)
+        assertEquals("none", node.encryption)
+        val payload = UsedNodeReporter.nodePayload(node)
+        assertEquals("Used-Node", payload.getString("name"))
+        assertEquals("vless", payload.getString("protocol"))
+        assertEquals("used-us.example.com", payload.getString("server"))
+        assertEquals(443, payload.getInt("port"))
+        assertEquals(rawLink, payload.getString("shareLink"))
+        val cfg = payload.getJSONObject("config")
+        assertEquals("Used-Node", cfg.getString("name"))
+        assertEquals("vless", cfg.getString("protocol"))
+        assertEquals("VLESS", cfg.getString("proto"))
+        assertEquals("used-us.example.com", cfg.getString("server"))
+        assertEquals(443, cfg.getInt("port"))
+        assertEquals("55555555-5555-4555-8555-555555555555", cfg.getString("uuid"))
+        assertEquals("xtls-rprx-vision", cfg.getString("flow"))
+        assertEquals("none", cfg.getString("encryption"))
+        assertEquals("tcp", cfg.getString("network"))
+        assertTrue(cfg.getBoolean("tls"))
+        assertTrue(cfg.getBoolean("reality"))
+        assertEquals("reality.example.com", cfg.getString("sni"))
+        assertEquals("chrome", cfg.getString("fingerprint"))
+        assertEquals("LINKPUB", cfg.getString("publicKey"))
+        assertEquals("ef56", cfg.getString("shortId"))
+        assertEquals(2, cfg.getJSONArray("alpn").length())
+        assertEquals(rawLink, cfg.getString("shareLink"))
+        for (key in listOf("id", "password", "method", "alterId", "vmessSecurity", "obfs", "obfsPassword", "path", "host", "serviceName", "allowInsecure", "free", "sourceName", "anytlsMinIdleSession", "anytlsIdleSessionCheckInterval", "anytlsIdleSessionTimeout", "upMbps", "downMbps")) {
+            assertTrue("config missing $key", cfg.has(key))
+        }
+        val renamed = node.copy(name = "Renamed Node")
+        assertEquals("same config must dedupe after rename", UsedNodeReporter.fingerprint(node), UsedNodeReporter.fingerprint(renamed))
+        val changed = node.copy(publicKey = "OTHERPUB")
+        assertFalse("changed config must have new fingerprint", UsedNodeReporter.fingerprint(node) == UsedNodeReporter.fingerprint(changed))
+    }
+
+    @Test fun shareLinkBuilderCoversAllProtocols() {
+        val nodes = LinkParser.parseManyReport(singBoxSample).nodes.associateBy { it.name }
+        val expected = mapOf(
+            "VLESS-Reality-US" to "vless://",
+            "VMess-WS" to "vmess://",
+            "Trojan-TLS" to "trojan://",
+            "HY2-JP" to "hysteria2://",
+            "SS-SG" to "ss://",
+            "AnyTLS-HK" to "anytls://",
+        )
+        for ((name, prefix) in expected) {
+            val link = NodeShareLinks.build(nodes.getValue(name))
+            assertTrue("$name -> $link", link.startsWith(prefix))
+        }
+        val anyLink = NodeShareLinks.build(nodes.getValue("AnyTLS-HK"))
+        assertTrue(anyLink.contains("anytls-secret") || anyLink.contains("at.example.com"))
+        val ssLink = NodeShareLinks.build(nodes.getValue("SS-SG"))
+        assertTrue(ssLink.contains("@ss.example.com:8388"))
+    }
 }

@@ -223,11 +223,13 @@ private fun MyVpnApp() {
     }
     fun startVpn() {
         if (ClientConfig.deviceBlocked) {
+            VpnState.switching = false
             Notifications.post(context, Notifications.UPDATE_ID, Notifications.CHANNEL_UPDATE, L.t("设备已被禁用", "Device disabled"), L.t("该设备已被后台禁止连接", "This device has been blocked by the administrator"))
             message = L.t("该设备已被后台禁止连接", "This device has been blocked by the administrator")
             return
         }
         if (ConnectGatePolicy.blocked(context)) {
+            VpnState.switching = false
             ConnectGatePolicy.notifyBlocked(context)
             message = ConnectGatePolicy.noticeBody()
             return
@@ -236,15 +238,36 @@ private fun MyVpnApp() {
         if (node == null) {
             // 正常路径由 toggleVpn/continuePendingConnect 保证有节点后才进入这里；若授权期间节点被清空则明确提示，不静默失败
             pendingConnect = false
+            VpnState.switching = false
             message = L.t("未获取到可用免费节点，请稍后重试", "No free nodes are available right now. Please try again later.")
             return
         }
-        if (!node.valid) { message = L.t("节点配置不完整", "Node configuration is incomplete"); return }
+        if (!node.valid) { VpnState.switching = false; message = L.t("节点配置不完整", "Node configuration is incomplete"); return }
         try {
             CrashReporter.event(context, "start_vpn", "node=${node.name}")
             MyVpnService.start(context, node)
         } catch (error: Throwable) {
+            VpnState.switching = false
             message = error.localizedMessage ?: L.t("启动 VPN 失败", "Failed to start VPN")
+        }
+    }
+    /**
+     * 节点切换统一入口（节点列表点击 / 单测/批量测速结果所在节点行等）：
+     * 先保存选中；已连接/启动中且确实切换节点时静默停旧核心→由 LaunchedEffect 自动用新节点 startVpn；
+     * 同一节点、未连接或订阅/免费刷新导致的保持选中都不触发重启。
+     */
+    fun selectNode(node: Node) {
+        val previous = Store.selected()
+        if (previous?.id == node.id) return
+        Store.selectedId = node.id
+        Store.save()
+        refresh()
+        if (running || starting) {
+            pendingRoutingRestart = true
+            VpnState.switching = true
+            message = L.t("正在切换到 ${node.name}…", "Switching to ${node.name}…")
+            android.util.Log.d("MyVPN", "node switch requested from=${previous?.name ?: "none"} to=${node.name} id=${node.id}")
+            runCatching { MyVpnService.stop(context, silent = true) }
         }
     }
     val vpnPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -315,7 +338,14 @@ private fun MyVpnApp() {
         if (intent != null) vpnPermission.launch(intent) else startVpn()
     }
 
-    LaunchedEffect(Unit) { fetchFreeNodes() }
+    LaunchedEffect(Unit) {
+        fetchFreeNodes()
+        // 测速配置来自后台公开 /api/client-config（URL/时长/字节上限/并发/开关），进入 App 即刷新一次，测速开始前还会再拉一次
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { ClientConfig.refreshSpeedTestFromBackend() } }
+            refresh()
+        }
+    }
     LaunchedEffect(tab) { if (tab == 1) fetchFreeNodes() }
     // 开箱即连：pendingConnect 的免费节点拉取成功后自动走授权/启动（主线程），不要求用户第二次点击
     LaunchedEffect(freeFetchDoneTick) { if (freeFetchDoneTick > 0) continuePendingConnect() }
@@ -396,9 +426,12 @@ private fun MyVpnApp() {
             onRestartVpn = {
                 if (running || starting) {
                     pendingRoutingRestart = true
-                    runCatching { MyVpnService.stop(context) }
+                    VpnState.switching = true
+                    runCatching { MyVpnService.stop(context, silent = true) }
                 }
             },
+            onSelectNode = { node -> selectNode(node) },
+            onReloadFreeNodes = { fetchFreeNodes() },
         )
     }
 }
