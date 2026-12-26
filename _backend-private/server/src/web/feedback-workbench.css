@@ -269,3 +269,9 @@
 .domain-rule-form .button{white-space:nowrap}
 .domain-cat-input{width:150px!important;padding:6px 8px!important;font-size:11px!important;border-radius:7px!important}
 .domain-cat-color-input{width:86px!important;padding:6px 8px!important;font-family:ui-monospace,monospace!important;font-size:11px!important;border-radius:7px!important}
+
+/* E2EE 解密失败重试 / 超时与切换取消 */
+.fbw-retry-btn{flex:none;border:1px solid rgba(255,255,255,.24);background:rgba(255,255,255,.1);color:inherit;border-radius:8px;padding:2px 8px;font-size:10px;font-weight:700;font-family:inherit;line-height:1.5;cursor:pointer;white-space:nowrap}
+.fbw-retry-btn:hover{background:rgba(255,255,255,.2)}
+.fbw-locked-text{flex-wrap:wrap;white-space:normal}
+.fbw-e2ee-alert-actions{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap;align-self:center}
