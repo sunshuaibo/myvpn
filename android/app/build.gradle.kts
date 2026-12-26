@@ -14,8 +14,8 @@ android {
         applicationId = "com.myvpn.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 57
-        versionName = "1.0.56"
+        versionCode = 58
+        versionName = "1.0.57"
     }
 
     compileOptions {
@@ -75,4 +75,6 @@ dependencies {
     implementation("org.yaml:snakeyaml:2.2")
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20231013")
 }

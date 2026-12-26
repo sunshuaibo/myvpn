@@ -1,4 +1,4 @@
-﻿package com.myvpn.android
+package com.myvpn.android
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -87,11 +87,22 @@ object ConfigBuilder {
             .put("password", n.password)
             .also { o ->
                 tls(n.copy(tls = true))?.let { o.put("tls", it) }
+                n.upMbps?.takeIf { it > 0 }?.let { o.put("up_mbps", it) }
+                n.downMbps?.takeIf { it > 0 }?.let { o.put("down_mbps", it) }
                 if (!n.obfs.isNullOrBlank()) o.put("obfs", JSONObject().put("type", n.obfs).put("password", n.obfsPassword ?: ""))
             }
         Proto.SS -> JSONObject()
             .put("type", "shadowsocks").put("tag", "proxy").put("server", n.server).put("server_port", n.port)
             .put("method", n.method).put("password", n.password)
+        Proto.ANYTLS -> JSONObject()
+            .put("type", "anytls").put("tag", "proxy").put("server", n.server).put("server_port", n.port)
+            .put("password", n.password)
+            .also { o ->
+                tls(n.copy(tls = true))?.let { o.put("tls", it) }
+                n.anytlsMinIdleSession?.let { o.put("min_idle_session", it) }
+                n.anytlsIdleSessionCheckInterval?.takeIf { it.isNotBlank() }?.let { o.put("idle_session_check_interval", it) }
+                n.anytlsIdleSessionTimeout?.takeIf { it.isNotBlank() }?.let { o.put("idle_session_timeout", it) }
+            }
     }
 
     private fun tls(n: Node): JSONObject? {
@@ -99,6 +110,7 @@ object ConfigBuilder {
         val tls = JSONObject().put("enabled", true)
         n.sni?.let { tls.put("server_name", it) }
         if (n.allowInsecure) tls.put("insecure", true)
+        if (n.alpn.isNotEmpty()) tls.put("alpn", JSONArray().also { arr -> n.alpn.forEach { arr.put(it) } })
         n.fingerprint?.takeIf { it.isNotBlank() }?.let {
             tls.put("utls", JSONObject().put("enabled", true).put("fingerprint", it))
         }
@@ -120,6 +132,10 @@ object ConfigBuilder {
         "http", "h2" -> JSONObject().put("type", "http").also {
             n.host?.let { h -> it.put("host", JSONArray().put(h)) }
             n.path?.let { p -> it.put("path", p) }
+        }
+        "httpupgrade" -> JSONObject().put("type", "httpupgrade").also {
+            n.path?.let { p -> it.put("path", p) }
+            n.host?.let { h -> it.put("host", h) }
         }
         else -> null
     }

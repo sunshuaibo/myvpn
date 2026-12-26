@@ -1,0 +1,351 @@
+package com.myvpn.android
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
+
+class LinkParserTest {
+    private val singBoxSample = """
+    {
+      "log": {"level": "info"},
+      "outbounds": [
+        {"type": "selector", "tag": "proxy", "outbounds": ["auto", "AnyTLS-HK", "VLESS-Reality-US"]},
+        {"type": "urltest", "tag": "auto", "outbounds": ["VLESS-Reality-US", "VMess-WS"]},
+        {"type": "direct", "tag": "direct"},
+        {"type": "block", "tag": "block"},
+        {"type": "dns", "tag": "dns-out"},
+        {
+          "type": "vless", "tag": "VLESS-Reality-US", "server": "us.example.com", "server_port": 443,
+          "uuid": "11111111-1111-4111-8111-111111111111", "flow": "xtls-rprx-vision",
+          "tls": {"enabled": true, "server_name": "cdn.example.com", "insecure": false, "alpn": ["h2", "http/1.1"],
+            "utls": {"enabled": true, "fingerprint": "chrome"},
+            "reality": {"enabled": true, "public_key": "PUBKEY123", "short_id": "ab12"}},
+          "transport": {"type": "grpc", "service_name": "svc-us"}
+        },
+        {
+          "type": "vmess", "tag": "VMess-WS", "server": "vm.example.com", "server_port": 8443,
+          "uuid": "22222222-2222-4222-8222-222222222222", "alter_id": 0, "security": "aes-128-gcm",
+          "tls": {"enabled": true, "server_name": "vm.example.com", "insecure": true},
+          "transport": {"type": "ws", "path": "/ws", "headers": {"Host": "cdn-vm.example.com"}}
+        },
+        {
+          "type": "trojan", "tag": "Trojan-TLS", "server": "tr.example.com", "server_port": 443,
+          "password": "trojan-secret",
+          "tls": {"enabled": true, "server_name": "tr.example.com", "insecure": false, "utls": {"enabled": true, "fingerprint": "firefox"}},
+          "transport": {"type": "httpupgrade", "host": "up.example.com", "path": "/up"}
+        },
+        {
+          "type": "hysteria2", "tag": "HY2-JP", "server": "hy2.example.com", "server_port": 8443,
+          "password": "hy2-secret", "up_mbps": 50, "down_mbps": 200,
+          "obfs": {"type": "salamander", "password": "obfs-secret"},
+          "tls": {"enabled": true, "server_name": "hy2.example.com", "insecure": false, "alpn": ["h3"]}
+        },
+        {
+          "type": "shadowsocks", "tag": "SS-SG", "server": "ss.example.com", "server_port": 8388,
+          "method": "aes-256-gcm", "password": "ss-secret"
+        },
+        {
+          "type": "anytls", "tag": "AnyTLS-HK", "server": "at.example.com", "server_port": 443,
+          "password": "anytls-secret",
+          "tls": {"enabled": true, "server_name": "at.example.com", "insecure": true, "alpn": ["h2", "http/1.1"],
+            "utls": {"enabled": true, "fingerprint": "chrome"}},
+          "min_idle_session": 5, "idle_session_check_interval": "30s", "idle_session_timeout": "60s"
+        }
+      ]
+    }
+    """.trimIndent()
+
+    private val clashSample = """
+    port: 7890
+    proxies:
+      - name: "🇺🇸 VLESS Reality"
+        type: vless
+        server: clash-vless.example.com
+        port: 443
+        uuid: 33333333-3333-4333-8333-333333333333
+        network: ws
+        tls: true
+        udp: true
+        flow: xtls-rprx-vision
+        servername: cdn-clash.example.com
+        skip-cert-verify: true
+        client-fingerprint: chrome
+        alpn: [h2, http/1.1]
+        reality-opts:
+          public-key: CLASHPUBKEY
+          short-id: cd34
+        ws-opts:
+          path: /clash-ws
+          headers:
+            Host: ws-clash.example.com
+      - name: "VMess gRPC"
+        type: vmess
+        server: vmess-clash.example.com
+        port: 443
+        uuid: 44444444-4444-4444-8444-444444444444
+        alterId: 2
+        cipher: auto
+        network: grpc
+        tls: true
+        servername: vmess-clash.example.com
+        grpc-opts:
+          grpc-service-name: grpc-svc
+      - name: "Trojan WS"
+        type: trojan
+        server: trojan-clash.example.com
+        port: 443
+        password: clash-trojan-secret
+        network: ws
+        sni: trojan-clash.example.com
+        skip-cert-verify: false
+        ws-opts:
+          path: /tr-ws
+          headers:
+            host: tr-ws.example.com
+      - name: "HY2 Clash"
+        type: hysteria2
+        server: hy2-clash.example.com
+        port: 8443
+        password: clash-hy2-secret
+        obfs: salamander
+        obfs-password: clash-obfs
+        up: "80 Mbps"
+        down: "300 Mbps"
+        sni: hy2-clash.example.com
+      - name: "SS Clash"
+        type: ss
+        server: ss-clash.example.com
+        port: 8388
+        cipher: chacha20-ietf-poly1305
+        password: clash-ss-secret
+      - name: "AnyTLS Clash"
+        type: anytls
+        server: anytls-clash.example.com
+        port: 443
+        password: clash-anytls-secret
+        sni: anytls-clash.example.com
+        skip-cert-verify: true
+        client-fingerprint: chrome
+        alpn:
+          - h2
+          - http/1.1
+      - name: "Unsupported WG"
+        type: wireguard
+        server: wg.example.com
+        port: 51820
+      - name: "Policy Group"
+        type: select
+        proxies: [VLESS, SS]
+    """.trimIndent()
+
+    @Test fun parsesSingBoxOutboundsAndSkipsGroups() {
+        val result = LinkParser.parseManyReport(singBoxSample)
+        assertEquals(6, result.imported)
+        assertEquals(5, result.skipped)
+        assertEquals(11, result.total)
+        val nodes = result.nodes.associateBy { it.name }
+        val vless = nodes.getValue("VLESS-Reality-US")
+        assertEquals(Proto.VLESS, vless.proto)
+        assertEquals("us.example.com", vless.server)
+        assertEquals(443, vless.port)
+        assertEquals("11111111-1111-4111-8111-111111111111", vless.uuid)
+        assertEquals("xtls-rprx-vision", vless.flow)
+        assertTrue(vless.tls && vless.reality)
+        assertEquals("cdn.example.com", vless.sni)
+        assertEquals("chrome", vless.fingerprint)
+        assertEquals("PUBKEY123", vless.publicKey)
+        assertEquals("ab12", vless.shortId)
+        assertEquals(listOf("h2", "http/1.1"), vless.alpn)
+        assertEquals("grpc", vless.network)
+        assertEquals("svc-us", vless.serviceName)
+
+        val vmess = nodes.getValue("VMess-WS")
+        assertEquals(Proto.VMESS, vmess.proto)
+        assertEquals("22222222-2222-4222-8222-222222222222", vmess.uuid)
+        assertEquals(0, vmess.alterId)
+        assertEquals("aes-128-gcm", vmess.vmessSecurity)
+        assertEquals("ws", vmess.network)
+        assertEquals("/ws", vmess.path)
+        assertEquals("cdn-vm.example.com", vmess.host)
+        assertTrue(vmess.allowInsecure)
+
+        val trojan = nodes.getValue("Trojan-TLS")
+        assertEquals(Proto.TROJAN, trojan.proto)
+        assertEquals("trojan-secret", trojan.password)
+        assertEquals("firefox", trojan.fingerprint)
+        assertEquals("httpupgrade", trojan.network)
+        assertEquals("up.example.com", trojan.host)
+        assertEquals("/up", trojan.path)
+        assertTrue(trojan.tls)
+
+        val hy2 = nodes.getValue("HY2-JP")
+        assertEquals(Proto.HY2, hy2.proto)
+        assertEquals("hy2-secret", hy2.password)
+        assertEquals(50, hy2.upMbps)
+        assertEquals(200, hy2.downMbps)
+        assertEquals("salamander", hy2.obfs)
+        assertEquals("obfs-secret", hy2.obfsPassword)
+        assertEquals("hy2.example.com", hy2.sni)
+        assertTrue(hy2.tls)
+
+        val ss = nodes.getValue("SS-SG")
+        assertEquals(Proto.SS, ss.proto)
+        assertEquals("aes-256-gcm", ss.method)
+        assertEquals("ss-secret", ss.password)
+
+        val anytls = nodes.getValue("AnyTLS-HK")
+        assertEquals(Proto.ANYTLS, anytls.proto)
+        assertEquals("anytls-secret", anytls.password)
+        assertTrue(anytls.tls)
+        assertEquals("at.example.com", anytls.sni)
+        assertTrue(anytls.allowInsecure)
+        assertEquals("chrome", anytls.fingerprint)
+        assertEquals(listOf("h2", "http/1.1"), anytls.alpn)
+        assertEquals(5, anytls.anytlsMinIdleSession)
+        assertEquals("30s", anytls.anytlsIdleSessionCheckInterval)
+        assertEquals("60s", anytls.anytlsIdleSessionTimeout)
+        assertTrue(anytls.valid)
+    }
+
+    @Test fun parsesClashProxiesIncludingAnyTlsAndHy2() {
+        val result = LinkParser.parseManyReport(clashSample)
+        assertEquals(6, result.imported)
+        assertEquals(2, result.skipped)
+        assertEquals(8, result.total)
+        val nodes = result.nodes.associateBy { it.name }
+        val vless = nodes.getValue("🇺🇸 VLESS Reality")
+        assertEquals(Proto.VLESS, vless.proto)
+        assertEquals("clash-vless.example.com", vless.server)
+        assertEquals("33333333-3333-4333-8333-333333333333", vless.uuid)
+        assertEquals("xtls-rprx-vision", vless.flow)
+        assertEquals("ws", vless.network)
+        assertEquals("/clash-ws", vless.path)
+        assertEquals("ws-clash.example.com", vless.host)
+        assertEquals("cdn-clash.example.com", vless.sni)
+        assertTrue(vless.allowInsecure)
+        assertTrue(vless.reality)
+        assertEquals("CLASHPUBKEY", vless.publicKey)
+        assertEquals("cd34", vless.shortId)
+        assertEquals("chrome", vless.fingerprint)
+        assertEquals(listOf("h2", "http/1.1"), vless.alpn)
+
+        val vmess = nodes.getValue("VMess gRPC")
+        assertEquals(Proto.VMESS, vmess.proto)
+        assertEquals(2, vmess.alterId)
+        assertEquals("auto", vmess.vmessSecurity)
+        assertEquals("grpc", vmess.network)
+        assertEquals("grpc-svc", vmess.serviceName)
+        assertTrue(vmess.tls)
+
+        val trojan = nodes.getValue("Trojan WS")
+        assertEquals(Proto.TROJAN, trojan.proto)
+        assertEquals("clash-trojan-secret", trojan.password)
+        assertEquals("/tr-ws", trojan.path)
+        assertEquals("tr-ws.example.com", trojan.host)
+        assertTrue(trojan.tls)
+
+        val hy2 = nodes.getValue("HY2 Clash")
+        assertEquals(Proto.HY2, hy2.proto)
+        assertEquals("clash-hy2-secret", hy2.password)
+        assertEquals("salamander", hy2.obfs)
+        assertEquals("clash-obfs", hy2.obfsPassword)
+        assertEquals(80, hy2.upMbps)
+        assertEquals(300, hy2.downMbps)
+        assertEquals("hy2-clash.example.com", hy2.sni)
+
+        val ss = nodes.getValue("SS Clash")
+        assertEquals(Proto.SS, ss.proto)
+        assertEquals("chacha20-ietf-poly1305", ss.method)
+        assertEquals("clash-ss-secret", ss.password)
+
+        val anytls = nodes.getValue("AnyTLS Clash")
+        assertEquals(Proto.ANYTLS, anytls.proto)
+        assertEquals("clash-anytls-secret", anytls.password)
+        assertEquals("anytls-clash.example.com", anytls.sni)
+        assertTrue(anytls.allowInsecure)
+        assertEquals("chrome", anytls.fingerprint)
+        assertEquals(listOf("h2", "http/1.1"), anytls.alpn)
+        assertTrue(anytls.tls && anytls.valid)
+    }
+
+    @Test fun parsesShareLinksAndBase64WrappedFormats() {
+        val anytlsLink = "anytls://anytls-link-secret@link-at.example.com:443?security=tls&sni=link-at.example.com&insecure=1&fp=chrome&alpn=h2%2Chttp%2F1.1#AnyTLS-Link"
+        val vlessLink = "vless://55555555-5555-4555-8555-555555555555@link-us.example.com:443?encryption=none&security=reality&sni=reality.example.com&fp=chrome&pbk=LINKPUB&sid=ef56&flow=xtls-rprx-vision&type=tcp&alpn=h2#VLESS-Link"
+        val unknownLink = "wireguard://key@wg.example.com:51820#WG"
+        val links = "$vlessLink\n$anytlsLink\n$unknownLink\nhy2://hy2-link-pass@link-hy2.example.com:8443?sni=hy2.example.com&obfs=salamander&obfs-password=link-obfs&up=40%20Mbps&down=120%20Mbps#HY2-Link"
+        val result = LinkParser.parseManyReport(links)
+        assertEquals(3, result.imported)
+        assertEquals(1, result.skipped)
+        assertEquals(4, result.total)
+        val at = result.nodes.first { it.name == "AnyTLS-Link" }
+        assertEquals(Proto.ANYTLS, at.proto)
+        assertEquals("anytls-link-secret", at.password)
+        assertTrue(at.allowInsecure)
+        assertEquals("chrome", at.fingerprint)
+        assertEquals(listOf("h2", "http/1.1"), at.alpn)
+        val hy = result.nodes.first { it.name == "HY2-Link" }
+        assertEquals(40, hy.upMbps)
+        assertEquals(120, hy.downMbps)
+        assertEquals("link-obfs", hy.obfsPassword)
+
+        val b64Links = Base64.getEncoder().encodeToString(links.toByteArray())
+        val decodedResult = LinkParser.parseManyReport(b64Links)
+        assertEquals(3, decodedResult.imported)
+        assertEquals(1, decodedResult.skipped)
+
+        val b64SingBox = Base64.getEncoder().encodeToString(singBoxSample.toByteArray())
+        val sb = LinkParser.parseManyReport(b64SingBox)
+        assertEquals(6, sb.imported)
+        assertEquals(5, sb.skipped)
+
+        val b64Clash = Base64.getEncoder().encodeToString(clashSample.toByteArray())
+        val cl = LinkParser.parseManyReport(b64Clash)
+        assertEquals(6, cl.imported)
+        assertEquals(2, cl.skipped)
+    }
+
+    @Test fun configBuilderEmitsAnyTlsAndCompleteFields() {
+        val nodes = LinkParser.parseManyReport(singBoxSample).nodes.associateBy { it.name }
+        val anytls = nodes.getValue("AnyTLS-HK")
+        val config = JSONObject(ConfigBuilder.build(anytls, RoutingMode.RULE))
+        val proxy = config.getJSONArray("outbounds").let { arr ->
+            (0 until arr.length()).map { arr.getJSONObject(it) }.first { it.optString("tag") == "proxy" }
+        }
+        assertEquals("anytls", proxy.getString("type"))
+        assertEquals("at.example.com", proxy.getString("server"))
+        assertEquals(443, proxy.getInt("server_port"))
+        assertEquals("anytls-secret", proxy.getString("password"))
+        val tls = proxy.getJSONObject("tls")
+        assertTrue(tls.getBoolean("enabled"))
+        assertEquals("at.example.com", tls.getString("server_name"))
+        assertTrue(tls.getBoolean("insecure"))
+        assertEquals("chrome", tls.getJSONObject("utls").getString("fingerprint"))
+        val alpn = tls.getJSONArray("alpn")
+        assertEquals(2, alpn.length())
+        assertEquals("h2", alpn.getString(0))
+        assertEquals(5, proxy.getInt("min_idle_session"))
+        assertEquals("30s", proxy.getString("idle_session_check_interval"))
+        assertEquals("60s", proxy.getString("idle_session_timeout"))
+
+        val hy2 = JSONObject(ConfigBuilder.build(nodes.getValue("HY2-JP"), RoutingMode.RULE))
+        val hyProxy = hy2.getJSONArray("outbounds").let { arr ->
+            (0 until arr.length()).map { arr.getJSONObject(it) }.first { it.optString("tag") == "proxy" }
+        }
+        assertEquals("hysteria2", hyProxy.getString("type"))
+        assertEquals(50, hyProxy.getInt("up_mbps"))
+        assertEquals(200, hyProxy.getInt("down_mbps"))
+        assertEquals("salamander", hyProxy.getJSONObject("obfs").getString("type"))
+
+        val trojan = JSONObject(ConfigBuilder.build(nodes.getValue("Trojan-TLS"), RoutingMode.RULE))
+        val trProxy = trojan.getJSONArray("outbounds").let { arr ->
+            (0 until arr.length()).map { arr.getJSONObject(it) }.first { it.optString("tag") == "proxy" }
+        }
+        assertEquals("httpupgrade", trProxy.getJSONObject("transport").getString("type"))
+        assertEquals("up.example.com", trProxy.getJSONObject("transport").getString("host"))
+    }
+}

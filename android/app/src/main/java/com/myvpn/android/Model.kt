@@ -3,7 +3,7 @@ package com.myvpn.android
 import java.util.UUID
 
 enum class Proto(val label: String) {
-    VLESS("VLESS"), VMESS("VMess"), TROJAN("Trojan"), HY2("Hysteria2"), SS("Shadowsocks");
+    VLESS("VLESS"), VMESS("VMess"), TROJAN("Trojan"), HY2("Hysteria2"), SS("Shadowsocks"), ANYTLS("AnyTLS");
 
     companion object {
         fun from(value: String?): Proto? = entries.firstOrNull { it.name.equals(value, true) || it.label.equals(value, true) }
@@ -39,13 +39,19 @@ data class Node(
     var vmessSecurity: String = "auto",
     var obfs: String? = null,
     var obfsPassword: String? = null,
+    var upMbps: Int? = null,
+    var downMbps: Int? = null,
+    var alpn: List<String> = emptyList(),
+    var anytlsMinIdleSession: Int? = null,
+    var anytlsIdleSessionCheckInterval: String? = null,
+    var anytlsIdleSessionTimeout: String? = null,
     var sourceName: String? = null,
     var free: Boolean = false
 ) {
     val valid: Boolean
         get() = server.isNotBlank() && port in 1..65535 && when (proto) {
             Proto.VLESS, Proto.VMESS -> !uuid.isNullOrBlank()
-            Proto.TROJAN, Proto.HY2 -> !password.isNullOrBlank()
+            Proto.TROJAN, Proto.HY2, Proto.ANYTLS -> !password.isNullOrBlank()
             Proto.SS -> !password.isNullOrBlank() && !method.isNullOrBlank()
         }
     val endpoint: String get() = if (server.contains(':')) "[$server]:$port" else "$server:$port"
@@ -112,7 +118,8 @@ object Store {
         n.fingerprint.orEmpty(), n.allowInsecure.toString(), n.reality.toString(),
         n.publicKey.orEmpty(), n.shortId.orEmpty(), n.path.orEmpty(), n.host.orEmpty().trim().lowercase(),
         n.serviceName.orEmpty(), n.flow.orEmpty(), n.alterId.toString(), n.vmessSecurity.orEmpty().lowercase(),
-        n.obfs.orEmpty(), n.obfsPassword.orEmpty()
+        n.obfs.orEmpty(), n.obfsPassword.orEmpty(), n.upMbps?.toString().orEmpty(), n.downMbps?.toString().orEmpty(),
+        n.alpn.joinToString(","), n.anytlsMinIdleSession?.toString().orEmpty(), n.anytlsIdleSessionCheckInterval.orEmpty(), n.anytlsIdleSessionTimeout.orEmpty()
     ).joinToString("|")
 
     fun replaceFree(list: List<Node>) {
@@ -193,7 +200,13 @@ private object NodeJson {
         put("reality", n.reality); put("publicKey", n.publicKey); put("shortId", n.shortId)
         put("path", n.path); put("host", n.host); put("serviceName", n.serviceName); put("flow", n.flow)
         put("alterId", n.alterId); put("vmessSecurity", n.vmessSecurity); put("obfs", n.obfs)
-        put("obfsPassword", n.obfsPassword); put("sourceName", n.sourceName); put("free", n.free)
+        put("obfsPassword", n.obfsPassword)
+        n.upMbps?.let { put("upMbps", it) }; n.downMbps?.let { put("downMbps", it) }
+        if (n.alpn.isNotEmpty()) put("alpn", org.json.JSONArray().also { arr -> n.alpn.forEach { arr.put(it) } })
+        n.anytlsMinIdleSession?.let { put("anytlsMinIdleSession", it) }
+        n.anytlsIdleSessionCheckInterval?.let { put("anytlsIdleSessionCheckInterval", it) }
+        n.anytlsIdleSessionTimeout?.let { put("anytlsIdleSessionTimeout", it) }
+        put("sourceName", n.sourceName); put("free", n.free)
     }
     fun from(o: org.json.JSONObject): Node? = runCatching {
         Node(
@@ -209,6 +222,12 @@ private object NodeJson {
             flow = o.optString("flow").ifBlank { null }, alterId = o.optInt("alterId"),
             vmessSecurity = o.optString("vmessSecurity", "auto"), obfs = o.optString("obfs").ifBlank { null },
             obfsPassword = o.optString("obfsPassword").ifBlank { null },
+            upMbps = if (o.has("upMbps") && !o.isNull("upMbps")) o.optInt("upMbps") else null,
+            downMbps = if (o.has("downMbps") && !o.isNull("downMbps")) o.optInt("downMbps") else null,
+            alpn = o.optJSONArray("alpn")?.let { arr -> (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } } } ?: emptyList(),
+            anytlsMinIdleSession = if (o.has("anytlsMinIdleSession") && !o.isNull("anytlsMinIdleSession")) o.optInt("anytlsMinIdleSession") else null,
+            anytlsIdleSessionCheckInterval = o.optString("anytlsIdleSessionCheckInterval").ifBlank { null },
+            anytlsIdleSessionTimeout = o.optString("anytlsIdleSessionTimeout").ifBlank { null },
             sourceName = o.optString("sourceName").ifBlank { null }, free = o.optBoolean("free")
         )
     }.getOrNull()

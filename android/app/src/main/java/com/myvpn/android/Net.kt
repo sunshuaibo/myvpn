@@ -26,7 +26,8 @@ object Net {
         }
     }
 
-    fun fetchSubscription(url: String): List<Node> = LinkParser.parseMany(get(url, "text/plain, */*"))
+    fun fetchSubscriptionReport(url: String): LinkParseResult = LinkParser.parseManyReport(get(url, "text/plain, */*"))
+    fun fetchSubscription(url: String): List<Node> = fetchSubscriptionReport(url).nodes
 
     fun fetchFreeNodes(context: android.content.Context): List<Node> {
         val version = runCatching {
@@ -38,7 +39,9 @@ object Net {
         )
         android.util.Log.d("MyVPN", "free endpoint bytes=${text.length}")
         if (text.isBlank()) return emptyList()
-        return LinkParser.parseMany(text).also { android.util.Log.d("MyVPN", "free parsed=${it.size}") }
+        val result = LinkParser.parseManyReport(text)
+        android.util.Log.d("MyVPN", "free parsed=${result.imported} skipped=${result.skipped}")
+        return result.nodes
     }
 
     data class AndroidUpdate(val version: String, val url: String)

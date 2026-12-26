@@ -1132,11 +1132,12 @@ private fun UiSubscriptionScreen(revision: Int, refresh: () -> Unit, message: (S
         if (busy) return
         busy = true
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { Net.fetchSubscription(url.trim()) } }
-            result.onSuccess { list ->
-                Store.subscriptionURL = url.trim(); Store.replaceSubscription(list); MyVpnService.refreshNodeNameIfRunning(); refresh()
-                message(L.t("已更新 ${list.size} 个节点", "Updated ${list.size} nodes"))
-            }.onFailure { message(L.t("订阅更新失败：", "Subscription update failed: ") + (it.message ?: L.t("未知错误", "unknown error"))) }
+                val result = withContext(Dispatchers.IO) { runCatching { Net.fetchSubscriptionReport(url.trim()) } }
+                result.onSuccess { report ->
+                    val list = report.nodes
+                    Store.subscriptionURL = url.trim(); Store.replaceSubscription(list); MyVpnService.refreshNodeNameIfRunning(); refresh()
+                    message(L.t("成功导入 ${report.imported} 个，跳过 ${report.skipped} 条不支持的协议/策略组", "Imported ${report.imported}; skipped ${report.skipped} unsupported protocols/groups"))
+                }.onFailure { message(L.t("订阅更新失败：", "Subscription update failed: ") + (it.message ?: L.t("未知错误", "unknown error"))) }
             busy = false
         }
     }
@@ -1234,7 +1235,7 @@ private fun UiSubscriptionScreen(revision: Int, refresh: () -> Unit, message: (S
             Text(L.t("支持的格式", "SUPPORTED FORMATS"), color = UDim, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp)
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("VLESS", "VMess", "Trojan", "Shadowsocks", "Hysteria2", "Clash YAML").forEach { fmt ->
+            listOf("VLESS", "VMess", "Trojan", "Shadowsocks", "Hysteria2", "AnyTLS", "sing-box JSON", "Clash YAML").forEach { fmt ->
                     Box(
                         Modifier.height(24.dp).clip(RoundedCornerShape(999.dp)).background(Color(0x0AFFFFFF)).border(1.dp, Color(0x17B0E0D0), RoundedCornerShape(999.dp)).padding(horizontal = 9.dp),
                         contentAlignment = Alignment.Center,
