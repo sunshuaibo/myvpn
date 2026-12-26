@@ -1,0 +1,102 @@
+import { id } from '../../lib/validate.js';
+import { generateShareLink } from '../../lib/subscription.js';
+import { recordAudit } from '../audit/service.js';
+import { createNode, deleteNode, getNode, listFreeNodes, listNodes, nodeItem, updateNode } from './service.js';
+import { validateCreateNode, validateNodeQuery, validateUpdateNode } from './validation.js';
+import { getClientConfig } from '../client-config/routes.js';
+import { vpnOnlineCutoffIso } from '../../lib/online-status.js';
+
+export default async function nodeRoutes(app) {
+  app.addHook('preHandler', app.authenticate);
+
+  app.get('/', async (request) => {
+    const list = listNodes(app.db, validateNodeQuery(request.query), { admin: request.user.role === 'admin' });
+    const config = getClientConfig(app);
+    const cutoff = vpnOnlineCutoffIso(config);
+    const counts = new Map(app.db.prepare(`SELECT node_key, COUNT(*) AS count FROM client_devices
+      WHERE last_vpn_at >= ? AND node_key IS NOT NULL GROUP BY node_key`).all(cutoff)
+      .map((row) => [row.node_key, Number(row.count)]));
+    list.items = list.items.map((node) => ({ ...node, onlineDevices: counts.get(`${node.server}:${node.port}`) || 0 }));
+    return list;
+  });
+  app.get('/:id', { preHandler: [app.adminOnly] }, async (request) => ({ node: nodeItem(getNode(app.db, id(request.params.id))) }));
+
+  app.post('/', { preHandler: [app.adminOnly] }, async (request, reply) => {
+    const node = createNode(app.db, validateCreateNode(request.body));
+    recordAudit(app.db, { actor: request.user, action: 'node.create', targetType: 'node', targetId: node.id, ip: request.ip, detail: { name: node.name, protocol: node.protocol } });
+    reply.code(201).send({ node: nodeItem(node) });
+  });
+
+  app.patch('/:id', { preHandler: [app.adminOnly] }, async (request) => {
+    const nodeId = id(request.params.id);
+    const current = getNode(app.db, nodeId);
+    const body = request.body ?? {};
+    const node = updateNode(app.db, nodeId, validateUpdateNode(body, current.protocol));
+    const nodeKey = `${node.server}:${node.port}`;
+    if (body.enabled === false) {
+      const reason = String(body.disableReason ?? '').trim().slice(0, 1000) || '节点已停用，请切换其他节点';
+      const config = getClientConfig(app);
+      const cutoff = vpnOnlineCutoffIso(config);
+      const targets = app.db.prepare(`SELECT device_id FROM client_devices
+        WHERE node_key = ? AND last_vpn_at IS NOT NULL AND last_vpn_at >= ?`).all(nodeKey, cutoff);
+      for (const target of targets) {
+        app.db.prepare(`INSERT INTO system_notifications (device_id, node_id, node_key, title, body)
+          VALUES (?, ?, ?, ?, ?)`).run(target.device_id, nodeId, nodeKey, `节点已停用：${node.name}`, reason);
+      }
+    }
+    recordAudit(app.db, { actor: request.user, action: 'node.update', targetType: 'node', targetId: nodeId, ip: request.ip, detail: body });
+    return { node: nodeItem(node) };
+  });
+
+  app.delete('/:id', { preHandler: [app.adminOnly] }, async (request, reply) => {
+    const nodeId = id(request.params.id);
+    const node = deleteNode(app.db, nodeId);
+    recordAudit(app.db, { actor: request.user, action: 'node.delete', targetType: 'node', targetId: nodeId, ip: request.ip, detail: { name: node.name } });
+    reply.code(204).send();
+  });
+}
+
+/// 公开免费节点：无需登录，返回与普通订阅相同的 Base64 分享链接。
+function compareVersion(a, b) {
+  const left = String(a || '').split('.').map((value) => Number(value) || 0);
+  const right = String(b || '').split('.').map((value) => Number(value) || 0);
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const x = left[index] || 0; const y = right[index] || 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+function placeholderNode(requiredVersion) {
+  const name = `请升级到最新版${requiredVersion ? ' v' + requiredVersion : ''}`;
+  return `vless://00000000-0000-0000-0000-000000000000@127.0.0.1:1?encryption=none&security=none&type=tcp#${encodeURIComponent(name)}`;
+}
+
+export async function publicFreeNodesRoutes(app) {
+  app.get('/api/free-nodes', async (request, reply) => {
+    const config = getClientConfig(app);
+    const gate = config.freeNodesGate;
+    if (gate?.enabled) {
+      const platform = String(request.headers['x-app-platform'] || '').toLowerCase();
+      const version = String(request.headers['x-app-version'] || '');
+      const minimum = platform === 'android' ? gate.minAndroidVersion : platform === 'ios' ? gate.minIosVersion : '';
+      if (!version || !minimum || compareVersion(version, minimum) < 0) {
+        const shown = minimum || gate.minAndroidVersion || gate.minIosVersion || '';
+        reply.header('Content-Type', 'text/plain; charset=utf-8');
+        return Buffer.from(placeholderNode(shown), 'utf8').toString('base64');
+      }
+    }
+    const rows = listFreeNodes(app.db);
+    const links = rows.map((row) => {
+      if (row.share_link) return row.share_link;
+      let config = {};
+      try { config = JSON.parse(row.config_json); } catch { config = {}; }
+      return generateShareLink({
+        name: row.name, protocol: row.protocol, server: row.server,
+        port: Number(row.port), config,
+      });
+    }).filter(Boolean);
+    reply.header('Content-Type', 'text/plain; charset=utf-8');
+    return links.length ? Buffer.from(links.join('\n'), 'utf8').toString('base64') : '';
+  });
+}

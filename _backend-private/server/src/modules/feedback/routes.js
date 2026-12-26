@@ -5,6 +5,7 @@ import { AppError, badRequest } from '../../lib/errors.js';
 import { friendlyDeviceModel } from '../../lib/device-model.js';
 import { lookupIpLocation } from '../../lib/ip-location.js';
 import { createOssStorage, isOssConfigured, ossObjectKeyRegex, OSS_PUT_TTL_SECONDS } from '../../lib/oss.js';
+import { vpnOnlineCutoffIso } from '../../lib/online-status.js';
 import { getClientConfig } from '../client-config/routes.js';
 
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
@@ -1030,8 +1031,10 @@ export async function feedbackAdminRoutes(app) {
       row = db.prepare(`${threadBaseQuery(db)} WHERE t.id = ?`).get(id);
     }
     const messages = db.prepare('SELECT * FROM feedback_messages WHERE thread_id = ? ORDER BY id ASC').all(id).map((row) => messageItem(row, attachmentCtx));
-    const onlineTimeout = Number(getClientConfig(app).onlineTimeoutSeconds || 60);
+    const clientConfig = getClientConfig(app);
+    const onlineTimeout = Number(clientConfig.onlineTimeoutSeconds || 60);
     const onlineCutoff = new Date(Date.now() - onlineTimeout * 1000).toISOString();
+    const vpnCutoff = vpnOnlineCutoffIso(clientConfig);
     const device = db.prepare('SELECT * FROM client_devices WHERE device_id = ?').get(row.device_id);
     const logs = db.prepare(`SELECT * FROM crashes WHERE ip = ? OR device = ? ORDER BY id DESC LIMIT 50`).all(row.ip || '', device?.device_model || '').map((item) => ({
       id: Number(item.id), platform: item.platform, appVersion: item.app_version, device: friendlyDeviceModel(item.platform, item.device), osVersion: item.os_version,
@@ -1047,7 +1050,7 @@ export async function feedbackAdminRoutes(app) {
         deviceName: device.device_name || '', firstSeenAt: device.first_seen_at, lastSeenAt: device.last_seen_at, lastVpnAt: device.last_vpn_at,
         lastIp: device.last_ip || '', fingerprint: device.fingerprint || '', nodeKey: device.node_key || '', nodeName: device.node_name || '',
         softwareOnline: Boolean(device.last_app_at && device.last_app_at >= onlineCutoff),
-        vpnOnline: Boolean(device.last_vpn_at && device.last_vpn_at >= onlineCutoff),
+        vpnOnline: Boolean(device.last_vpn_at && device.last_vpn_at >= vpnCutoff),
       } : null,
       logs,
       envelopes: db.prepare('SELECT admin_key_id AS adminKeyId, ephemeral_key AS ephemeralKey, nonce, ciphertext FROM feedback_e2ee_envelopes WHERE thread_id = ? ORDER BY id ASC').all(id),
