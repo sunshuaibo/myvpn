@@ -407,35 +407,35 @@ class LinkParserTest {
         assertTrue(ssLink.contains("@ss.example.com:8388"))
     }
 
-    @Test fun trafficPendingMergeAndLeftoverPolicy() {
+    @Test fun trafficImmutableInflightAndDeltaPolicy() {
         val id1 = "11111111-1111-4111-8111-111111111111"
         val id2 = "22222222-2222-4222-8222-222222222222"
-        val id3 = "33333333-3333-4333-8333-333333333333"
-        val base = TrafficPending(id1, 100L, 200L, "a.example.com:443")
-        val merged = TrafficReporter.mergePending(base, 300L, 400L, "b.example.com:443", id2)
-        assertEquals("retry keeps same reportId", id1, merged.reportId)
-        assertEquals("upload accumulates", 400L, merged.uploadBytes)
-        assertEquals("download accumulates", 600L, merged.downloadBytes)
-        assertEquals("nodeKey follows current node", "b.example.com:443", merged.nodeKey)
+        val delta = TrafficPending(id1, 100L, 0L, "old.example.com:443")
+        val merged = TrafficReporter.mergeDelta(delta, 50L, 20L, "new.example.com:443", id2)
+        assertEquals("delta keeps its reportId", id1, merged.reportId)
+        assertEquals("delta upload accumulates", 150L, merged.uploadBytes)
+        assertEquals("delta download accumulates", 20L, merged.downloadBytes)
+        assertEquals("delta nodeKey is not overwritten by latest node", "old.example.com:443", merged.nodeKey)
 
-        val fresh = TrafficReporter.mergePending(null, 10L, 20L, "x".repeat(300), id2)
-        assertEquals("new pending gets provided new reportId", id2, fresh.reportId)
+        val fresh = TrafficReporter.mergeDelta(null, 10L, 20L, "x".repeat(300), id2)
+        assertEquals("new delta gets provided new reportId", id2, fresh.reportId)
         assertEquals(10L, fresh.uploadBytes)
         assertEquals(20L, fresh.downloadBytes)
         assertEquals(255, fresh.nodeKey?.length)
 
-        val clamped = TrafficReporter.mergePending(base, TrafficReporter.MAX_SINGLE_BYTES, TrafficReporter.MAX_SINGLE_BYTES, null)
+        val filled = TrafficReporter.mergeDelta(fresh.copy(nodeKey = null), 1L, 0L, "node.example.com:443", id1)
+        assertEquals("first nodeKey fills blank delta", "node.example.com:443", filled.nodeKey)
+        val clamped = TrafficReporter.mergeDelta(delta, TrafficReporter.MAX_SINGLE_BYTES, TrafficReporter.MAX_SINGLE_BYTES, null, id2)
         assertEquals(TrafficReporter.MAX_SINGLE_BYTES, clamped.uploadBytes)
         assertEquals(TrafficReporter.MAX_SINGLE_BYTES, clamped.downloadBytes)
-        assertEquals("blank nodeKey keeps previous", base.nodeKey, clamped.nodeKey)
+        assertEquals("blank new nodeKey keeps previous", delta.nodeKey, clamped.nodeKey)
 
-        val sent = base.copy(uploadBytes = 100L, downloadBytes = 200L)
-        val currentDuringFlight = base.copy(uploadBytes = 150L, downloadBytes = 260L)
-        val leftover = TrafficReporter.leftoverAfterSuccess(currentDuringFlight, sent, id3)
-        assertNotNull(leftover)
-        assertEquals("in-flight new bytes get new reportId", id3, leftover!!.reportId)
-        assertEquals(50L, leftover.uploadBytes)
-        assertEquals(60L, leftover.downloadBytes)
-        assertNull("nothing left => clear pending", TrafficReporter.leftoverAfterSuccess(sent, sent, id3))
+        // 201/200 duplicate/204 ignored 才终结 in-flight；其余状态必须原样重试
+        assertTrue(TrafficReporter.clearsInflight(201))
+        assertTrue(TrafficReporter.clearsInflight(200))
+        assertTrue(TrafficReporter.clearsInflight(204))
+        assertFalse(TrafficReporter.clearsInflight(503))
+        assertFalse(TrafficReporter.clearsInflight(400))
+        assertFalse(TrafficReporter.clearsInflight(-1))
     }
 }
