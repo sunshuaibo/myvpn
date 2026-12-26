@@ -1995,18 +1995,20 @@ async function fbwHydrateThreadCache(active) {
       const memory = state.feedback.textCache.get(key);
       if (memory && typeof memory.plaintext === 'string') {
         memory.updatedAt = Date.now(); state.feedback.textCache.delete(key); state.feedback.textCache.set(key, memory);
-        msg.body = memory.plaintext; msg._decrypted = true; msg._cacheHit = true; result.textHits += 1; continue;
+        msg.body = memory.plaintext; msg._decrypted = true; msg._cacheHit = true; result.textHits += 1;
+      } else {
+        let hit = false;
+        if (db) {
+          try {
+            const record = await fbwIdbRequest(db.transaction('texts', 'readonly').objectStore('texts').get(key));
+            if (record && typeof record.plaintext === 'string') {
+              msg.body = record.plaintext; msg._decrypted = true; msg._cacheHit = true; result.textHits += 1;
+              state.feedback.textCache.set(key, { ...record, updatedAt: Date.now() }); hit = true;
+            }
+          } catch (error) { console.warn('读取文本缓存失败', error?.message || error); }
+        }
+        if (!hit) result.textMisses += 1;
       }
-      if (db) {
-        try {
-          const record = await fbwIdbRequest(db.transaction('texts', 'readonly').objectStore('texts').get(key));
-          if (record && typeof record.plaintext === 'string') {
-            msg.body = record.plaintext; msg._decrypted = true; msg._cacheHit = true; result.textHits += 1;
-            state.feedback.textCache.set(key, { ...record, updatedAt: Date.now() }); continue;
-          }
-        } catch (error) { console.warn('读取文本缓存失败', error?.message || error); }
-      }
-      result.textMisses += 1;
     }
     if (msg.attachmentEncrypted) {
       const key = fbwAttachmentCacheKey(threadId, msg);
