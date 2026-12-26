@@ -21,6 +21,8 @@ import nodeRoutes, { observedNodeRoutes, publicFreeNodesRoutes } from './modules
 import { publicUsedNodeRoutes } from './modules/nodes/used-node.js';
 import nodeImportAdminRoutes from './modules/nodes/import-routes.js';
 import { startNodeImportScheduler } from './modules/nodes/import-service.js';
+import nodeHealthAdminRoutes from './modules/nodes/health-routes.js';
+import { startNodeHealthScheduler } from './modules/nodes/health.js';
 import subscriptionRoutes, { publicSubscriptionRoutes } from './modules/subscriptions/routes.js';
 import statsRoutes from './modules/stats/routes.js';
 import auditRoutes from './modules/audit/routes.js';
@@ -113,6 +115,7 @@ export async function buildApp(options = {}) {
   await scope.register(nodeRoutes, { prefix: '/api/nodes' });
     await scope.register(observedNodeRoutes, { prefix: '/api/admin/nodes' });
     await scope.register(nodeImportAdminRoutes, { prefix: '/api/admin/node-import-sources' });
+    await scope.register(nodeHealthAdminRoutes, { prefix: '/api/admin/nodes/health' });
     await scope.register(publicFreeNodesRoutes);
     await scope.register(subscriptionRoutes, { prefix: '/api/subscriptions' });
     await scope.register(statsRoutes, { prefix: '/api/stats' });
@@ -153,6 +156,10 @@ export async function buildApp(options = {}) {
   if (options.nodeImportScheduler !== false && options.config?.nodeImportScheduler !== false) {
     const stopImportScheduler = startNodeImportScheduler(app);
     app.addHook('onClose', async () => stopImportScheduler());
+  }
+  if (options.nodeHealthScheduler !== false && options.config?.nodeHealthScheduler !== false) {
+    const stopHealthScheduler = startNodeHealthScheduler(app);
+    app.addHook('onClose', async () => stopHealthScheduler());
   }
   return app;
 }

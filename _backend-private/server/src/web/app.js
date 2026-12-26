@@ -7,7 +7,7 @@ const API_ROOT = `${BASE_PATH}/api`;
 const state = {
   accessToken: localStorage.getItem('myvpn.accessToken'),
   refreshToken: localStorage.getItem('myvpn.refreshToken'),
-  user: null, view: 'overview', analyticsCategory: 'all', domainRules: [], domainCategories: [], users: [], nodes: [], subscriptions: [], patches: [], observedNodes: { items: [], summary: null, days: 30, includeIgnored: false }, importSources: [],
+  user: null, view: 'overview', analyticsCategory: 'all', domainRules: [], domainCategories: [], users: [], nodes: [], subscriptions: [], patches: [], observedNodes: { items: [], summary: null, days: 30, includeIgnored: false }, importSources: [], nodeHealth: { summary: null, config: null, running: false },
   tokens: {}, pages: { users: 1, nodes: 1, subscriptions: 1, patches: 1, audit: 1, analytics: 1, announcements: 1, 'client-config': 1, crashes: 1, 'device-list': 1, feedback: 1 },
 };
 let deviceRefreshTimer = null;
@@ -671,8 +671,38 @@ function openPasswordForm(user) {
   openModal({ title: '重置密码', subtitle: `${user.email} 的刷新会话将全部失效`, testid: 'user-password-form', submitText: '重置密码', body: '<label class="field"><span>新密码</span><input name="password" type="password" minlength="8" required autocomplete="new-password" data-testid="user-new-password"></label>', onSubmit: async (form) => { await api(`/users/${user.id}/password`, { method: 'POST', body: { password: form.get('password') } }); toast('密码已重置'); } });
 }
 
+function nodeHealthBadgeHtml(node) {
+  if (!node.isFree) return '<span class="chip health-badge unknown">不检测</span>';
+  if (node.autoDisabledByHealth) return '<span class="chip health-badge auto-off">已自动停用</span>';
+  if (node.healthStatus === 'healthy') return '<span class="chip health-badge healthy">正常</span>';
+  if (node.healthStatus === 'unhealthy') return '<span class="chip health-badge unhealthy">异常</span>';
+  if (node.healthStatus === 'skipped') return '<span class="chip health-badge skipped">跳过（UDP 未验证）</span>';
+  return '<span class="chip health-badge unknown">未探测</span>';
+}
+function nodeHealthCellHtml(node) {
+  const lines = [];
+  if (!node.isFree) lines.push('仅平台免费节点检测');
+  else {
+    if (node.healthCheckedAt) lines.push(`最近检测 ${esc(formatDate(node.healthCheckedAt))}${node.healthLatencyMs !== null && node.healthLatencyMs !== undefined ? ` · ${Number(node.healthLatencyMs)}ms` : ''}`);
+    if (Number(node.healthFailCount || 0) > 0) lines.push(`连续失败 ${Number(node.healthFailCount)} 次`);
+    if (node.healthLastError) lines.push(esc(node.healthLastError));
+    if (!node.healthCheckedAt && !node.healthLastError) lines.push('等待首次检测');
+  }
+  return `${nodeHealthBadgeHtml(node)}<div class="cell-sub health-cell-sub" data-testid="node-health-info-${node.id}">${lines.join('<br>')}</div>`;
+}
+async function loadNodeHealth() {
+  const box = $('#node-health-summary'); if (!box) return;
+  try {
+    const data = await api('/admin/nodes/health'); state.nodeHealth = { summary: data.summary, config: data.config, running: data.running, lastRunAt: data.lastRunAt };
+    const summary = data.summary || {}; const cfg = data.config || {};
+    box.innerHTML = `<span>共 <strong>${Number(summary.total || 0)}</strong> 个节点</span><span class="chip health-badge healthy">正常 ${Number(summary.healthy || 0)}</span><span class="chip health-badge unhealthy">异常 ${Number(summary.unhealthy || 0)}</span><span class="chip health-badge skipped">跳过 ${Number(summary.skipped || 0)}</span><span class="chip health-badge unknown">未探测 ${Number(summary.unknown || 0)}</span><span class="chip health-badge auto-off">健康自动停用 ${Number(summary.autoDisabled || 0)}</span>${data.lastRunAt ? `<span class="muted">最近检测 ${esc(formatDate(data.lastRunAt))}</span>` : ''}${data.running ? '<span class="chip">检测中…</span>' : ''}`;
+    const intervalInput = $('#node-health-config-form [name="nodeHealthCheckIntervalMinutes"]'); if (intervalInput) intervalInput.value = cfg.intervalMinutes ?? 30;
+    const thresholdInput = $('#node-health-config-form [name="nodeHealthFailThreshold"]'); if (thresholdInput) thresholdInput.value = cfg.failThreshold ?? 3;
+  } catch (error) { box.innerHTML = `<span class="muted">加载可用性检测状态失败：${esc(error.message)}</span>`; }
+}
+
 function nodeRowHtml(node) {
-  return `<tr data-row-key="${node.id}" data-testid="node-row-${node.id}"><td><div class="cell-title">${esc(node.name)}${node.isFree ? ' <span class="chip">平台免费</span>' : ''}</div><div class="cell-sub">${esc(node.remarks || node.shareLink || '')}</div></td><td><span class="chip">${esc(node.protocol)}</span></td><td><span class="mono">${esc(node.server)}:${node.port}</span></td><td>${node.sortOrder}</td><td>${node.onlineDevices ?? 0}</td><td>${statusBadge(node.enabled, '已启用', '已停用')}</td><td><div class="actions"><button class="button secondary small" data-action="node-edit" data-id="${node.id}" data-testid="node-edit-${node.id}">编辑</button><button class="button secondary small" data-action="node-toggle" data-id="${node.id}" data-testid="node-toggle-${node.id}">${node.enabled ? '停用' : '启用'}</button><button class="button ghost small" data-action="node-delete" data-id="${node.id}">删除</button></div></td></tr>`;
+  return `<tr data-row-key="${node.id}" data-testid="node-row-${node.id}"><td><div class="cell-title">${esc(node.name)}${node.isFree ? ' <span class="chip">平台免费</span>' : ''}</div><div class="cell-sub">${esc(node.remarks || node.shareLink || '')}</div></td><td><span class="chip">${esc(node.protocol)}</span></td><td><span class="mono">${esc(node.server)}:${node.port}</span></td><td>${node.sortOrder}</td><td>${node.onlineDevices ?? 0}</td><td>${nodeHealthCellHtml(node)}</td><td>${statusBadge(node.enabled, '已启用', '已停用')}</td><td><div class="actions"><button class="button secondary small" data-action="node-edit" data-id="${node.id}" data-testid="node-edit-${node.id}">编辑</button><button class="button secondary small" data-action="node-toggle" data-id="${node.id}" data-testid="node-toggle-${node.id}">${node.enabled ? '停用' : '启用'}</button><button class="button ghost small" data-action="node-delete" data-id="${node.id}">删除</button></div></td></tr>`;
 }
 
 async function loadNodes(options = {}) {
@@ -692,7 +722,7 @@ async function loadNodes(options = {}) {
     renderKeyedRows(body, rows, { diff: auto, emptyHtml: emptyRow(8, '没有匹配的节点') });
     pagination('#nodes-pagination', data.pagination, 'nodes');
     // 自动刷新只静默更新平台节点表（有变化才局部替换行）；不刷新「用户使用过的节点」，不重显 loading
-    if (!auto) { loadObservedNodes().catch(() => {}); loadNodeImportSources().catch(() => {}); }
+    if (!auto) { loadObservedNodes().catch(() => {}); loadNodeImportSources().catch(() => {}); loadNodeHealth().catch(() => {}); }
   } catch (error) {
     if (seq !== nodeReqSeq) return;
     if (auto) return;
@@ -1262,6 +1292,13 @@ $('#content').addEventListener('click', (event) => { const button = event.target
 for (const [selector, loader] of [['#user-filter', loadUsers], ['#node-filter', loadNodes], ['#patch-filter', loadPatches], ['#audit-filter', loadAudit], ['#analytics-filter', loadAnalytics]]) {
   $(selector).addEventListener('submit', (event) => { event.preventDefault(); loader().catch((error) => toast(error.message, 'error')); });
 }
+const nodeHealthConfigForm = $('#node-health-config-form'); if (nodeHealthConfigForm) nodeHealthConfigForm.addEventListener('submit', async (event) => {
+  event.preventDefault(); const form = new FormData(nodeHealthConfigForm);
+  try {
+    await api('/admin/client-config', { method: 'PUT', body: { nodeHealthCheckIntervalMinutes: Number(form.get('nodeHealthCheckIntervalMinutes')), nodeHealthFailThreshold: Number(form.get('nodeHealthFailThreshold')) } });
+    toast('可用性检测配置已保存'); await loadNodeHealth();
+  } catch (error) { toast(error.message, 'error'); }
+});
 for (const selector of ['#observed-days', '#observed-show-ignored']) {
   const element = $(selector); if (element) element.addEventListener('change', () => { loadObservedNodes().catch((error) => toast(error.message, 'error')); });
 }
@@ -1378,6 +1415,11 @@ $('#content').addEventListener('click', async (event) => {
     }
     if (action === 'node-create') return openNodeForm();
     if (action === 'node-edit') return openNodeForm(state.nodes.find((item) => item.id === itemId));
+    if (action === 'node-health-run') {
+      if (button.disabled) return; button.disabled = true;
+      try { const data = await api('/admin/nodes/health/run', { method: 'POST', body: {} }); const c = data.summary || {}; toast(`检测完成：正常 ${Number(c.healthy || 0)} · 异常 ${Number(c.unhealthy || 0)} · 跳过 ${Number(c.skipped || 0)} · 自动停用 ${Number(c.disabled || 0)} · 自动恢复 ${Number(c.restored || 0)}`); await Promise.all([loadNodes(), loadNodeHealth()]); } finally { button.disabled = false; }
+      return;
+    }
     if (action === 'node-import-create') return openNodeImportSourceForm();
     if (action === 'node-import-edit') return openNodeImportSourceForm((state.importSources || []).find((item) => Number(item.id) === itemId));
     if (action === 'refresh-node-import-sources') { await loadNodeImportSources({ forceLoading: true }); return; }

@@ -130,6 +130,11 @@ export function getClientConfig(app) {
   result.trafficReportIntervalSeconds = trafficIntervalRaw === undefined || !Number.isInteger(trafficInterval) || (trafficInterval !== 0 && (trafficInterval < 5 || trafficInterval > 300)) ? 15 : trafficInterval;
   const trafficEnabledRaw = values.get('traffic_report_enabled');
   result.trafficReportEnabled = result.trafficReportIntervalSeconds > 0 && (trafficEnabledRaw === undefined ? true : !(trafficEnabledRaw === '0' || trafficEnabledRaw === 'false'));
+  // 平台免费节点可用性检测调度配置：间隔默认30分钟（0=关闭，5-1440），连续失败阈值默认3（1-10）
+  const healthIntervalRaw = values.get('node_health_check_interval_minutes'); const healthInterval = Number(healthIntervalRaw ?? 30);
+  result.nodeHealthCheckIntervalMinutes = healthIntervalRaw === undefined || !Number.isInteger(healthInterval) || (healthInterval !== 0 && (healthInterval < 5 || healthInterval > 1440)) ? 30 : healthInterval;
+  const healthThresholdRaw = values.get('node_health_fail_threshold'); const healthThreshold = Number(healthThresholdRaw ?? 3);
+  result.nodeHealthFailThreshold = healthThresholdRaw === undefined || !Number.isInteger(healthThreshold) || healthThreshold < 1 || healthThreshold > 10 ? 3 : healthThreshold;
   return result;
 }
 
@@ -307,6 +312,16 @@ export default async function clientConfigRoutes(app) {
   if (body.trafficReportEnabled !== undefined) {
     if (typeof body.trafficReportEnabled !== 'boolean') throw badRequest('trafficReportEnabled 必须是布尔值');
     updates.push(['traffic_report_enabled', body.trafficReportEnabled ? '1' : '0']);
+  }
+  if (body.nodeHealthCheckIntervalMinutes !== undefined) {
+    const value = body.nodeHealthCheckIntervalMinutes;
+    if (typeof value !== 'number' || !Number.isInteger(value) || (value !== 0 && (value < 5 || value > 1440))) throw badRequest('nodeHealthCheckIntervalMinutes 必须为 0（关闭）或 5-1440 的整数分钟');
+    updates.push(['node_health_check_interval_minutes', String(value)]);
+  }
+  if (body.nodeHealthFailThreshold !== undefined) {
+    const value = body.nodeHealthFailThreshold;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 10) throw badRequest('nodeHealthFailThreshold 必须是 1-10 的整数');
+    updates.push(['node_health_fail_threshold', String(value)]);
   }
   if (!updates.length) throw badRequest('没有待更新的配置');
     const now = new Date().toISOString();

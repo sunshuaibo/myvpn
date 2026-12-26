@@ -311,3 +311,6 @@
 
 /* 概览：今日累计流量卡同时展示设备心跳流量与域名流量，两行说明避免口径混淆 */
 .stat-note-line{display:block;line-height:1.55}.stat-note-line+.stat-note-line{margin-top:4px;color:#8290a3}.stat-note-line strong{color:#aab6c8;font-weight:650}
+
+/* 节点可用性检测徽标 */
+.health-badge{white-space:nowrap}.health-badge.healthy{background:#55d6c218;color:#66dbc7}.health-badge.unhealthy{background:#fb718518;color:#fb8da0}.health-badge.skipped{background:#f7bd6218;color:#f7bd62}.health-badge.unknown{background:#28303d;color:#9aa6b8}.health-badge.auto-off{background:#fb718526;color:#ff9aab}.health-cell-sub{white-space:normal!important;max-width:300px!important;line-height:1.6}

@@ -110,12 +110,14 @@ export async function refreshNodeImportSource(app, sourceId, { fetchImpl = globa
         if (existing) {
           const nextName = existing.name_customized ? existing.name : item.name;
           const returning = existing.auto_disabled === 1 || existing.import_state === 'missing';
-          const nextEnabled = returning ? 1 : Number(existing.enabled);
+          // 健康检测自动停用的节点必须保持 disabled，直到下一次健康检测成功恢复；import 重现/更新不得覆盖健康停用状态
+          const healthBlocked = Number(existing.auto_disabled_by_health || 0) === 1;
+          const nextEnabled = healthBlocked ? 0 : (returning ? 1 : Number(existing.enabled));
           const paramsChanged = existing.protocol !== item.protocol || existing.server !== item.server || existing.port !== item.port || existing.config_json !== configJson || (existing.share_link || null) !== link;
           const nameChanged = nextName !== existing.name; const stateChanged = existing.import_state !== 'active' || existing.auto_disabled !== 0 || existing.import_missing_at !== null; const enableChanged = nextEnabled !== Number(existing.enabled);
           if (paramsChanged || nameChanged || stateChanged || enableChanged || Number(existing.is_free) !== 1) {
             db.prepare(`UPDATE nodes SET name = ?, config_json = ?, share_link = ?, enabled = ?, is_free = 1, import_state = 'active', auto_disabled = 0, import_missing_at = NULL, updated_at = ? WHERE id = ?`).run(nextName, configJson, link, nextEnabled, doneIso, existing.id);
-            if (returning) counts.reEnabled += 1; else counts.updated += 1;
+            if (returning && nextEnabled === 1) counts.reEnabled += 1; else counts.updated += 1;
           } else counts.unchanged += 1;
           seen.add(Number(existing.id));
         } else {

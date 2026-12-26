@@ -68,6 +68,11 @@ export default async function nodeRoutes(app) {
       }
       node = getNode(app.db, nodeId);
     }
+    // 管理员显式提交启用/停用即接管该节点：清除健康自动停用标志，后续健康检测不会擅自重新启用管理员手动停用的节点
+    if (hasNodeFields && body.enabled !== undefined) {
+      app.db.prepare('UPDATE nodes SET auto_disabled_by_health = 0 WHERE id = ?').run(nodeId);
+      node = getNode(app.db, nodeId);
+    }
     const nodeKey = `${node.server}:${node.port}`;
     if (body.enabled === false) {
       const reason = String(body.disableReason ?? '').trim().slice(0, 1000) || '节点已停用，请切换其他节点';
