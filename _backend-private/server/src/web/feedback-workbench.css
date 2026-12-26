@@ -249,3 +249,23 @@
 .fbw-lifecycle-btn:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .fbw-lifecycle-hint{margin-top:7px;color:#8b99ad;font-size:9.5px;line-height:1.55}
 .fbw-lifecycle[data-closed="1"]{border-color:rgba(57,191,149,.28);background:linear-gradient(180deg,rgba(57,191,149,.10),rgba(13,20,30,.25))}
+
+/* 域名分类 / 访问排行 */
+.domain-cat-badge{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:99px;font-size:10px;font-weight:700;letter-spacing:.2px;white-space:nowrap;color:var(--cat-color,#94a3b8);background:rgba(148,163,184,.08);border:1px solid var(--cat-color,#94a3b8);line-height:1.35}
+.domain-cat-badge i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--cat-color,#94a3b8);flex:0 0 auto}
+.domain-category-chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.domain-chip{display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:99px;border:1px solid rgba(148,163,184,.22);background:#151d2b;color:#aeb9cb;font-size:11px;font-weight:700;font-family:inherit;cursor:pointer;transition:all .15s}
+.domain-chip:hover{border-color:var(--cat-color,#94a3b8);color:#e8eef8}
+.domain-chip.active{border-color:var(--cat-color,#94a3b8);background:rgba(148,163,184,.14);color:#fff;box-shadow:0 0 0 1px color-mix(in srgb,var(--cat-color,#94a3b8) 35%,transparent)}
+.domain-chip .dot{width:7px;height:7px;border-radius:50%;background:var(--cat-color,#94a3b8);display:inline-block}
+.domain-chip .count{min-width:18px;padding:1px 5px;border-radius:99px;background:rgba(255,255,255,.07);color:#cbd5e1;font-size:10px;text-align:center}
+.domain-rule-form{padding:0 0 16px;align-items:center}
+.domain-rule-form input[name="pattern"]{width:340px}
+.domain-rule-form input[name="label"]{width:190px}
+.domain-rule-form input[name="code"]{width:220px}
+.domain-rule-form input[name="name"]{width:220px}
+.domain-rule-form input[name="color"]{width:110px}
+.domain-rule-form .check-label{white-space:nowrap;font-size:11px}
+.domain-rule-form .button{white-space:nowrap}
+.domain-cat-input{width:150px!important;padding:6px 8px!important;font-size:11px!important;border-radius:7px!important}
+.domain-cat-color-input{width:86px!important;padding:6px 8px!important;font-family:ui-monospace,monospace!important;font-size:11px!important;border-radius:7px!important}

@@ -7,14 +7,14 @@ const API_ROOT = `${BASE_PATH}/api`;
 const state = {
   accessToken: localStorage.getItem('myvpn.accessToken'),
   refreshToken: localStorage.getItem('myvpn.refreshToken'),
-  user: null, view: 'overview', users: [], nodes: [], subscriptions: [], patches: [],
+  user: null, view: 'overview', analyticsCategory: 'all', domainRules: [], domainCategories: [], users: [], nodes: [], subscriptions: [], patches: [],
   tokens: {}, pages: { users: 1, nodes: 1, subscriptions: 1, patches: 1, audit: 1, analytics: 1, announcements: 1, 'client-config': 1, crashes: 1, 'device-list': 1, feedback: 1 },
 };
 let deviceRefreshTimer = null;
 let nodeRefreshTimer = null;
 let deviceListTimer = null;
 let feedbackTypingTimer = null;
-const titles = { overview: ['DASHBOARD', '概览'], 'device-list': ['DEVICES', '设备列表'], devices: ['DEVICES', '设备在线'], users: ['IDENTITIES', '用户管理'], nodes: ['INFRASTRUCTURE', '节点管理'], subscriptions: ['ACCESS', '订阅管理'], patches: ['DISTRIBUTION', '补丁通道'], audit: ['TRACEABILITY', '审计日志'], analytics: ['INSIGHTS', '网站排行'], announcements: ['BROADCAST', '公告通知'], 'client-config': ['CLIENT', '客户端配置'], downloads: ['DISTRIBUTION', '软件下载'], crashes: ['DIAGNOSTICS', '诊断日志'], feedback: ['SUPPORT', '问题反馈'] };
+const titles = { overview: ['DASHBOARD', '概览'], 'device-list': ['DEVICES', '设备列表'], devices: ['DEVICES', '设备在线'], users: ['IDENTITIES', '用户管理'], nodes: ['INFRASTRUCTURE', '节点管理'], subscriptions: ['ACCESS', '订阅管理'], patches: ['DISTRIBUTION', '补丁通道'], audit: ['TRACEABILITY', '审计日志'], analytics: ['INSIGHTS', '访问排行'], announcements: ['BROADCAST', '公告通知'], 'client-config': ['CLIENT', '客户端配置'], downloads: ['DISTRIBUTION', '软件下载'], crashes: ['DIAGNOSTICS', '诊断日志'], feedback: ['SUPPORT', '问题反馈'], 'domain-categories': ['CLASSIFY', '域名分类'] };
 
 function saveSession(payload) {
   state.accessToken = payload.accessToken;
@@ -112,6 +112,19 @@ function deviceStatusCell(online, onlineLabel, offlineAt, source, estimated) {
   return `<span class="chip" style="white-space:nowrap">离线 · 最后 ${esc(clockAt)}</span><div class="cell-sub" title="${esc(tip)}">${esc(shortSource || '离线')}</div>`;
 }
 
+function domainDisplayHost(hostValue) {
+  const host = String(hostValue || '');
+  if (host === 'ip:legacy') return '旧版未识别域名流量';
+  if (host.startsWith('ip:')) return `IP ${host.slice(3)}`;
+  return host;
+}
+
+function domainCategoryBadge(row) {
+  const name = row.categoryDisplayName || row.categoryName || row.category || '未分类';
+  const color = /^#[0-9a-f]{6}$/i.test(String(row.categoryColor || '')) ? row.categoryColor : '#94a3b8';
+  return `<span class="domain-cat-badge" style="--cat-color:${esc(color)}" title="域名分类：${esc(name)}"><i></i>${esc(name)}</span>`;
+}
+
 function formatBytes(value) {
   const bytes = Number(value || 0);
   if (!bytes) return '0 B';
@@ -143,7 +156,7 @@ function showShell() {
   $('#user-email').title = state.user.email;
   $('#user-role').textContent = state.user.role === 'admin' ? '管理员' : '普通用户';
   $('#user-avatar').textContent = state.user.email.charAt(0).toUpperCase();
-  const allowed = state.user.role === 'admin' ? ['overview', 'users', 'nodes', 'subscriptions', 'patches', 'audit', 'analytics', 'announcements', 'client-config', 'crashes', 'devices', 'downloads', 'device-list', 'feedback'] : ['subscriptions'];
+const allowed = state.user.role === 'admin' ? ['overview', 'users', 'nodes', 'subscriptions', 'patches', 'audit', 'analytics', 'announcements', 'client-config', 'crashes', 'devices', 'downloads', 'device-list', 'feedback', 'domain-categories'] : ['subscriptions'];
   $$('.nav-item').forEach((button) => { button.hidden = !allowed.includes(button.dataset.view); });
   navigate(allowed.includes(state.view) ? state.view : allowed[0]);
 }
@@ -154,7 +167,7 @@ async function navigate(view) {
   $$('.view').forEach((section) => { section.hidden = section.id !== `view-${view}`; });
   $$('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
   $('#page-eyebrow').textContent = titles[view][0]; $('#page-title').textContent = titles[view][1];
-  const loaders = { overview: loadOverview, 'device-list': loadDeviceList, devices: loadDevices, users: loadUsers, nodes: loadNodes, subscriptions: loadSubscriptions, patches: loadPatches, audit: loadAudit, analytics: loadAnalytics, announcements: loadAnnouncements, 'client-config': loadClientConfig, downloads: loadDownloads, crashes: loadCrashes, feedback: loadFeedback };
+const loaders = { overview: loadOverview, 'device-list': loadDeviceList, devices: loadDevices, users: loadUsers, nodes: loadNodes, subscriptions: loadSubscriptions, patches: loadPatches, audit: loadAudit, analytics: loadAnalytics, announcements: loadAnnouncements, 'client-config': loadClientConfig, downloads: loadDownloads, crashes: loadCrashes, feedback: loadFeedback, 'domain-categories': loadDomainCategories };
   try { await loaders[view](); } catch (error) { toast(error.message, 'error'); }
   if (deviceRefreshTimer) { clearInterval(deviceRefreshTimer); deviceRefreshTimer = null; }
   if (nodeRefreshTimer) { clearInterval(nodeRefreshTimer); nodeRefreshTimer = null; }
@@ -228,14 +241,14 @@ async function loadOverview() {
 function renderSiteRanking(items) {
   const body = $('#site-ranking-body');
   if (!body) return;
-  if (!items.length) { body.innerHTML = emptyRow(4, '今日暂无网站访问记录'); return; }
+  if (!items.length) { body.innerHTML = emptyRow(5, '今日暂无访问记录'); return; }
   body.innerHTML = items.map((row, index) => {
     const host = String(row.host || '');
     const isIp = host.startsWith('ip:');
-    const display = host === 'ip:legacy' ? '旧版未识别域名流量' : isIp ? `IP ${host.slice(3)}` : host;
+    const display = domainDisplayHost(host);
     const letter = isIp ? 'IP' : host.slice(0, 1).toUpperCase();
     const icon = isIp ? '' : `<img class="site-favicon" data-host="${esc(host)}" src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64" alt="" loading="lazy">`;
-    return `<tr><td class="mono">#${index + 1}</td><td><div class="site-cell"><span class="site-icon">${esc(letter)}${icon}</span><span class="site-name">${esc(display)}</span></div></td><td>${Number(row.requests || 0).toLocaleString()}</td><td><div>${formatBytes(row.upload || 0)} ↑ · ${formatBytes(row.download || 0)} ↓</div></td></tr>`;
+    return `<tr data-ranking-host="${esc(host)}"><td class="mono">#${index + 1}</td><td><div class="site-cell"><span class="site-icon">${esc(letter)}${icon}</span><span class="site-name">${esc(display)}</span></div></td><td>${domainCategoryBadge(row)}</td><td>${Number(row.requests || 0).toLocaleString()}</td><td><div>${formatBytes(row.upload || 0)} ↑ · ${formatBytes(row.download || 0)} ↓</div></td></tr>`;
   }).join('');
   $$('#site-ranking-body img.site-favicon').forEach((img) => img.addEventListener('error', () => {
     if (!img.dataset.tried) {
@@ -671,23 +684,138 @@ async function loadAnnouncements() {
   } catch (error) { $('#announcements-body').innerHTML = emptyRow(6, error.message); throw error; }
 }
 
+const DOMAIN_CATEGORY_CHIP_LABELS = { web: '网站', app: '软件', system: '系统', stun: 'STUN', unknown: '未分类' };
+
 async function loadAnalytics() {
-  $('#analytics-body').innerHTML = loadingRow(5);
+  $('#analytics-body').innerHTML = loadingRow(6);
   try {
     const query = new URLSearchParams(new FormData($('#analytics-filter')));
     for (const [key, value] of [...query]) if (!value) query.delete(key);
+    if (state.analyticsCategory && state.analyticsCategory !== 'all') query.set('category', state.analyticsCategory); else query.delete('category');
     query.set('limit', '200');
     const data = await api(`/analytics/domains?${query}`);
     const sort = $('#analytics-filter').elements.sort.value;
     const items = [...data.items].sort((a, b) => (Number(b[sort]) || 0) - (Number(a[sort]) || 0));
+    const summary = Array.isArray(data.categorySummary) ? data.categorySummary : [];
+    const activeCategory = state.analyticsCategory || 'all';
+    const totalDomains = summary.reduce((sum, item) => sum + Number(item.domainCount || 0), 0);
+    const chips = [
+      { category: 'all', label: '全部', title: '全部访问', color: '#94a3b8', domainCount: totalDomains },
+      ...summary.map((item) => ({ ...item, label: DOMAIN_CATEGORY_CHIP_LABELS[item.category] || item.name || item.category, title: item.name || item.category })),
+    ];
+    const chipsElement = $('#analytics-category-chips');
+    if (chipsElement) {
+      chipsElement.innerHTML = chips.map((chip) => `<button type="button" class="domain-chip${chip.category === activeCategory ? ' active' : ''}" data-analytics-category="${esc(chip.category)}" data-testid="analytics-chip-${esc(chip.category)}" title="${esc(chip.title || chip.label)}：${Number(chip.domainCount || 0)} 个主域名" style="--cat-color:${esc(/^#[0-9a-f]{6}$/i.test(chip.color || '') ? chip.color : '#94a3b8')}"><span class="dot"></span><span>${esc(chip.label)}</span><span class="count">${Number(chip.domainCount || 0)}</span></button>`).join('');
+      chipsElement.onclick = (event) => {
+        const button = event.target.closest('[data-analytics-category]');
+        if (!button) return;
+        state.analyticsCategory = button.dataset.analyticsCategory || 'all';
+        loadAnalytics().catch((error) => toast(error.message, 'error'));
+      };
+    }
+    const activeName = activeCategory === 'all' ? '全部访问' : (summary.find((item) => item.category === activeCategory)?.name || activeCategory);
     $('#analytics-cards').innerHTML = [
-      ['连接次数', Number(data.total.requests).toLocaleString('zh-CN'), '所选日期范围', '⇅'],
-      ['下行流量', formatBytes(data.total.download), '全部网站', '↓'],
-      ['上行流量', formatBytes(data.total.upload), '全部网站', '↑'],
-      ['网站数量', items.length, '有记录的域名', '▤'],
+      ['连接次数', Number(data.total.requests).toLocaleString('zh-CN'), `${activeName} · 所选日期范围`, '⇅'],
+      ['下行流量', formatBytes(data.total.download), activeName, '↓'],
+      ['上行流量', formatBytes(data.total.upload), activeName, '↑'],
+      ['域名数量', items.length, '当前筛选有记录的主域名', '▤'],
     ].map(([label, value, note, icon]) => `<article class="stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-note">${note}</div></article>`).join('');
-    $('#analytics-body').innerHTML = items.length ? items.map((row, index) => `<tr><td class="mono">#${index + 1}</td><td><div class="cell-title">${esc(row.host)}</div></td><td>${Number(row.requests).toLocaleString('zh-CN')}</td><td>${formatBytes(row.upload)}</td><td>${formatBytes(row.download)}</td></tr>`).join('') : emptyRow(5, '暂无网站流量数据');
-  } catch (error) { $('#analytics-body').innerHTML = emptyRow(5, error.message); throw error; }
+    $('#analytics-body').innerHTML = items.length ? items.map((row, index) => `<tr data-analytics-host="${esc(row.host)}" data-category="${esc(row.category || '')}"><td class="mono">#${index + 1}</td><td><div class="cell-title">${esc(domainDisplayHost(row.host))}</div></td><td>${domainCategoryBadge(row)}</td><td>${Number(row.requests).toLocaleString('zh-CN')}</td><td>${formatBytes(row.upload)}</td><td>${formatBytes(row.download)}</td></tr>`).join('') : emptyRow(6, activeCategory === 'all' ? '暂无访问流量数据' : '当前分类暂无访问流量数据');
+  } catch (error) { $('#analytics-body').innerHTML = emptyRow(6, error.message); throw error; }
+}
+
+async function loadDomainCategories() {
+  const rulesBody = $('#domain-rules-body');
+  if (!rulesBody) return;
+  rulesBody.innerHTML = loadingRow(7);
+  try {
+    const [rulesData, categoriesData] = await Promise.all([api('/analytics/domain-rules'), api('/analytics/domain-categories')]);
+    state.domainRules = rulesData.items || [];
+    state.domainCategories = categoriesData.items || [];
+    const categoryOptions = state.domainCategories.map((category) => `<option value="${esc(category.code)}">${esc(category.name)}（${esc(category.code)}）</option>`).join('');
+    const categorySelect = $('#domain-rule-category');
+    if (categorySelect) {
+      const previous = categorySelect.value;
+      categorySelect.innerHTML = categoryOptions;
+      if (previous && [...categorySelect.options].some((option) => option.value === previous)) categorySelect.value = previous;
+    }
+    rulesBody.innerHTML = state.domainRules.length ? state.domainRules.map((rule) => `<tr data-rule-id="${rule.id}"><td><span class="mono">${esc(rule.pattern)}</span></td><td>${rule.matchType === 'exact' ? '精确' : '后缀'}</td><td>${domainCategoryBadge({ categoryDisplayName: rule.label ? `${rule.categoryName} · ${rule.label}` : rule.categoryName, categoryColor: rule.categoryColor })}</td><td>${esc(rule.label || '—')}</td><td><span class="chip">${rule.enabled ? '启用' : '停用'}</span></td><td>${formatDate(rule.updatedAt)}</td><td class="align-right"><button class="button secondary small" type="button" data-domain-action="rule-edit" data-id="${rule.id}">编辑</button><button class="button ghost small" type="button" data-domain-action="rule-delete" data-id="${rule.id}">删除</button></td></tr>`).join('') : emptyRow(7, '暂无分类规则');
+    const categoriesBody = $('#domain-categories-body');
+    if (categoriesBody) {
+      categoriesBody.innerHTML = state.domainCategories.map((category) => `<tr data-category-code="${esc(category.code)}"><td class="mono">${esc(category.code)}</td><td><input class="domain-cat-input" data-cat-field="name" value="${esc(category.name)}" maxlength="40" aria-label="分类名称 ${esc(category.code)}"></td><td><input class="domain-cat-color-input" data-cat-field="color" value="${esc(category.color)}" pattern="^#[0-9a-fA-F]{6}$" maxlength="7" aria-label="分类颜色 ${esc(category.code)}"></td><td>${category.builtin ? '<span class="chip">内置</span>' : '<span class="chip">自定义</span>'}<div class="cell-sub">${Number(category.ruleCount || 0)} 条规则</div></td><td class="align-right"><button class="button secondary small" type="button" data-domain-action="category-save" data-code="${esc(category.code)}">保存</button>${category.builtin ? '' : `<button class="button ghost small" type="button" data-domain-action="category-delete" data-code="${esc(category.code)}">删除</button>`}</td></tr>`).join('');
+    }
+    const ruleForm = $('#domain-rule-form');
+    const resetRuleForm = () => {
+      const idInput = $('#domain-rule-id'); if (idInput) idInput.value = '';
+      const submit = $('#domain-rule-submit'); if (submit) submit.textContent = '添加规则';
+      const cancel = $('#domain-rule-cancel'); if (cancel) cancel.hidden = true;
+    };
+    if (ruleForm) {
+      ruleForm.onsubmit = async (event) => {
+        event.preventDefault();
+        const data = new FormData(ruleForm);
+        const ruleId = String(data.get('id') || '').trim();
+        const payload = {
+          pattern: String(data.get('pattern') || ''), matchType: String(data.get('matchType') || 'suffix'),
+          category: String(data.get('category') || ''), label: String(data.get('label') || ''),
+          enabled: ruleForm.querySelector('[name="enabled"]')?.checked === true,
+        };
+        try {
+          if (ruleId) { await api(`/analytics/domain-rules/${encodeURIComponent(ruleId)}`, { method: 'PATCH', body: payload }); toast('规则已更新'); }
+          else { await api('/analytics/domain-rules', { method: 'POST', body: payload }); toast('规则已添加'); }
+          ruleForm.reset(); resetRuleForm(); await loadDomainCategories();
+        } catch (error) { toast(error.message, 'error'); }
+      };
+      const cancel = $('#domain-rule-cancel');
+      if (cancel) cancel.onclick = () => { ruleForm.reset(); resetRuleForm(); };
+    }
+    const categoryForm = $('#domain-category-form');
+    if (categoryForm) {
+      categoryForm.onsubmit = async (event) => {
+        event.preventDefault();
+        const data = new FormData(categoryForm);
+        try {
+          await api('/analytics/domain-categories', { method: 'POST', body: { code: String(data.get('code') || ''), name: String(data.get('name') || ''), color: String(data.get('color') || '') } });
+          toast('分类已新增'); categoryForm.reset(); const colorInput = categoryForm.querySelector('[name="color"]'); if (colorInput) colorInput.value = '#a78bfa';
+          await loadDomainCategories();
+        } catch (error) { toast(error.message, 'error'); }
+      };
+    }
+    rulesBody.onclick = async (event) => {
+      const button = event.target.closest('[data-domain-action]'); if (!button) return;
+      const action = button.dataset.domainAction; const ruleId = Number(button.dataset.id);
+      try {
+        if (action === 'rule-edit') {
+          const rule = state.domainRules.find((item) => item.id === ruleId); if (!rule) return;
+          $('#domain-rule-id').value = String(rule.id); $('#domain-rule-pattern').value = rule.pattern;
+          $('#domain-rule-matchType').value = rule.matchType; $('#domain-rule-category').value = rule.category;
+          $('#domain-rule-label').value = rule.label || ''; $('#domain-rule-enabled').checked = rule.enabled;
+          $('#domain-rule-submit').textContent = '保存修改'; $('#domain-rule-cancel').hidden = false;
+          ruleForm?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else if (action === 'rule-delete') {
+          const rule = state.domainRules.find((item) => item.id === ruleId); if (!rule) return;
+          if (!await confirmAction('删除分类规则', `确认删除规则「${rule.pattern}」（${rule.matchType === 'exact' ? '精确' : '后缀'}）？删除后相关域名会按剩余规则重新分类。`, '删除')) return;
+          await api(`/analytics/domain-rules/${rule.id}`, { method: 'DELETE' }); toast('规则已删除'); await loadDomainCategories();
+        }
+      } catch (error) { toast(error.message, 'error'); }
+    };
+    const categoriesBodyHandler = $('#domain-categories-body');
+    if (categoriesBodyHandler) categoriesBodyHandler.onclick = async (event) => {
+      const button = event.target.closest('[data-domain-action]'); if (!button) return;
+      const action = button.dataset.domainAction; const code = button.dataset.code;
+      try {
+        if (action === 'category-save') {
+          const row = button.closest('tr');
+          const name = row.querySelector('[data-cat-field="name"]').value; const color = row.querySelector('[data-cat-field="color"]').value;
+          await api(`/analytics/domain-categories/${encodeURIComponent(code)}`, { method: 'PATCH', body: { name, color } });
+          toast('分类已保存'); await loadDomainCategories();
+        } else if (action === 'category-delete') {
+          if (!await confirmAction('删除分类', `确认删除自定义分类「${code}」？仅未被任何规则引用的自定义分类可删除。`, '删除')) return;
+          await api(`/analytics/domain-categories/${encodeURIComponent(code)}`, { method: 'DELETE' }); toast('分类已删除'); await loadDomainCategories();
+        }
+      } catch (error) { toast(error.message, 'error'); }
+    };
+  } catch (error) { rulesBody.innerHTML = emptyRow(7, error.message); throw error; }
 }
 
 function humanLogMessage(row) {
