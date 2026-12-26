@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -291,6 +292,7 @@ private fun fbServerError(text: String, fallback: String): String {
         text.contains("仅支持图片") || text.contains("仅接受图片") -> "New feedback only supports one image attachment"
         text.contains("权限") || text.contains("未开启") || text.contains("未开放") -> "Support hasn't enabled this attachment type"
         text.contains("尚未上传") || text.contains("失效") || text.contains("过期") -> "This attachment upload has expired. Please upload it again"
+        text.contains("已结束") || text.contains("已关闭") || text.contains("会话关闭") || text.contains("closed", ignoreCase = true) -> "This conversation has ended. Start a new feedback if you have another question."
         text.contains("无效") -> "The request was rejected by the server"
         else -> "The server couldn't complete the request. Please try again later."
     }
@@ -333,6 +335,10 @@ private fun fbShortError(raw: String): String {
 /** 附件地址兼容：OSS 直传后服务端返回短时签名 GET 的绝对 URL；历史本地附件仍是 /api/feedback/attachments/… 相对路径。 */
 private fun fbAttachmentUrl(url: String): String =
     if (url.startsWith("http://") || url.startsWith("https://")) url else Net.BACKEND + url
+
+/** 已结束会话的统一提示文案（顶部/会话内提示、发送拦截、工具点击提示复用同一句）。 */
+private fun fbClosedMessage(): String =
+    L.t("会话已结束，如有新问题请新建反馈", "This conversation has ended. Start a new feedback if you have another question.")
 
 /** 上传链路网络异常 → 可读原因（不带「上传失败：」前缀，由调用方拼接）。 */
 private fun fbUploadNetReason(e: Throwable): String = when (e) {
@@ -404,7 +410,12 @@ private data class FbThread(
     val fileMaxMB: Int, val videoMaxMB: Int,
     val lastMessage: String, val unreadAdmin: Int, val updatedAt: String, val encryptionMode: String,
     val appVersion: String = "", val lastError: String = "", val nodeName: String = "",
-)
+    /** 后台结束/重开元数据（task-11 契约）：closedAt/closedBy/closeReason；重开后清空。 */
+    val closedAt: String = "", val closedBy: Int? = null, val closeReason: String = "",
+) {
+    /** 后台「会话已结束」状态（thread.status = "closed"）：只读，不可发送/回复/上传附件。 */
+    val isClosed: Boolean get() = status.trim().equals("closed", ignoreCase = true)
+}
 data class FbMessage(
     val id: Int, val sender: String, val body: String, val attachmentUrl: String,
     val attachmentName: String, val attachmentType: String, val createdAt: String, val userReadAt: String?,
@@ -427,6 +438,9 @@ private data class FbUploadTicket(val objectKey: String, val uploadUrl: String, 
 
 /** 附件上传链路的可读失败（presign 被拒 / OSS PUT 失败 / 网络异常），message 已是当前界面语言的完整句子。 */
 private class FbUploadException(message: String) : Exception(message)
+
+/** 服务端以 HTTP 409 / error.code=THREAD_CLOSED 拒绝写入（发送消息、presign、开启 E2EE 等）：会话已结束。 */
+private class FbThreadClosedException(val serverMessage: String) : Exception(serverMessage)
 
 private object FeedbackApi {
     private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build()
@@ -464,7 +478,9 @@ private object FeedbackApi {
         val text = response.use { it.body?.string() ?: "{}" }
         if (!response.isSuccessful) {
             val fallback = L.t("服务端拒绝了上传请求（${response.code}）", "The server rejected the upload (${response.code})")
-            throw FbUploadException(L.t("上传失败：", "Upload failed: ") + errorMessage(text, fallback))
+            val msg = errorMessage(text, fallback)
+            if (response.code == 409 || runCatching { JSONObject(text).optJSONObject("error")?.optString("code") }.getOrNull() == "THREAD_CLOSED") throw FbThreadClosedException(msg)
+            throw FbUploadException(L.t("上传失败：", "Upload failed: ") + msg)
         }
         val root = runCatching { JSONObject(text) }.getOrNull()
         val objectKey = root?.optString("objectKey").orEmpty()
@@ -593,7 +609,10 @@ private object FeedbackApi {
     }
     private fun serverMessage(response: Response, fallback: String): String {
         val text = runCatching { response.body?.string() }.getOrNull().orEmpty()
-        return errorMessage(text, "$fallback（${response.code}）")
+        val msg = errorMessage(text, "$fallback（${response.code}）")
+        // task-11：关闭后写操作统一 HTTP 409 + error.code=THREAD_CLOSED → 交给 UI 切换为已结束只读，而不是普通发送失败
+        if (response.code == 409 || runCatching { JSONObject(text).optJSONObject("error")?.optString("code") }.getOrNull() == "THREAD_CLOSED") throw FbThreadClosedException(msg)
+        return msg
     }
     /** 后端既可能返回 {message}，也可能返回 {error:{message}}；两种都取到可读原因。 */
     private fun errorMessage(text: String, fallback: String): String {
@@ -618,6 +637,9 @@ private object FeedbackApi {
         o.optInt("fileMaxMB", 5), o.optInt("videoMaxMB", 30), o.optString("lastMessage"), o.optInt("unreadAdmin"),
         o.optString("updatedAt"), o.optString("encryptionMode", "server"),
         appVersion = o.optString("appVersion"), lastError = o.optString("lastError"), nodeName = o.optString("nodeName"),
+        closedAt = if (o.isNull("closedAt")) "" else o.optString("closedAt"),
+        closedBy = if (o.isNull("closedBy")) null else o.optInt("closedBy"),
+        closeReason = if (o.isNull("closeReason")) "" else o.optString("closeReason"),
     )
     private fun message(o: JSONObject) = FbMessage(
         o.optInt("id"), o.optString("sender"), o.optString("body"), o.optString("attachmentUrl"), o.optString("attachmentName"),
@@ -823,7 +845,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     val context = LocalContext.current
     val deviceId = remember { DeviceHeartbeat.deviceId(context) }
     val appVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.45"
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.46"
     }
     var types by remember { mutableStateOf<List<FbType>>(emptyList()) }
     var threads by remember { mutableStateOf<List<FbThread>>(emptyList()) }
@@ -858,6 +880,34 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
 
     fun clearAttachment() { attachedImage = null; attachedFile = null; attachedVideo = null; attachedMime = "" }
 
+    /**
+     * WS 收到结束/重开事件（或事件里带 thread.status）时立即本地切换状态：
+     * - closed：当前会话立刻只读（输入框/发送/附件工具禁用）、清空待发附件与 typing；不发任何 presign/发送请求。
+     * - open/其他：恢复按权限位发送；调用方随后 openThread(id) 从服务端刷新权威 thread/messages。
+     */
+    fun applyThreadStatus(id: Int, rawStatus: String, closedAt: String = "", closedBy: Int? = null, closeReason: String = "", updatedAt: String = "") {
+        val normalized = rawStatus.trim().lowercase(Locale.ROOT)
+        if (normalized.isEmpty()) return
+        val isClosedNow = normalized == "closed"
+        val apply: (FbThread) -> FbThread = { t ->
+            t.copy(
+                status = normalized,
+                closedAt = if (isClosedNow) closedAt else "", closedBy = if (isClosedNow) closedBy else null, closeReason = if (isClosedNow) closeReason else "",
+                updatedAt = updatedAt.ifBlank { t.updatedAt },
+            )
+        }
+        threads = threads.map { if (it.id == id) apply(it) else it }
+        val current = activeThread
+        if (current != null && current.id == id) {
+            activeThread = apply(current)
+            if (isClosedNow) {
+                clearAttachment()
+                adminTyping = false
+                runCatching { socket?.send(JSONObject().put("type", "typing").put("threadId", id).put("isTyping", false).toString()) }
+            }
+        }
+    }
+
     suspend fun refreshE2EEStatus() {
         e2eeChecked = false
         e2eeStatusError = null
@@ -878,6 +928,14 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
             if (switched) { reply = ""; clearAttachment() }
             activeId = id; activeThread = thread; messages = plain; showNew = false; loading = false; loadFailed = false; error = null
             adminTyping = false
+            // 列表态同步（最新的 status / 未读 / 最近消息）；会话列表用同一份 FbThread 模型，closed 直接由 status 得出
+            threads = threads.map {
+                if (it.id == id) it.copy(status = thread.status, lastMessage = thread.lastMessage, updatedAt = thread.updatedAt, unreadAdmin = thread.unreadAdmin, encryptionMode = thread.encryptionMode) else it
+            }
+            // 已结束：只读。丢弃待发附件，不允许再发送/上传；草稿文字保留在本机内存（重开后可继续发送）
+            if (thread.isClosed) {
+                clearAttachment()
+            }
             // 普通（服务器加密）会话：如果创建时是用户确认过「不使用端到端加密」的，保留当时的原因，在流末尾说明。
             plainReason = if (encrypted) null else runCatching {
                 context.getSharedPreferences("feedback_plain", Context.MODE_PRIVATE).getString("reason_$id", null)
@@ -896,6 +954,8 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
 
     fun submitMessage() {
         val thread = activeThread ?: return
+        // 已结束会话绝不发送：在置 sending / 任何 presign / PUT / 加密 / 发送请求之前直接拦截（WS 实时关闭与冷启动读取 status 都走这里）
+        if (thread.isClosed) { error = fbClosedMessage(); return }
         if (sending) return
         if (socketState != FbSocketState.Connected) {
             error = L.t("连接已断开，正在重连…", "Disconnected · Reconnecting…")
@@ -958,7 +1018,16 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                 reply = ""; clearAttachment()
                 runCatching { socket?.send(JSONObject().put("type", "typing").put("threadId", thread.id).put("isTyping", false).toString()) }
                 openThread(thread.id)
-            }.onFailure { error = fbStageError("发送失败：", "Couldn't send: ", it) }
+            }.onFailure { t ->
+                if (t is FbThreadClosedException) {
+                    // 服务端 409 THREAD_CLOSED（可能 WS 事件尚未到达/断线期间被关闭）：立刻切只读并刷新权威 thread；不重试发送
+                    applyThreadStatus(thread.id, "closed")
+                    error = fbClosedMessage()
+                    scope.launch { openThread(thread.id) }
+                } else {
+                    error = fbStageError("发送失败：", "Couldn't send: ", t)
+                }
+            }
         }
     }
 
@@ -966,7 +1035,11 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { prepareFeedbackImage(context, uri) } }
-            result.onSuccess { attachedImage = it; attachedFile = null; attachedVideo = null; attachedMime = "image/jpeg"; error = null }
+            result.onSuccess {
+                // 选图返回期间会话可能已被管理员结束（WS closed）：丢弃刚选中的附件，不进入待发队列
+                if (activeThread?.isClosed == true) { error = fbClosedMessage(); return@onSuccess }
+                attachedImage = it; attachedFile = null; attachedVideo = null; attachedMime = "image/jpeg"; error = null
+            }
                 .onFailure { error = fbHumanError(it) }
         }
     }
@@ -980,6 +1053,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                 }
             }
             result.onSuccess { (bytes, name, mime) ->
+                if (activeThread?.isClosed == true) { error = fbClosedMessage(); return@onSuccess }
                 attachedFile = bytes to name; attachedImage = null; attachedVideo = null; attachedMime = mime; error = null
             }.onFailure { error = fbHumanError(it) }
         }
@@ -1002,6 +1076,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                 }
             }
             result.onSuccess { (bytes, name, mime) ->
+                if (activeThread?.isClosed == true) { error = fbClosedMessage(); return@onSuccess }
                 attachedVideo = bytes to name; attachedImage = null; attachedFile = null; attachedMime = mime; error = null
             }.onFailure { error = fbHumanError(it) }
         }
@@ -1120,6 +1195,9 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                                 socket = webSocket
                                 socketState = FbSocketState.Connected
                                 attempt = 0
+                                // 连接/重连成功后补拉一次当前会话详情：补齐断线期间可能错过的 thread.closed / thread.reopened
+                                // （后端不重放 WS 事件；仍处于 open/pending 时这次刷新无副作用）
+                                openThread(threadId)
                             }
                         }
                     }
@@ -1130,6 +1208,31 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                                 val incomingThread = data.optInt("threadId")
                                 if (incomingThread == threadId) scope.launch {
                                     if (socketGeneration == generation) openThread(incomingThread)
+                                }
+                            }
+                            // task-11 契约：管理员后台结束/重开（含 N 天无新内容自动结束）只推 thread.closed / thread.reopened，
+                            // payload 带最新完整 threadItem（status/closedAt/closedBy/closeReason/updatedAt 等）。
+                            "thread.closed", "thread.reopened" -> {
+                                val eventThread = data.optJSONObject("thread")
+                                val incomingThread = data.optInt("threadId").takeIf { it > 0 } ?: eventThread?.optInt("id") ?: 0
+                                if (incomingThread > 0) {
+                                    val fallbackStatus = if (data.optString("type") == "thread.closed") "closed" else "open"
+                                    val newStatus = data.optString("status").ifBlank { eventThread?.optString("status").orEmpty() }.ifBlank { fallbackStatus }
+                                    val closedAt = (if (eventThread != null && !eventThread.isNull("closedAt")) eventThread.optString("closedAt") else "").ifBlank { if (!data.isNull("closedAt")) data.optString("closedAt") else "" }
+                                    val closeReason = (if (eventThread != null && !eventThread.isNull("closeReason")) eventThread.optString("closeReason") else "").ifBlank { if (!data.isNull("closeReason")) data.optString("closeReason") else "" }
+                                    val closedBy: Int? = when {
+                                        eventThread != null && !eventThread.isNull("closedBy") -> eventThread.optInt("closedBy")
+                                        !data.isNull("closedBy") -> data.optInt("closedBy")
+                                        else -> null
+                                    }
+                                    val updatedAt = eventThread?.optString("updatedAt").orEmpty()
+                                    scope.launch {
+                                        if (socketGeneration == generation) {
+                                            // 先本地立即切只读/恢复（不等网络），再 openThread 从服务端刷新权威 thread + messages（closed 仍可读详情）
+                                            applyThreadStatus(incomingThread, newStatus, closedAt, closedBy, closeReason, updatedAt)
+                                            if (incomingThread == threadId) openThread(incomingThread)
+                                        }
+                                    }
                                 }
                             }
                             // 管理员「正在输入」：服务端若向设备侧广播 typing 事件就展示；没有该事件时保持静默，不伪造。
@@ -1204,8 +1307,9 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
             val inChat = !showNew && !loading && thread != null
             if (inChat && thread != null) {
                 FeedbackHeader(
-                    subtitle = liveTitle,
-                    dotColor = liveDot,
+                    // 已结束：顶部副标题固定「已结束」（中性灰点），不再显示「管理员在线 · 实时会话 / 重连中」
+                    subtitle = if (thread.isClosed) L.t("已结束", "Closed") else liveTitle,
+                    dotColor = if (thread.isClosed) Color(0xFF8FA39B) else liveDot,
                     pill = thread.categoryName.takeIf { it.isNotBlank() }?.let(::fbTypeLabel),
                     showNewAction = true,
                     onBack = goBack,
@@ -1265,9 +1369,11 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                         adminTyping = adminTyping,
                         reply = reply,
                         onReplyChange = { value ->
-                            reply = value
-                            if (socketState == FbSocketState.Connected) {
-                                runCatching { socket?.send(JSONObject().put("type", "typing").put("threadId", activeId).put("isTyping", value.isNotEmpty()).toString()) }
+                            if (!thread.isClosed) {
+                                reply = value
+                                if (socketState == FbSocketState.Connected) {
+                                    runCatching { socket?.send(JSONObject().put("type", "typing").put("threadId", activeId).put("isTyping", value.isNotEmpty()).toString()) }
+                                }
                             }
                         },
                         onSend = { submitMessage() },
@@ -1279,9 +1385,9 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                         attachmentName = selected?.second,
                         attachmentSize = selected?.first?.size ?: 0,
                         onClearAttachment = { clearAttachment() },
-                        onPickImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        onPickFile = { filePicker.launch("*/*") },
-                        onPickVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                        onPickImage = { if (activeThread?.isClosed != true) imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        onPickFile = { if (activeThread?.isClosed != true) filePicker.launch("*/*") },
+                        onPickVideo = { if (activeThread?.isClosed != true) videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                         onHint = { error = it },
                         modifier = Modifier.weight(1f),
                     )
@@ -1469,6 +1575,7 @@ private fun ChatPane(
 ) {
     val listState = remember(thread.id) { LazyListState() }
     val e2ee = thread.encryptionMode == "e2ee"
+    val closed = thread.isClosed
     val showDiagnostics = thread.deviceModel.isNotBlank() || thread.appVersion.isNotBlank() || thread.lastError.isNotBlank() || thread.nodeName.isNotBlank()
     val note = permissionNote(thread)
     val hasDecryptIssue = e2ee && messages.any {
@@ -1477,7 +1584,7 @@ private fun ChatPane(
     val dayChip = formatDayChip(messages.firstOrNull()?.createdAt ?: thread.updatedAt)
     val online = socketState == FbSocketState.Connected
     // 断开/重连期间不允许发送（草稿与待发附件保留），避免把消息发进一个已经断掉的实时通道。
-    val canSend = online && !sending && (reply.isNotBlank() || attachmentName != null)
+    val canSend = online && !sending && !closed && (reply.isNotBlank() || attachmentName != null)
 
     // 列表条目数：E2EE 徽章 / 日期 / 消息（或空态提示）/ 正在输入 / 诊断卡（固定在流末尾）/ 权限胶囊 / 文末脚注 / 底部锚点
     val expectedItems = (if (e2ee) 1 else 0) + (if (dayChip.isNotBlank()) 1 else 0) + maxOf(messages.size, 1) +
@@ -1513,6 +1620,8 @@ private fun ChatPane(
             }
         }
         error?.let { FeedbackErrorBar(it, onDismissError) }
+        // 「会话已结束」：固定在会话底部、输入栏上方的只读提示条（与顶部「已结束」副标题、禁用输入栏一起呈现）
+        if (closed) ClosedSessionNotice()
         FeedbackComposer(
             thread = thread,
             reply = reply,
@@ -1530,6 +1639,25 @@ private fun ChatPane(
             onPickVideo = onPickVideo,
             onHint = onHint,
         )
+    }
+}
+
+/** 已结束会话的只读提示条：浅色中性玻璃 + 圆形勾，文案固定「会话已结束，如有新问题请新建反馈」。 */
+@Composable
+private fun ClosedSessionNotice() {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).clip(shape)
+            .background(Brush.horizontalGradient(listOf(Color(0x17FFFFFF), Color(0x0AFFFFFF))))
+            .border(1.dp, Color(0x24B0E0D0), shape).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(24.dp).clip(CircleShape).background(Color(0x14FFFFFF)).border(1.dp, Color(0x1FB0E0D0), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Rounded.CheckCircle, contentDescription = L.t("会话已结束", "Conversation ended"), tint = Color(0xFF9CB0A7), modifier = Modifier.size(15.dp)) }
+        Spacer(Modifier.width(9.dp))
+        Text(fbClosedMessage(), color = Color(0xFFC6D5CE), fontSize = 12.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -2068,11 +2196,15 @@ private fun FeedbackComposer(
 ) {
     val focusManager = LocalFocusManager.current
     val e2ee = thread.encryptionMode == "e2ee"
+    val closed = thread.isClosed
     val online = socketState == FbSocketState.Connected
+    // 实时被关闭时立即收起键盘并清掉焦点，避免输入法继续向已禁用输入框投递文字
+    LaunchedEffect(closed) { if (closed) focusManager.clearFocus() }
     // v2：E2EE 会话同样按权限位放开附件入口（选中后先本地加密再直传 OSS；权限位未开仍禁用并给出提示）
-    val canImage = thread.filePermissionImage
-    val canFile = thread.filePermissionFile
-    val canVideo = thread.filePermissionVideo
+    // closed：三类附件工具一律禁用（active=false），不允许再选图/选文件/选视频，也不会触发 presign
+    val canImage = thread.filePermissionImage && !closed
+    val canFile = thread.filePermissionFile && !closed
+    val canVideo = thread.filePermissionVideo && !closed
     var focused by remember { mutableStateOf(false) }
     val offlineText = L.t("连接已断开，正在重连…", "Disconnected · Reconnecting…")
 
@@ -2085,6 +2217,8 @@ private fun FeedbackComposer(
     }
     fun toolClick(allowed: Boolean, kind: String, pick: () -> Unit) {
         if (sending) return
+        // 已结束：附件工具禁用为 no-op（不弹选择器、不提示权限、不触发任何上传）；提示条已在输入栏上方常显
+        if (closed) return
         when {
             !allowed -> onHint(unavailable(kind))
             !online -> onHint(offlineText)
@@ -2096,7 +2230,7 @@ private fun FeedbackComposer(
         Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0x00050807), FBg, FBg)))
             .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 6.dp)
     ) {
-        if (attachmentName != null) {
+        if (attachmentName != null && !closed) {
             val chip = RoundedCornerShape(12.dp)
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 7.dp).clip(chip).background(Color(0xFF0F1B17)).border(1.dp, Color(0x243BE3A4), chip)
@@ -2141,8 +2275,8 @@ private fun FeedbackComposer(
             BasicTextField(
                 value = reply,
                 onValueChange = { value -> onReplyChange(value.take(2000)) },
-                modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }.alpha(if (sending) 0.7f else 1f),
-                enabled = !sending,
+                modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }.alpha(if (closed) 0.55f else if (sending) 0.7f else 1f),
+                enabled = !sending && !closed,
                 textStyle = TextStyle(color = Color(0xFFEEF7F3), fontSize = 13.sp, lineHeight = 20.sp),
                 maxLines = 4,
                 cursorBrush = SolidColor(FAccent),
@@ -2150,7 +2284,10 @@ private fun FeedbackComposer(
                 keyboardActions = KeyboardActions(onSend = { if (canSend) { focusManager.clearFocus(); onSend() } }),
                 decorationBox = { innerTextField ->
                     Box(Modifier.fillMaxWidth().padding(vertical = 5.dp), contentAlignment = Alignment.CenterStart) {
-                        if (reply.isEmpty()) Text(L.t("输入消息…", "Type a message…"), color = Color(0xFF61786D), fontSize = 13.sp)
+                        if (reply.isEmpty()) Text(
+                            if (closed) L.t("会话已结束", "Conversation ended") else L.t("输入消息…", "Type a message…"),
+                            color = Color(0xFF61786D), fontSize = 13.sp,
+                        )
                         innerTextField()
                     }
                 },
@@ -2159,9 +2296,9 @@ private fun FeedbackComposer(
             ToolButton(Icons.Outlined.Image, L.t("发送图片", "Send image"), active = canImage, onClick = {
                 toolClick(canImage, "image") { onPickImage() }
             })
-            if (canVideo) {
-                ToolButton(Icons.Outlined.Videocam, L.t("发送视频", "Send video"), active = true, onClick = {
-                    toolClick(true, "video") { onPickVideo() }
+            if (thread.filePermissionVideo) {
+                ToolButton(Icons.Outlined.Videocam, L.t("发送视频", "Send video"), active = canVideo, onClick = {
+                    toolClick(canVideo, "video") { onPickVideo() }
                 })
             }
             ToolButton(Icons.Outlined.AttachFile, L.t("发送文件", "Send file"), active = canFile, onClick = {
@@ -2202,9 +2339,9 @@ private fun FeedbackComposer(
             if (e2ee) {
                 Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFF6B9385), modifier = Modifier.size(9.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(composerRightNote(thread), color = Color(0xFF6B9385), fontSize = 9.sp)
+                Text(if (closed) L.t("会话已结束", "Conversation ended") else composerRightNote(thread), color = Color(0xFF6B9385), fontSize = 9.sp)
             } else {
-                Text(composerRightNote(thread), color = FFooter, fontSize = 9.sp)
+                Text(if (closed) L.t("会话已结束", "Conversation ended") else composerRightNote(thread), color = FFooter, fontSize = 9.sp)
             }
         }
     }
@@ -2884,9 +3021,14 @@ object FeedbackNotifier {
             for (i in 0 until items.length()) {
                 val item = items.optJSONObject(i) ?: continue
                 val id = item.optLong("id"); if (id <= last) continue
+                if (id > last) last = id
+                // 已结束（closed）会话不再推送「管理员回复」通知：兼容服务端在 item 上带 status / threadStatus / closed / thread.status 任一形态
+                val itemStatus = item.optString("status").ifBlank { item.optString("threadStatus") }.ifBlank { item.optJSONObject("thread")?.optString("status").orEmpty() }
+                val nestedStatus = item.optJSONObject("thread")?.optString("status").orEmpty()
+                val itemClosed = itemStatus.trim().equals("closed", true) || item.optBoolean("closed", false) || nestedStatus.trim().equals("closed", true)
+                if (itemClosed) continue
                 val threadId = item.optInt("threadId"); val body = item.optString("body").ifBlank { "[图片或附件]" }
                 Notifications.post(app, (60000 + (id % 10000)).toInt(), Notifications.CHANNEL_ANNOUNCEMENTS, "MyVPN 管理员回复", body.take(120), feedbackThreadId = threadId)
-                if (id > last) last = id
             }
             prefs.edit().putLong("last_id", last).apply()
         }
