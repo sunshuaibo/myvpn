@@ -163,6 +163,8 @@ struct NodesView: View {
         List {
             ForEach(filteredNodes) { node in
                 row(node)
+                    .padding(.horizontal, Theme.Spacing.md)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         select(node)
@@ -190,9 +192,9 @@ struct NodesView: View {
                     }
                     .listRowInsets(EdgeInsets(
                         top: 5,
-                        leading: Theme.Spacing.md,
+                        leading: 0,
                         bottom: 5,
-                        trailing: Theme.Spacing.md
+                        trailing: 0
                     ))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)

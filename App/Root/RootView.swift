@@ -63,6 +63,7 @@ struct RootView: View {
             if !RuntimeEnvironment.isUITesting {
                 SystemNotificationManager.shared.start()
                 BackgroundRefreshManager.shared.schedule()
+                FeedbackCache.pruneExpired()
             }
             syncLiveActivity()
         }
@@ -109,9 +110,12 @@ struct RootView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 DeviceHeartbeat.startAppHeartbeat()
+                // 回到前台立即用最新流量刷新灵动岛/锁屏 Live Activity。
+                syncLiveActivity()
                 // 回到前台时自动刷新平台免费节点；失败保留已有节点/选择，只在无节点时提示。
                 if !RuntimeEnvironment.isUITesting {
                     Task { _ = await store.refreshFreeNodes() }
+                    FeedbackCache.pruneExpired()
                 }
             } else {
                 DeviceHeartbeat.stopAppHeartbeat()

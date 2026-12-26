@@ -229,16 +229,27 @@ public final class ConfigStore: ObservableObject {
 
     /// 用订阅拉取的结果替换订阅来源的节点，手动添加的节点保留
     public func replaceSubscriptionNodes(with newNodes: [ProxyNode], sourceName: String) {
+        let previousSelectedNode = selectedNodeID.flatMap { id in nodes.first(where: { $0.id == id }) }
         nodes.removeAll { $0.sourceName == sourceName }
         var tagged = newNodes
         for index in tagged.indices {
             tagged[index].sourceName = sourceName
         }
         nodes.insert(contentsOf: tagged, at: 0)
-        if selectedNodeID == nil || !nodes.contains(where: { $0.id == selectedNodeID }) {
+        if let previousSelectedNode, previousSelectedNode.sourceName != sourceName, nodes.contains(where: { $0.id == previousSelectedNode.id }) {
+            // 选中的是手动节点或平台免费节点：保持不动。
+            selectedNodeID = previousSelectedNode.id
+        } else if let previousSelectedNode, previousSelectedNode.sourceName == sourceName,
+                  let matched = tagged.first(where: {
+                      $0.proto == previousSelectedNode.proto && $0.server == previousSelectedNode.server
+                          && $0.port == previousSelectedNode.port && $0.name == previousSelectedNode.name
+                  }) {
+            // 订阅节点每次刷新都会生成新 UUID：按 proto/server/port/name 匹配回同一台，避免选中的节点“丢失”。
+            selectedNodeID = matched.id
+        } else if selectedNodeID == nil || !nodes.contains(where: { $0.id == selectedNodeID }) {
             selectedNodeID = nodes.first?.id
-            persistSelection()
         }
+        persistSelection()
         persistNodes()
     }
 

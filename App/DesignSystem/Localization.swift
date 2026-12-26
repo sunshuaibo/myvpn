@@ -13,3 +13,25 @@ func appNodeCount(_ count: Int, locale: Locale) -> String {
     let code = locale.language.languageCode?.identifier ?? "zh"
     return code == "en" ? "\(count) nodes" : "\(count) 个"
 }
+
+/// 非 SwiftUI Text 场景（错误提示、状态机/服务层动态字符串、通知文案等）按应用语言设置取本地化结果。
+/// 与 RootView 的 app.language 设置（system / zh-Hans / en）保持一致；中文直接返回 key。
+func appIsEnglish() -> Bool {
+    let saved = UserDefaults.standard.string(forKey: "app.language") ?? "system"
+    let preferred = Locale.preferredLanguages.first ?? "zh"
+    if saved == "en" {
+        return true
+    } else if saved == "zh-Hans" {
+        return false
+    }
+    return preferred.hasPrefix("en")
+}
+
+func appText(_ key: String) -> String {
+    appLocalized(key, locale: Locale(identifier: appIsEnglish() ? "en" : "zh-Hans"))
+}
+
+/// 带参数的动态文案：key 中使用 %d / %@ 占位，en.lproj 中提供对应格式串。
+func appTextFormat(_ key: String, _ args: CVarArg...) -> String {
+    String(format: appText(key), arguments: args)
+}

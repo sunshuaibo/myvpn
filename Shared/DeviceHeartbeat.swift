@@ -106,6 +106,8 @@ enum DeviceHeartbeat {
             AppGroup.defaults.set((gate["noticeTitle"] as? String) ?? "请升级后使用", forKey: "vpn.connectGateNoticeTitle")
             AppGroup.defaults.set((gate["noticeBody"] as? String) ?? "当前版本已停止支持，请更新到最新版后再连接", forKey: "vpn.connectGateNoticeBody")
         }
+        // 反馈模块的客户端配置（client-config.feedback.*）：本地缓存保留天数、用户端结束会话开关。
+        FeedbackClientConfig.apply(root: root)
     }
 
     static func startAppHeartbeat() {

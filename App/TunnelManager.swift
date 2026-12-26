@@ -81,6 +81,7 @@ final class TunnelManager: ObservableObject {
     private let store: ConfigStore
     private var userInitiatedDisconnect = false
     private var isBootstrapping = false
+    private var isRestartingForConfig = false
 
     /// App Group 是否真的可用；轻松签等工具漏签 entitlements 时会变成 false。
     var appGroupAvailable: Bool {
@@ -333,7 +334,7 @@ final class TunnelManager: ObservableObject {
     /// 设置变更后同步到已保存的系统配置（例如切换分流模式）。
     /// 已连接时只热重载 sing-box 配置，不调用 saveToPreferences，
     /// 避免 iOS 重启隧道导致用户看到断线。
-    func syncPreferences() async {
+    func syncPreferences(restartIfConnected: Bool = false) async {
         guard let node = store.selectedNode else { return }
         let settings = store.settings
         do {
@@ -348,6 +349,11 @@ final class TunnelManager: ObservableObject {
             guard let manager, isOurs(manager) else { return }
 
             let status = manager.connection.status
+            // 分流模式切换：已连接/连接中时不能只依赖扩展热重载，保存新配置后自动重启隧道应用新规则。
+            if restartIfConnected, status == .connected || status == .reasserting || status == .connecting {
+                await restartTunnelForConfig(node: node, settings: settings, json: json, manager: manager)
+                return
+            }
             let isConnected = status == .connected || status == .reasserting
 
             if !isConnected {
@@ -379,6 +385,31 @@ final class TunnelManager: ObservableObject {
         }
     }
 
+    /// 已连接时切换规则/全局/直连等：保存新配置 → 停止旧隧道 → 等系统断开 → 复用 connect() 自动重连，全程无需用户手动操作。
+    private func restartTunnelForConfig(node: ProxyNode, settings: AppSettings, json: String, manager: NETunnelProviderManager) async {
+        isRestartingForConfig = true
+        if let proto = manager.protocolConfiguration as? NETunnelProviderProtocol {
+            proto.providerConfiguration = ["configContent": json]
+            proto.serverAddress = node.endpoint
+            proto.username = node.displayName
+            manager.protocolConfiguration = proto
+            try? await manager.saveToPreferences()
+            try? await manager.loadFromPreferences()
+        }
+        manager.connection.stopVPNTunnel()
+        // 系统释放旧隧道最多等约 6 秒；随后走正常 connect() 应用新分流规则。
+        for _ in 0..<60 {
+            let status = manager.connection.status
+            if status == .disconnected || status == .invalid { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        await connect()
+        if phase != .connecting && phase != .connected && phase != .reconnecting {
+            isRestartingForConfig = false
+        }
+    }
+
     // MARK: - 状态
 
     private func apply(status: NEVPNStatus) {
@@ -396,16 +427,21 @@ final class TunnelManager: ObservableObject {
                 Task { [weak self] in await self?.disableOnDemandIfNeeded() }
             }
             if previous.wasActive {
-                SystemNotificationManager.shared.notifyVPNDisconnected()
-                if !userInitiatedDisconnect {
-                    captureLastDisconnectError(hadTrace: !tunnelTrace.isEmpty)
+                // 切换分流模式触发的自动重启不是异常断线：不通知、不记录断开错误。
+                if !isRestartingForConfig {
+                    SystemNotificationManager.shared.notifyVPNDisconnected()
+                    if !userInitiatedDisconnect {
+                        captureLastDisconnectError(hadTrace: !tunnelTrace.isEmpty)
+                    }
                 }
             }
             userInitiatedDisconnect = false
         case .connecting:
             phase = .connecting
+            isRestartingForConfig = false
         case .connected:
             phase = .connected
+            isRestartingForConfig = false
             startStatsPolling()
             if previous != .connected && !isBootstrapping {
                 SystemNotificationManager.shared.notifyVPNConnected(node: store.selectedNode?.name ?? "")

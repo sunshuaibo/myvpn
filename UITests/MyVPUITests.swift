@@ -291,4 +291,34 @@ final class MyVPUITests: XCTestCase {
         sleep(1)
         attachScreenshot(named: "feedback-chat-closed-e2ee")
     }
+
+    // Task-17：用户端「结束会话」按钮 + 二次确认 → 切为只读已结束（Debug 演示数据，本地切换，不访问后端）。
+    func testFeedbackUserCloseConversation() {
+        launchFeedbackDemo("server")
+        XCTAssertTrue(app.staticTexts["管理员在线 · 实时会话"].waitForExistence(timeout: 8))
+        let endButton = app.buttons["结束会话"]
+        XCTAssertTrue(endButton.waitForExistence(timeout: 6), "缺少用户端结束会话按钮")
+        endButton.tap()
+        XCTAssertTrue(app.alerts["结束本次会话？"].waitForExistence(timeout: 4), "未弹出结束确认")
+        app.alerts["结束本次会话？"].buttons["取消"].tap()
+        XCTAssertTrue(endButton.waitForExistence(timeout: 3), "取消后不应结束会话")
+        endButton.tap()
+        XCTAssertTrue(app.alerts["结束本次会话？"].waitForExistence(timeout: 4))
+        app.alerts["结束本次会话？"].buttons["结束会话"].tap()
+        XCTAssertTrue(app.staticTexts["已结束 · 仅可查看历史消息"].waitForExistence(timeout: 6), "结束会话后应切为只读已结束")
+        XCTAssertTrue(app.staticTexts["会话已结束，如有新问题请新建反馈"].exists)
+        XCTAssertFalse(app.buttons["结束会话"].exists, "已结束后不应再显示结束会话按钮")
+        let send = app.buttons["发送消息"]
+        XCTAssertTrue(send.exists)
+        XCTAssertFalse(send.isEnabled, "已结束后发送按钮必须禁用")
+        let input = app.textFields.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 3))
+        XCTAssertFalse(input.isEnabled, "已结束后输入框必须禁用")
+        sleep(1)
+        attachScreenshot(named: "feedback-chat-user-closed")
+        app.buttons["会话列表"].tap()
+        XCTAssertTrue(app.staticTexts["我的反馈"].waitForExistence(timeout: 5), "会话列表未弹出")
+        sleep(1)
+        attachScreenshot(named: "feedback-thread-list-user-closed")
+    }
 }

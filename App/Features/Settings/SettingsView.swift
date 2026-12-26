@@ -90,10 +90,11 @@ struct SettingsView: View {
     private var routingSection: some View {
         Section {
             ForEach(RoutingMode.allCases) { mode in
-                Button {
-                    store.updateSettings { $0.routingMode = mode }
-                    Task { await tunnel.syncPreferences() }
-                } label: {
+            Button {
+                store.updateSettings { $0.routingMode = mode }
+                // 已连接时切换分流模式：自动重启隧道应用新规则（无需手动重连）。
+                Task { await tunnel.syncPreferences(restartIfConnected: true) }
+            } label: {
                     HStack(spacing: Theme.Spacing.sm) {
                         IconTile(
                             systemName: icon(for: mode),
@@ -323,7 +324,6 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section {
             KeyValueRow(title: "版本", value: Bundle.main.appVersion)
-            KeyValueRow(title: "隧道内核", value: "sing-box Libbox")
             KeyValueRow(title: "节点数量", value: appNodeCount(store.nodes.count, locale: locale))
         } header: {
             sectionHeader("关于", systemImage: "info.circle")
