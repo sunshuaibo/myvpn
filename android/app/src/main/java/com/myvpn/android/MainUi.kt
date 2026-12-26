@@ -636,7 +636,8 @@ private fun UiHomeScreen(
     running: Boolean, starting: Boolean, error: String?, uplink: Long, downlink: Long,
     revision: Int, toggle: () -> Unit, openNodes: () -> Unit, nodesLoading: Boolean = false,
 ) {
-    val node = remember(revision) { Store.selected() }
+    // 正在运行时优先展示启动时的节点快照：平台免费节点下架移除后，隧道继续运行且首页仍显示当前节点
+    val node = remember(revision, running) { if (running) MyVpnService.currentRunningNode() ?: Store.selected() else Store.selected() }
     // 开箱即连（task-16）：用户已点连接、正在等待免费节点到达（pendingConnect）；按钮/状态胶囊显示明确的加载态
     val fetchingNodes = nodesLoading && !running && !starting
     val orbInteraction = remember { MutableInteractionSource() }

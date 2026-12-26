@@ -98,6 +98,8 @@ object ClientConfig {
     @Volatile var speedTestMaxConcurrent: Int = 3
     /** 用户实际启用（成功连上 VPN）的节点配置上报总开关，后台可配，默认 true。 */
     @Volatile var usedNodeReportEnabled: Boolean = true
+    /** 平台免费节点定期刷新间隔（分钟）：默认 60；0/负数关闭；有效 5..1440（1..4 归一到 5）。 */
+    @Volatile var freeNodesRefreshMinutes: Int = 60
     /** 每次 speedTest 后台配置更新递增，供 Compose 页面重组（例如 enabled 切换后隐藏/显示测速入口）。 */
     val speedTestConfigTick = androidx.compose.runtime.mutableStateOf(0)
 
@@ -121,9 +123,27 @@ object ClientConfig {
         val root = org.json.JSONObject(Net.get("${Net.BACKEND}/api/client-config", "application/json"))
         applySpeedTest(root)
         applyUsedNodeReport(root)
+        applyFreeNodesRefresh(root)
     }
 
     fun refreshClientConfigFromBackend() = refreshSpeedTestFromBackend()
+
+    /** 解析后台 freeNodesRefreshMinutes（root 或 data；缺失保留当前值）。 */
+    fun applyFreeNodesRefresh(root: org.json.JSONObject) {
+        val data = root.optJSONObject("data")
+        val raw: Any? = when {
+            root.has("freeNodesRefreshMinutes") && !root.isNull("freeNodesRefreshMinutes") -> root.opt("freeNodesRefreshMinutes")
+            data?.has("freeNodesRefreshMinutes") == true && !data.isNull("freeNodesRefreshMinutes") -> data.opt("freeNodesRefreshMinutes")
+            else -> null
+        } ?: return
+        val n = when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull() ?: return
+            else -> return
+        }
+        freeNodesRefreshMinutes = if (n <= 0) 0 else n.coerceIn(5, 1440)
+        android.util.Log.d("MyVPN", "freeNodesRefreshMinutes=$freeNodesRefreshMinutes")
+    }
 
     /** 解析后台 usedNodeReportEnabled（支持根部/data/privacy；字段缺失保留当前值，默认 true）。 */
     fun applyUsedNodeReport(root: org.json.JSONObject) {
@@ -208,6 +228,7 @@ object Announcements {
         ClientConfig.privacyDiagnosticLogsEnabled = privacy?.optBoolean("diagnosticLogsEnabled", true) != false
         ClientConfig.applySpeedTest(root)
         ClientConfig.applyUsedNodeReport(root)
+        ClientConfig.applyFreeNodesRefresh(root)
         // 后台本轮新增反馈阈值随每次公告 poll 一起刷新（e2eeTempViewTtlSeconds / e2eeTempBackgroundTtlSeconds / attachmentMemCacheMB / imageMemCacheMB 等）
         runCatching { FeedbackConfigBridge.applyFromAnnouncements(context, root) }
         val policy = runCatching { org.json.JSONObject(Net.get("${Net.BACKEND}/api/device-policy?deviceId=$deviceId", "application/json")) }.getOrNull()
