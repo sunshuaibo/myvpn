@@ -345,4 +345,23 @@ final class MyVPUITests: XCTestCase {
         sleep(1)
         attachScreenshot(named: "settings-update-latest")
     }
+
+    // 管理员/用户视频消息均直接显示内联首帧缩略图+播放按钮+时长（不是“视频: 文件名”胶囊），点击进入全屏播放。
+    // Debug 演示使用 App 内置样例 mp4，不访问网络，不写入反馈缓存。
+    func testFeedbackVideoInlineThumbnailAndFullscreen() {
+        launchFeedbackDemo("video")
+        let adminVideo = app.buttons["播放视频：demo-video.mp4"]
+        let userVideo = app.buttons["播放视频：demo-video-user.mp4"]
+        XCTAssertTrue(adminVideo.waitForExistence(timeout: 15), "管理员视频未显示内联缩略图")
+        XCTAssertTrue(userVideo.waitForExistence(timeout: 15), "用户视频未显示内联缩略图")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "视频：")).firstMatch.exists, "视频不应再显示为文字胶囊")
+        sleep(1)
+        attachScreenshot(named: "feedback-video-inline")
+        adminVideo.tap()
+        XCTAssertTrue(app.buttons["关闭"].waitForExistence(timeout: 6), "点击视频缩略图未进入全屏播放")
+        sleep(2)
+        attachScreenshot(named: "feedback-video-fullscreen")
+        app.buttons["关闭"].tap()
+        XCTAssertTrue(adminVideo.waitForExistence(timeout: 6), "关闭全屏播放后未返回反馈会话")
+    }
 }
