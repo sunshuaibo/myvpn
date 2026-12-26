@@ -106,6 +106,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         CrashReporter.install(this)
         Store.init(this)
+        // 先应用上次成功拉到的后台反馈阈值（TTL/内存缓存），未拉到才用契约默认；随后每次公告 poll / 进反馈继续刷新
+        FeedbackConfigBridge.applySaved(this)
         FeedbackTempFiles.cleanupAll(this)
         CrashReporter.flush(this)
         if (Build.VERSION.SDK_INT >= 33) {

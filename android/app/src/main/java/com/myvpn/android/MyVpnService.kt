@@ -230,7 +230,8 @@ class MyVpnService : VpnService(), CommandServerHandler {
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (wasRunning) {
             // 只有真正断开（stopVpn/onRevoke/失败/超时/用户停止）才显式上报 vpnConnected=false；后台 onPause 不会触发这里
-            DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), false)
+            // lead 新需求：附带 vpnExplicitOff=true，服务端立即清 last_vpn_at（无需等 onlineTimeout 90s）
+            DeviceHeartbeat.send(applicationContext, DeviceHeartbeat.isAppForeground(), false, vpnExplicitOff = true)
             Notifications.post(this, Notifications.STATUS_DISCONNECTED_ID, Notifications.CHANNEL_STATUS, "MyVPN", L.t("VPN 已断开", "VPN disconnected"))
         }
         stopSelf()

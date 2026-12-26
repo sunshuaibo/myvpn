@@ -56,11 +56,15 @@ object DeviceHeartbeat {
     @Synchronized
     fun setAppForeground(context: Context, active: Boolean) {
         appForeground = active
-        // 仅进入后台：只记录 appForeground=false，绝不上报 vpnConnected=false；真正断开由 MyVpnService.stopVpn() 上报
-        if (!active) return
+        if (!active) {
+            // App 退后台（onPause）：立即显式上报 appForeground=false + appExplicitOff=true（服务端立即清 last_app_at，不再等 onlineTimeout）；
+            // vpnConnected 仍取真实 VpnState.running.value —— 绝不误报 VPN 断开；后台 VPN 心跳线程继续按间隔报 true。
+            send(context.applicationContext, appForeground = false, vpnConnected = VpnState.running.value, appExplicitOff = true)
+            return
+        }
         // task-17：debug/测试包指向远端(生产)后端时不上报设备心跳，也不启动前台心跳循环，避免污染生产设备列表
         if (ReportGate.suppresses(context, "device-heartbeat-loop")) return
-        // 回前台立即补发一次（带真实 VpnState.running.value）
+        // 回前台立即补发一次普通心跳（appForeground=true，带真实 VpnState.running.value；不再携带 appExplicitOff，服务端重新记录 last_app_at）
         send(context, appForeground = true, vpnConnected = VpnState.running.value)
         if (appLoopRunning) return
         appLoopRunning = true
@@ -85,15 +89,22 @@ object DeviceHeartbeat {
         }
     }
 
-    fun send(context: Context, appForeground: Boolean = false, vpnConnected: Boolean = false) {
+    fun send(
+        context: Context,
+        appForeground: Boolean = false,
+        vpnConnected: Boolean = false,
+        vpnExplicitOff: Boolean = false,
+        appExplicitOff: Boolean = false,
+    ) {
         if (!ClientConfig.privacyDeviceHeartbeatEnabled) return
         // task-17：debug/测试包指向远端(生产)后端时跳过设备心跳（mock 构建仍按 Net.BACKEND 打到本地 mock）
         if (ReportGate.suppresses(context, "device-heartbeat")) return
         // 兜底：只要 VPN 仍真实运行（VpnState.running=true），任何调用方（后台 Worker/Activity 重建/默认参数）都不能把 vpnConnected 报成 false；
         // 真正断开时 stopVpn() 先把 VpnState.running 置 false 再显式上报 false，因此不会阻止离线通知。
-        val connected = vpnConnected || VpnState.running.value
+        // vpnExplicitOff=true 只允许来自真实断开（stopVpn 已先置 running=false），此时强制 vpnConnected=false 以配合服务端立即清 last_vpn_at。
+        val connected = if (vpnExplicitOff) false else (vpnConnected || VpnState.running.value)
         val app = context.applicationContext
-        android.util.Log.d("MyVPN", "heartbeat appForeground=$appForeground vpnConnected=$connected vpnRunning=${VpnState.running.value}")
+        android.util.Log.d("MyVPN", "heartbeat appForeground=$appForeground vpnConnected=$connected vpnExplicitOff=$vpnExplicitOff appExplicitOff=$appExplicitOff vpnRunning=${VpnState.running.value}")
         kotlin.concurrent.thread(name = "myvpn-device-heartbeat") {
             runCatching {
                 val version = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "unknown"
@@ -131,6 +142,10 @@ object DeviceHeartbeat {
                     payload.put("nodeKey", "${node.server}:${node.port}")
                     payload.put("nodeName", node.name)
                 }
+                // 可选显式离线标记（仅在明确事件时携带；普通心跳不带，避免服务端误清）：
+                // vpnExplicitOff=true 仅由 stopVpn() 真正断开时发送；appExplicitOff=true 仅由 onPause 退后台时发送。
+                if (vpnExplicitOff) payload.put("vpnExplicitOff", true)
+                if (appExplicitOff) payload.put("appExplicitOff", true)
                 val body = payload.toString().toByteArray(Charsets.UTF_8)
                 val connection = (URL("${Net.BACKEND}/api/telemetry/device").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 8000; readTimeout = 8000

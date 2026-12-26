@@ -416,8 +416,20 @@ private fun fbLocalizeReason(raw: String): String {
 // ───────────────────────── 数据与接口 ─────────────────────────
 
 private data class FbType(val id: Int, val name: String)
-/** 公开 client-config 的 feedback 段（task-19 契约）：userCloseEnabled 默认 true；feedbackClientCacheDays 默认 7，0=永久保留。 */
-private data class FbClientConfig(val userCloseEnabled: Boolean = true, val cacheDays: Int = 7)
+/**
+ * 公开 client-config 的 feedback 段（后台配置优先，字段缺失/请求失败才用这些契约默认值兜底）：
+ * - userCloseEnabled 默认 true；feedbackClientCacheDays 默认 7（0=永久保留）
+ * - E2EE 临时明文 TTL：e2eeTempViewTtlSeconds 默认 120；e2eeTempBackgroundTtlSeconds 默认 180
+ * - 内存缓存上限：attachmentMemCacheMB 默认 24；imageMemCacheMB 默认 12
+ */
+private data class FbClientConfig(
+    val userCloseEnabled: Boolean = true,
+    val cacheDays: Int = 7,
+    val e2eeTempViewTtlSeconds: Int = 120,
+    val e2eeTempBackgroundTtlSeconds: Int = 180,
+    val attachmentMemCacheMB: Int = 24,
+    val imageMemCacheMB: Int = 12,
+)
 internal data class FbThread(
     val id: Int, val categoryName: String, val deviceModel: String, val status: String,
     val filePermissionImage: Boolean, val filePermissionFile: Boolean, val filePermissionVideo: Boolean,
@@ -463,17 +475,33 @@ private object FeedbackApi {
     fun types(): List<FbType> = JSONObject(get("/api/feedback/types")).optJSONArray("items").objects().map { FbType(it.optInt("id"), it.optString("name")) }
     fun threads(deviceId: String): List<FbThread> = JSONObject(get("/api/feedback/threads?deviceId=${enc(deviceId)}")).optJSONArray("items").objects().map(::thread)
     /** 读取后台公开 client-config：data.feedback.feedbackClientCacheDays / userCloseEnabled（不写死；仅字段缺失/请求失败时按契约默认值兜底）。 */
+    private fun intField(fb: JSONObject, key: String): Int? {
+        if (!fb.has(key) || fb.isNull(key)) return null
+        return when (val raw = fb.opt(key)) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull()
+            else -> null
+        }
+    }
+    /** 解析 feedback 段；缺失字段沿用 base（默认 base=契约默认值）。数值做防呆范围限制，不覆盖后端下发的正常值。 */
+    fun parseFeedbackConfig(fb: JSONObject, base: FbClientConfig = FbClientConfig()): FbClientConfig {
+        val days = (intField(fb, "feedbackClientCacheDays") ?: intField(fb, "clientCacheDays") ?: intField(fb, "feedbackLocalCacheDays") ?: base.cacheDays).coerceIn(0, 3650)
+        val enabled = if (fb.has("userCloseEnabled") && !fb.isNull("userCloseEnabled")) fb.optBoolean("userCloseEnabled", base.userCloseEnabled) else base.userCloseEnabled
+        val viewTtl = (intField(fb, "e2eeTempViewTtlSeconds") ?: base.e2eeTempViewTtlSeconds).coerceIn(1, 86_400)
+        val bgTtl = (intField(fb, "e2eeTempBackgroundTtlSeconds") ?: base.e2eeTempBackgroundTtlSeconds).coerceIn(1, 86_400)
+        val attachMb = (intField(fb, "attachmentMemCacheMB") ?: base.attachmentMemCacheMB).coerceIn(1, 512)
+        val imageMb = (intField(fb, "imageMemCacheMB") ?: base.imageMemCacheMB).coerceIn(1, 512)
+        return FbClientConfig(enabled, days, viewTtl, bgTtl, attachMb, imageMb)
+    }
     fun clientConfig(): FbClientConfig {
         val root = JSONObject(get("/api/client-config"))
         val fb = root.optJSONObject("data")?.optJSONObject("feedback") ?: root.optJSONObject("feedback") ?: JSONObject()
-        val days = when {
-            fb.has("feedbackClientCacheDays") && !fb.isNull("feedbackClientCacheDays") -> fb.optInt("feedbackClientCacheDays", 7)
-            fb.has("clientCacheDays") && !fb.isNull("clientCacheDays") -> fb.optInt("clientCacheDays", 7)
-            fb.has("feedbackLocalCacheDays") && !fb.isNull("feedbackLocalCacheDays") -> fb.optInt("feedbackLocalCacheDays", 7)
-            else -> 7
-        }.coerceIn(0, 3650)
-        val enabled = if (fb.has("userCloseEnabled") && !fb.isNull("userCloseEnabled")) fb.optBoolean("userCloseEnabled", true) else true
-        return FbClientConfig(userCloseEnabled = enabled, cacheDays = days)
+        return parseFeedbackConfig(fb)
+    }
+    /** 公告轮询响应根部的 feedback 段（后台同步下发）；没有 feedback 对象返回 null，避免旧后端把本地已保存配置重置。 */
+    fun mergeFeedbackFromRoot(root: JSONObject, base: FbClientConfig): FbClientConfig? {
+        val fb = root.optJSONObject("data")?.optJSONObject("feedback") ?: root.optJSONObject("feedback") ?: return null
+        return parseFeedbackConfig(fb, base)
     }
     /** 用户端「结束会话」：POST /api/feedback/threads/:id/close，JSON body {deviceId}；成功/幂等均返回权威 thread。 */
     fun closeThread(id: Int, deviceId: String): FbThread {
@@ -867,8 +895,14 @@ private fun formatAttachmentSize(bytes: Int): String = when {
 }
 
 private object FeedbackImageCache {
-    private val cache = object : android.util.LruCache<String, Bitmap>(12 * 1024 * 1024) {
+    private val cache = object : android.util.LruCache<String, Bitmap>(FbClientConfig().imageMemCacheMB * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+    /** 上限来自后台 client-config.imageMemCacheMB（默认 12MB 仅兜底）；每次拉到新配置即时 resize。 */
+    fun resizeMb(mb: Int) {
+        val clamped = mb.coerceIn(1, 512)
+        runCatching { cache.resize(clamped * 1024 * 1024) }
+        android.util.Log.d("MyVPN", "feedback-image-cache maxMB=$clamped")
     }
     fun get(url: String): Bitmap? = cache.get(url)
     fun put(url: String, bitmap: Bitmap) { cache.put(url, bitmap) }
@@ -891,8 +925,14 @@ private fun decodeFeedbackBitmap(bytes: ByteArray): Bitmap {
 
 /** 解密后的附件明文缓存（仅驻留本机内存，不落盘；key = 会话 + 消息 id）。 */
 private object FeedbackAttachmentCache {
-    private val cache = object : android.util.LruCache<String, FbPlainAttachment>(24 * 1024 * 1024) {
+    private val cache = object : android.util.LruCache<String, FbPlainAttachment>(FbClientConfig().attachmentMemCacheMB * 1024 * 1024) {
         override fun sizeOf(key: String, value: FbPlainAttachment): Int = value.bytes.size.coerceAtLeast(1)
+    }
+    /** 上限来自后台 client-config.attachmentMemCacheMB（默认 24MB 仅兜底）；每次拉到新配置即时 resize。 */
+    fun resizeMb(mb: Int) {
+        val clamped = mb.coerceIn(1, 512)
+        runCatching { cache.resize(clamped * 1024 * 1024) }
+        android.util.Log.d("MyVPN", "feedback-attachment-cache maxMB=$clamped")
     }
     fun get(key: String): FbPlainAttachment? = cache.get(key)?.also { android.util.Log.d("MyVPN", "e2ee-attachment-cache hit key=$key bytes=${it.bytes.size}") }
     fun put(key: String, value: FbPlainAttachment) { cache.put(key, value); android.util.Log.d("MyVPN", "e2ee-attachment-cache put key=$key bytes=${value.bytes.size}") }
@@ -933,19 +973,58 @@ private object FeedbackCachePolicy {
     private const val KEY_DAYS = "cache_days"
     private const val KEY_CLOSE = "user_close_enabled"
     private const val KEY_PRUNE = "last_prune_ms"
+    private const val KEY_VIEW_TTL = "e2ee_temp_view_ttl_seconds"
+    private const val KEY_BG_TTL = "e2ee_temp_background_ttl_seconds"
+    private const val KEY_ATTACH_MB = "attachment_mem_cache_mb"
+    private const val KEY_IMAGE_MB = "image_mem_cache_mb"
     fun load(context: Context): FbClientConfig {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val d = FbClientConfig()
         return FbClientConfig(
-            userCloseEnabled = p.getBoolean(KEY_CLOSE, true),
-            cacheDays = p.getInt(KEY_DAYS, 7).coerceIn(0, 3650),
+            userCloseEnabled = p.getBoolean(KEY_CLOSE, d.userCloseEnabled),
+            cacheDays = p.getInt(KEY_DAYS, d.cacheDays).coerceIn(0, 3650),
+            e2eeTempViewTtlSeconds = p.getInt(KEY_VIEW_TTL, d.e2eeTempViewTtlSeconds).coerceIn(1, 86_400),
+            e2eeTempBackgroundTtlSeconds = p.getInt(KEY_BG_TTL, d.e2eeTempBackgroundTtlSeconds).coerceIn(1, 86_400),
+            attachmentMemCacheMB = p.getInt(KEY_ATTACH_MB, d.attachmentMemCacheMB).coerceIn(1, 512),
+            imageMemCacheMB = p.getInt(KEY_IMAGE_MB, d.imageMemCacheMB).coerceIn(1, 512),
         )
     }
     fun apply(context: Context, cfg: FbClientConfig) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY_DAYS, cfg.cacheDays.coerceIn(0, 3650)).putBoolean(KEY_CLOSE, cfg.userCloseEnabled).apply()
+        // 后台反馈段全部阈值持久化并即时应用到运行时（TTL / 内存缓存上限）
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_VIEW_TTL, cfg.e2eeTempViewTtlSeconds).putInt(KEY_BG_TTL, cfg.e2eeTempBackgroundTtlSeconds)
+            .putInt(KEY_ATTACH_MB, cfg.attachmentMemCacheMB).putInt(KEY_IMAGE_MB, cfg.imageMemCacheMB).apply()
+        FeedbackRuntimeConfig.apply(cfg)
     }
     fun shouldPrune(context: Context, now: Long): Boolean = now - context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_PRUNE, 0L) >= 3_600_000L
     fun notePrune(context: Context, now: Long) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_PRUNE, now).apply() }
+}
+
+/** 把后台配置应用到运行时阈值：E2EE 临时文件 TTL、附件/图片内存 LRU 上限。 */
+private object FeedbackRuntimeConfig {
+    fun apply(cfg: FbClientConfig) {
+        FeedbackTempFiles.configure(cfg.e2eeTempViewTtlSeconds, cfg.e2eeTempBackgroundTtlSeconds)
+        FeedbackAttachmentCache.resizeMb(cfg.attachmentMemCacheMB)
+        FeedbackImageCache.resizeMb(cfg.imageMemCacheMB)
+    }
+}
+
+/**
+ * 后台 client-config 刷新入口（不暴露内部类型）：
+ * - applySaved：App 启动/进入反馈页先应用上次成功保存的后台值；
+ * - applyFromAnnouncements：每次 Announcements.poll（公告轮询，含 App 前台循环/VPN 服务循环/SyncWorker）读取响应根部 feedback 段并即时刷新。
+ */
+internal object FeedbackConfigBridge {
+    fun applySaved(context: Context) { FeedbackRuntimeConfig.apply(FeedbackCachePolicy.load(context)) }
+    fun applyFromAnnouncements(context: Context, root: JSONObject): Boolean {
+        val base = FeedbackCachePolicy.load(context)
+        val cfg = FeedbackApi.mergeFeedbackFromRoot(root, base) ?: return false
+        FeedbackCachePolicy.apply(context, cfg)
+        android.util.Log.d("MyVPN", "feedback client-config refreshed via announcements: userCloseEnabled=${cfg.userCloseEnabled} feedbackClientCacheDays=${cfg.cacheDays} e2eeTempViewTtlSeconds=${cfg.e2eeTempViewTtlSeconds} e2eeTempBackgroundTtlSeconds=${cfg.e2eeTempBackgroundTtlSeconds} attachmentMemCacheMB=${cfg.attachmentMemCacheMB} imageMemCacheMB=${cfg.imageMemCacheMB}")
+        return true
+    }
 }
 
 /**
@@ -1120,8 +1199,16 @@ internal object FeedbackLocalCache {
  * - 启动（MainActivity.onCreate）清空 cache/feedback 全部文件；进入反馈页 sweep 清非活动文件；回前台 onForeground 清外部查看文件与无主遗留。
  */
 internal object FeedbackTempFiles {
-    private const val EXTERNAL_TTL_MS = 2 * 60 * 1000L
-    private const val BACKGROUND_TTL_MS = 3 * 60 * 1000L
+    // TTL 全部来自后台 client-config feedback.e2eeTempViewTtlSeconds / e2eeTempBackgroundTtlSeconds（默认 120/180s 仅兜底）
+    private val defaultConfig = FbClientConfig()
+    @Volatile private var externalTtlMs = defaultConfig.e2eeTempViewTtlSeconds * 1000L
+    @Volatile private var backgroundTtlMs = defaultConfig.e2eeTempBackgroundTtlSeconds * 1000L
+    /** 每次拉到后台配置时刷新（进反馈页 / 公告 poll）；后续外部查看器注册与切后台 TTL 使用最新值。 */
+    fun configure(viewTtlSeconds: Int, backgroundTtlSeconds: Int) {
+        externalTtlMs = viewTtlSeconds.coerceIn(1, 86_400) * 1000L
+        backgroundTtlMs = backgroundTtlSeconds.coerceIn(1, 86_400) * 1000L
+        android.util.Log.d("MyVPN", "feedback-temp config viewTtlSeconds=${externalTtlMs / 1000} backgroundTtlSeconds=${backgroundTtlMs / 1000}")
+    }
     private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     private val external = mutableSetOf<File>()
     private val activeVideo = mutableSetOf<File>()
@@ -1140,7 +1227,7 @@ internal object FeedbackTempFiles {
     @Synchronized
     fun registerExternal(file: File) {
         external.add(file)
-        handler.postDelayed({ deleteExternal(file) }, EXTERNAL_TTL_MS)
+        handler.postDelayed({ deleteExternal(file) }, externalTtlMs)
     }
     @Synchronized
     private fun deleteExternal(file: File) { external.remove(file); deleteFile(file) }
@@ -1181,7 +1268,7 @@ internal object FeedbackTempFiles {
         files.forEach { f ->
             handler.postDelayed({
                 synchronized(this) { external.remove(f); activeVideo.remove(f); deleteFile(f) }
-            }, BACKGROUND_TTL_MS)
+            }, backgroundTtlMs)
         }
     }
     /** 进入反馈页：清扫所有非当前正在播放视频的临时/遗留明文文件。 */
@@ -1206,7 +1293,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     val context = LocalContext.current
     val deviceId = remember { DeviceHeartbeat.deviceId(context) }
     val appVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.50"
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.51"
     }
     var types by remember { mutableStateOf<List<FbType>>(emptyList()) }
     var threads by remember { mutableStateOf<List<FbThread>>(emptyList()) }
@@ -1239,7 +1326,7 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
     var diagnosticsOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // task-18：后台配置（userCloseEnabled / feedbackClientCacheDays）先读本地上次成功值，进入页面立即用 /api/client-config 刷新
-    var fbConfig by remember { mutableStateOf(FeedbackCachePolicy.load(context)) }
+    var fbConfig by remember { mutableStateOf(FeedbackCachePolicy.load(context).also { FeedbackRuntimeConfig.apply(it) }) }
     var showEndConfirm by remember { mutableStateOf(false) }
     var ending by remember { mutableStateOf(false) }
 
@@ -1517,10 +1604,11 @@ fun FeedbackScreen(onClose: () -> Unit, initialThreadId: Int = 0) {
                 FeedbackCachePolicy.apply(context, cfg)
                 FeedbackLocalCache.prune(context, cfg.cacheDays)
             }
-            android.util.Log.d("MyVPN", "feedback client-config userCloseEnabled=${cfg.userCloseEnabled} feedbackClientCacheDays=${cfg.cacheDays}")
+            android.util.Log.d("MyVPN", "feedback client-config userCloseEnabled=${cfg.userCloseEnabled} feedbackClientCacheDays=${cfg.cacheDays} e2eeTempViewTtlSeconds=${cfg.e2eeTempViewTtlSeconds} e2eeTempBackgroundTtlSeconds=${cfg.e2eeTempBackgroundTtlSeconds} attachmentMemCacheMB=${cfg.attachmentMemCacheMB} imageMemCacheMB=${cfg.imageMemCacheMB}")
         }.onFailure {
             fbConfig = FeedbackCachePolicy.load(context)
-            android.util.Log.w("MyVPN", "feedback client-config failed, using cached/default policy: userCloseEnabled=${fbConfig.userCloseEnabled} feedbackClientCacheDays=${fbConfig.cacheDays}")
+            FeedbackRuntimeConfig.apply(fbConfig)
+            android.util.Log.w("MyVPN", "feedback client-config failed, using cached/default policy: userCloseEnabled=${fbConfig.userCloseEnabled} feedbackClientCacheDays=${fbConfig.cacheDays} e2eeTempViewTtlSeconds=${fbConfig.e2eeTempViewTtlSeconds} e2eeTempBackgroundTtlSeconds=${fbConfig.e2eeTempBackgroundTtlSeconds} attachmentMemCacheMB=${fbConfig.attachmentMemCacheMB} imageMemCacheMB=${fbConfig.imageMemCacheMB}")
         }
         // 2) 本地缓存先展示（不等待网络）：有缓存时立即退出全屏 loading，随后在后台刷新服务端数据
         val cached = withContext(Dispatchers.IO) { runCatching { FeedbackLocalCache.load(context, deviceId, fbConfig.cacheDays) }.getOrNull() }

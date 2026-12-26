@@ -152,9 +152,11 @@ object Announcements {
             ClientConfig.uiHideAnnouncementEntry = ui?.optBoolean("hideAnnouncementEntry", false) == true
             val privacy = root.optJSONObject("privacy")
             ClientConfig.privacyDeviceHeartbeatEnabled = privacy?.optBoolean("deviceHeartbeatEnabled", true) != false
-            ClientConfig.privacyDomainStatsEnabled = privacy?.optBoolean("domainStatsEnabled", true) != false
-            ClientConfig.privacyDiagnosticLogsEnabled = privacy?.optBoolean("diagnosticLogsEnabled", true) != false
-            val policy = runCatching { org.json.JSONObject(Net.get("${Net.BACKEND}/api/device-policy?deviceId=$deviceId", "application/json")) }.getOrNull()
+        ClientConfig.privacyDomainStatsEnabled = privacy?.optBoolean("domainStatsEnabled", true) != false
+        ClientConfig.privacyDiagnosticLogsEnabled = privacy?.optBoolean("diagnosticLogsEnabled", true) != false
+        // 后台本轮新增反馈阈值随每次公告 poll 一起刷新（e2eeTempViewTtlSeconds / e2eeTempBackgroundTtlSeconds / attachmentMemCacheMB / imageMemCacheMB 等）
+        runCatching { FeedbackConfigBridge.applyFromAnnouncements(context, root) }
+        val policy = runCatching { org.json.JSONObject(Net.get("${Net.BACKEND}/api/device-policy?deviceId=$deviceId", "application/json")) }.getOrNull()
             ClientConfig.deviceBlocked = policy?.optBoolean("banConnect", false) == true || policy?.optBoolean("banned", false) == true
             val gate = root.optJSONObject("connectGate")
             ClientConfig.connectGateEnabled = gate?.optBoolean("enabled", false) == true
