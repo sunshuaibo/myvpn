@@ -357,3 +357,14 @@
 
 /* Task-17 preview */
 "图片加载失败" = "Failed to load image";
+
+/* Inline video / persistent attachment cache (task-17 follow-up) */
+"正在加载视频…" = "Loading video…";
+"视频加载中" = "Loading video";
+"视频预览加载失败" = "Video preview failed to load";
+"视频预览加载失败，点击重试" = "Failed to load video preview. Tap to retry.";
+"重试" = "Retry";
+"重试加载视频预览" = "Retry loading video preview";
+"正在加载视频预览…" = "Loading video preview…";
+"视频预览加载中" = "Loading video preview";
+"播放视频：%@" = "Play video: %@";

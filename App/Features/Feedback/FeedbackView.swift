@@ -56,8 +56,8 @@ private final class FBAttachmentCacheBox {
     init(_ value: FBPlainAttachment) { self.value = value }
 }
 
-/// 已解密附件的进程内内存缓存（NSCache）：首次解密后再次进入会话直接复用，系统内存警告时自动回收。
-/// 只按 message.id + attachmentNonce 索引，不落盘解密后的明文；不同线程/重新上传的附件 nonce 不同，不会串用。
+/// 已解密/已缓存附件的进程内内存缓存（NSCache）：命中持久缓存或首次解密后放内存，再次进入直接复用，系统内存警告时自动回收。
+/// 按 message.id + attachmentNonce 索引；持久明文缓存由 FeedbackCache 单独管理（App 私有缓存目录，受 feedbackClientCacheDays 清理）。
 private enum FBAttachmentMemoryCache {
     private static let cache: NSCache<NSString, FBAttachmentCacheBox> = {
         let cache = NSCache<NSString, FBAttachmentCacheBox>()
@@ -365,8 +365,57 @@ enum FBService {
 
     static func threads() async throws -> [FBThread] {
         let root = try await json("/api/feedback/threads?deviceId=" + q(deviceId))
+        let fresh = parseThreads(root)
         FeedbackCache.saveThreads(root)
-        return parseThreads(root)
+        return fresh
+    }
+
+    enum ThreadExistence {
+        case exists
+        case deleted
+        case unknown
+    }
+
+    /// 单会话详情确认会话是否存在：200 → exists；400 VALIDATION_ERROR +「反馈会话不存在」→ deleted；
+    /// 网络失败/超时/5xx/其它错误 → unknown（保留缓存，等待下次确认）。
+    static func verifyThreadExistence(id: Int) async -> ThreadExistence {
+        guard !RuntimeEnvironment.productionNetworkDisabled else { return .unknown }
+        guard let url = URL(string: base + "/api/feedback/threads/\(id)?deviceId=" + q(deviceId)) else { return .unknown }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return .unknown }
+            if (200..<300).contains(http.statusCode) { return .exists }
+            if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let error = root["error"] as? [String: Any],
+               FeedbackThreadExistencePolicy.confirmsDeleted(
+                   statusCode: http.statusCode,
+                   errorCode: error["code"] as? String,
+                   message: error["message"] as? String
+               ) {
+                return .deleted
+            }
+            return .unknown
+        } catch {
+            return .unknown
+        }
+    }
+
+    /// 列表缺失的候选（本地缓存有/界面已知但 fresh 列表没有）逐个查详情确认：
+    /// 仅确认已删除（400 VALIDATION_ERROR）才 removeThread 删文本+附件；200（超 100 条）/unknown 保留。
+    /// 返回本次确认删除的 threadId 集合，供调用方清理内存附件缓存/界面状态。
+    static func pruneMissingThreads(knownIDs: Set<Int>, freshIDs: Set<Int>) async -> Set<Int> {
+        let candidates = knownIDs.union(FeedbackCache.cachedThreadIDs()).subtracting(freshIDs)
+        var confirmedDeleted = Set<Int>()
+        for id in candidates.sorted() {
+            if await verifyThreadExistence(id: id) == .deleted {
+                FeedbackCache.removeThread(id: id)
+                confirmedDeleted.insert(id)
+            }
+        }
+        return confirmedDeleted
     }
 
     static func threadDetail(_ id: Int) async throws -> (FBThread, [FBMessage]) {
@@ -1393,41 +1442,158 @@ struct FeedbackView: View {
             // E2EE 加密附件：OSS 上只有密文；取回后用线程密钥解密 MVFB 得到原始字节再显示。
             encryptedAttachmentView(message, mine: mine)
         } else if let url = attachmentURL(message.attachmentUrl) {
-            if message.attachmentType == "image" {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFit().frame(maxWidth: 230, maxHeight: 205).clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(mine ? accent.opacity(0.16) : Color.white.opacity(0.08), lineWidth: 1)).shadow(color: Color.black.opacity(0.22), radius: 9, x: 0, y: 6)
-                            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                            .onTapGesture { mediaPreview = FBMediaPreviewItem(source: .remoteImage(url), title: message.attachmentName) }
-                            .accessibilityLabel("查看图片")
-                    } else if phase.error != nil {
-                        imageFailureCard(message)
-                    } else {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(0.04))
-                            ProgressView().tint(accent.opacity(0.65)).scaleEffect(0.8)
-                        }
-                        .frame(width: 170, height: 110)
-                        .accessibilityLabel("图片加载中")
-                    }
-                }
-                // 重试：递增 token 让 AsyncImage 以同一个 URL 重新创建、重新下载（失败不永久缓存）。
-                .id("fb-image-\(message.id)-\(imageRetryTokens[message.id] ?? 0)")
+            if message.attachmentType == "image" || message.attachmentType == "video" {
+                // 明文图片/视频：下载一次写入受控持久缓存，之后从本地 Data/fileURL 展示，不再重复下载。
+                plainCachedAttachmentView(message, mine: mine, remoteURL: url)
             } else {
-                if message.attachmentType == "video" {
-                    Button {
-                        mediaPreview = FBMediaPreviewItem(source: .remoteVideo(url), title: message.attachmentName)
-                    } label: {
-                        plainFileChip(icon: "play.rectangle.fill", label: appText("视频：") + message.attachmentName, mine: mine)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("播放视频")
-                } else {
-                    Link(destination: url) {
-                        plainFileChip(icon: "paperclip", label: appText("附件：") + message.attachmentName, mine: mine)
-                    }
+                Link(destination: url) {
+                    plainFileChip(icon: "paperclip", label: appText("附件：") + message.attachmentName, mine: mine)
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func plainCachedAttachmentView(_ message: FBMessage, mine: Bool, remoteURL: URL) -> some View {
+        Group {
+            switch attachmentStates[message.id] {
+            case .ready(let info)?:
+                if message.attachmentType == "video", let fileURL = info.fileURL {
+                    FBVideoThumbnailView(url: fileURL, title: info.name) {
+                        mediaPreview = FBMediaPreviewItem(source: .localVideo(fileURL), title: info.name)
+                    }
+                } else if message.attachmentType == "image", let image = UIImage(data: info.data) {
+                    Image(uiImage: image)
+                        .resizable().scaledToFit().frame(maxWidth: 230, maxHeight: 205)
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(mine ? accent.opacity(0.16) : Color.white.opacity(0.08), lineWidth: 1))
+                        .shadow(color: Color.black.opacity(0.22), radius: 9, x: 0, y: 6)
+                        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .onTapGesture { mediaPreview = FBMediaPreviewItem(source: .imageData(info.data), title: info.name) }
+                        .accessibilityLabel("查看图片")
+                } else {
+                    plainAttachmentFailureCard(
+                        message,
+                        text: appText(message.attachmentType == "video" ? "视频预览加载失败，点击重试" : "图片加载失败，点击重试")
+                    )
+                }
+            case .failedDownload(let text)?, .failedDecrypt(let text)?:
+                plainAttachmentFailureCard(message, text: appText(text))
+            default:
+                plainAttachmentLoadingPlaceholder(message)
+            }
+        }
+        .task(id: "fb-plain-\(message.id)-\(attachmentRetryTokens[message.id] ?? 0)") {
+            await loadPlainAttachmentIfNeeded(message, remoteURL: remoteURL)
+        }
+    }
+
+    @ViewBuilder private func plainAttachmentLoadingPlaceholder(_ message: FBMessage) -> some View {
+        if message.attachmentType == "video" {
+            ZStack {
+                Color(red: 0.07, green: 0.10, blue: 0.09)
+                VStack(spacing: 6) {
+                    ProgressView().tint(accent.opacity(0.75))
+                    Text("正在加载视频…").font(.system(size: 10)).foregroundStyle(muted)
+                }
+            }
+            .frame(width: 230, height: 150)
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(line, lineWidth: 1))
+            .accessibilityLabel("视频加载中")
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(0.04))
+                ProgressView().tint(accent.opacity(0.65)).scaleEffect(0.8)
+            }
+            .frame(width: 170, height: 110)
+            .accessibilityLabel("图片加载中")
+        }
+    }
+
+    private func plainAttachmentFailureCard(_ message: FBMessage, text: String) -> some View {
+        Button {
+            attachmentStates[message.id] = nil
+            attachmentRetryTokens[message.id, default: 0] += 1
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: message.attachmentType == "video" ? "video.slash" : "photo.badge.exclamationmark")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(Color(red: 1, green: 0.6, blue: 0.6))
+                Text(text)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color(red: 1, green: 0.71, blue: 0.71))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold))
+                    Text("重试").font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(accent)
+                .padding(.horizontal, 12).padding(.vertical, 5)
+                .background(Color.white.opacity(0.07), in: Capsule())
+            }
+            .frame(width: 230, height: 150)
+            .background(Color(red: 0.07, green: 0.10, blue: 0.09))
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(text)
+    }
+
+    /// 明文图片/视频：优先内存/磁盘持久缓存，未命中才下载一次并写 FeedbackCache（nonce 固定 "plain"）。
+    private func loadPlainAttachmentIfNeeded(_ message: FBMessage, remoteURL: URL) async {
+        if case .some(.ready) = attachmentStates[message.id] { return }
+        if case .some(.failedDecrypt) = attachmentStates[message.id] { return }
+        if let cached = FBAttachmentMemoryCache.get(message) {
+            attachmentStates[message.id] = .ready(cached)
+            return
+        }
+        let threadId = activeThread?.id ?? 0
+        if let disk = FeedbackCache.loadAttachment(threadId: threadId, messageId: message.id, nonce: "plain") {
+            let info = FBPlainAttachment(
+                name: disk.name,
+                mime: disk.mime,
+                type: disk.type,
+                data: disk.data,
+                fileURL: disk.type == "video" || disk.type == "file" ? disk.fileURL : nil
+            )
+            FBAttachmentMemoryCache.put(message, info)
+            attachmentStates[message.id] = .ready(info)
+            return
+        }
+        guard !RuntimeEnvironment.productionNetworkDisabled else {
+            attachmentStates[message.id] = .failedDownload("附件下载失败，点击重试")
+            return
+        }
+        attachmentStates[message.id] = .loading
+        var request = URLRequest(url: remoteURL)
+        request.timeoutInterval = 90
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
+                guard activeThread?.id == threadId else { return }
+                attachmentStates[message.id] = .failedDownload("附件下载失败，点击重试")
+                return
+            }
+            let type = message.attachmentType
+            let fallbackMime = type == "image" ? "image/jpeg" : "video/mp4"
+            let rawMime = (http.value(forHTTPHeaderField: "Content-Type") ?? "").split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let finalMime = rawMime.isEmpty ? fallbackMime : rawMime
+            let fallbackName = type == "video" ? "video.mp4" : "image.jpg"
+            let displayName = message.attachmentName.isEmpty ? fallbackName : message.attachmentName
+            if let saved = FeedbackCache.saveAttachment(threadId: threadId, messageId: message.id, nonce: "plain", name: displayName, mime: finalMime, type: type, data: data) {
+                guard activeThread?.id == threadId else { return }
+                let info = FBPlainAttachment(name: saved.name, mime: saved.mime, type: saved.type, data: saved.data, fileURL: type == "image" ? nil : saved.fileURL)
+                FBAttachmentMemoryCache.put(message, info)
+                attachmentStates[message.id] = .ready(info)
+            } else {
+                guard activeThread?.id == threadId else { return }
+                attachmentStates[message.id] = .failedDownload("附件下载失败，点击重试")
+            }
+        } catch {
+            guard activeThread?.id == threadId else { return }
+            attachmentStates[message.id] = .failedDownload("附件下载失败，点击重试")
         }
     }
 
@@ -1519,14 +1685,10 @@ struct FeedbackView: View {
         } else if info.type == "image" {
             encryptedAttachmentFailureText("无法解密附件", retry: false)
         } else if info.type == "video", let url = info.fileURL {
-            // E2EE 视频：解密后的原始字节在本地临时文件，点击全屏播放。
-            Button {
+            // E2EE 视频：解密后持久缓存的本地文件直接显示内联首帧缩略图，点击进入全屏播放。
+            FBVideoThumbnailView(url: url, title: info.name) {
                 mediaPreview = FBMediaPreviewItem(source: .localVideo(url), title: info.name)
-            } label: {
-                encryptedFileChip(info)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("播放加密视频：\(info.name)")
         } else if let url = info.fileURL {
             // 文件：解密后的原始字节在临时目录，用系统分享面板打开/保存；显示名来自加密头。
             ShareLink(item: url) { encryptedFileChip(info) }
@@ -1539,8 +1701,8 @@ struct FeedbackView: View {
 
     private func encryptedFileChip(_ info: FBPlainAttachment) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: info.type == "video" ? "play.rectangle.fill" : "paperclip").font(.system(size: 12, weight: .semibold))
-            Text((info.type == "video" ? "视频：" : "附件：") + info.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+            Image(systemName: "paperclip").font(.system(size: 12, weight: .semibold))
+            Text(appText("附件：") + info.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
         }
         .foregroundStyle(accent)
         .padding(.horizontal, 11).padding(.vertical, 8)
@@ -1585,6 +1747,19 @@ struct FeedbackView: View {
             return
         }
         let threadId = activeThread?.id ?? 0
+        // 受控持久缓存命中（重启 App/切会话后仍有效）：直接读本地明文缓存，不再下载/解密。
+        if let disk = FeedbackCache.loadAttachment(threadId: threadId, messageId: message.id, nonce: message.attachmentNonce) {
+            let info = FBPlainAttachment(
+                name: disk.name,
+                mime: disk.mime,
+                type: disk.type,
+                data: disk.data,
+                fileURL: disk.type == "video" || disk.type == "file" ? disk.fileURL : nil
+            )
+            FBAttachmentMemoryCache.put(message, info)
+            attachmentStates[message.id] = .ready(info)
+            return
+        }
         attachmentStates[message.id] = .loading
         do {
             let info = try await fetchAndDecryptAttachment(message, threadId: threadId)
@@ -1619,9 +1794,16 @@ struct FeedbackView: View {
         guard let info = FBArchive.unpack(bundle) else { throw FBAttachmentError.decrypt("无法解密附件") }
         if !message.attachmentType.isEmpty, info.type != message.attachmentType { throw FBAttachmentError.decrypt("无法解密附件") }
         var stored = info
-        if info.type != "image" {
-            // 文件/视频：解密后的原始字节写到临时目录，通过系统分享/存储面板打开；文件名用加密头里的展示名。
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("feedback-decrypted/\(message.id)", isDirectory: true)
+        // 受控持久明文缓存（App 私有 Application Support/FeedbackCache/attachments/thread-<id>/att-<hash>.*）：
+        // 首次解密后落盘，后续进入/切会话/重启直接读取；文件名仅线程/消息/nonce 哈希，不含原文名。
+        if let cached = FeedbackCache.saveAttachment(
+            threadId: threadId, messageId: message.id, nonce: message.attachmentNonce,
+            name: info.name, mime: info.mime, type: info.type, data: info.data
+        ) {
+            stored.fileURL = info.type == "image" ? nil : cached.fileURL
+        } else if info.type != "image" {
+            // 极端兜底：私有缓存写失败时仍允许本次通过系统分享面板查看（不进入持久缓存）。
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("feedback-decrypted/\(threadId)/\(message.id)", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let target = dir.appendingPathComponent(FBArchive.sanitizeName(info.name))
             do { try info.data.write(to: target, options: .atomic); stored.fileURL = target } catch { stored.fileURL = nil }
@@ -1899,12 +2081,33 @@ struct FeedbackView: View {
         guard !isDemoMode else { return }
         threadsLoading = true
         defer { threadsLoading = false }
+        // 刷新线程列表时执行统一清理（按后台 feedbackClientCacheDays）。
+        FeedbackCache.pruneExpired()
         do {
-            threads = try await FBService.threads()
+            let knownBefore = Set(threads.map(\.id))
+            let fresh = try await FBService.threads()
+            let freshIDs = Set(fresh.map(\.id))
+            // 列表只返回 updated_at DESC 前 100 条：缺失不等于删除；仅当候选 thread 的单会话详情确认 400「反馈会话不存在」才删本地文本+附件。
+            // 返回 200（仍存在只是超出前 100）或无法确认（网络错误/5xx）一律保留缓存；closed 未清理的会话已在 fresh 列表，同样保留。
+            let confirmedDeleted = await FBService.pruneMissingThreads(knownIDs: knownBefore, freshIDs: freshIDs)
+            if !confirmedDeleted.isEmpty { FBAttachmentMemoryCache.removeAll() }
+            threads = fresh
+            if let active = activeThread, confirmedDeleted.contains(active.id) {
+                // 当前正在查看的会话已被服务端清理：立即丢弃界面/内存中的缓存内容，回到新建反馈，绝不再展示已删会话。
+                activeThread = nil
+                messages = []
+                attachmentStates = [:]
+                attachmentRetryTokens = [:]
+                clearAttachments()
+                reply = ""
+                toolHint = nil
+                showNew = true
+            }
             threadListError = nil
         } catch {
             threadListError = fbReadableError(error)
         }
+        FeedbackCache.pruneExpired()
     }
 
     private func refreshThreads() {
@@ -2246,6 +2449,8 @@ struct FeedbackView: View {
             return
         }
 #endif
+        // 进入反馈页先按后台 feedbackClientCacheDays 清理过期文本/附件缓存（0=永久保留）。
+        FeedbackCache.pruneExpired()
         // 1) 本地磁盘缓存优先：立即展示上次会话内容（E2EE 仍是密文，用 Keychain 线程密钥在本机解密），不等网络。
         var hasCache = false
         if let cachedTypes = FBService.cachedTypes(), !cachedTypes.isEmpty {
@@ -2286,11 +2491,31 @@ struct FeedbackView: View {
         }
         do {
             let freshThreads = try await FBService.threads()
+            let previouslyKnownIDs = Set(threads.map(\.id))
+            let freshThreadIDs = Set(freshThreads.map(\.id))
+            // 对「本地缓存有但 fresh 列表没进前 100」的 thread 逐条查会话详情：仅确认 400 VALIDATION_ERROR「反馈会话不存在」才删除；
+            // 200（仍存在，只是超出 100 条）/网络错误/5xx 一律保留缓存文本+附件。绝不依据 /unread 或 closed 状态删缓存。
+            let confirmedDeleted = await FBService.pruneMissingThreads(knownIDs: previouslyKnownIDs, freshIDs: freshThreadIDs)
+            if !confirmedDeleted.isEmpty { FBAttachmentMemoryCache.removeAll() }
+            let displayedCachedID = activeThread?.id
+            if let displayedCachedID, confirmedDeleted.contains(displayedCachedID) {
+                // 服务端已清理的会话：不能再让缓存内容留在界面；回到最新会话或新建反馈。
+                activeThread = nil
+                messages = []
+                attachmentStates = [:]
+                attachmentRetryTokens = [:]
+                clearAttachments()
+                reply = ""
+                toolHint = nil
+            }
             threads = freshThreads
-            if initialThreadId > 0 {
-                await openThread(initialThreadId, silentFailure: hasCache)
+            if let displayedCachedID, !confirmedDeleted.contains(displayedCachedID), !freshThreadIDs.contains(displayedCachedID) {
+                // 旧会话只是排到前 100 之外但详情仍 200：保留当前缓存展示并静默刷新详情。
+                await openThread(displayedCachedID, silentFailure: true)
+            } else if initialThreadId > 0, !confirmedDeleted.contains(initialThreadId) {
+                await openThread(initialThreadId, silentFailure: hasCache && displayedCachedID == initialThreadId)
             } else if let first = freshThreads.first {
-                await openThread(first.id, silentFailure: hasCache)
+                await openThread(first.id, silentFailure: hasCache && displayedCachedID == first.id)
             } else {
                 showNew = true
                 activeThread = nil
@@ -2333,6 +2558,7 @@ struct FeedbackView: View {
         isDemoMode = true
         let e2ee = mode == "e2ee" || mode == "e2ee-issue" || mode == "closed-e2ee"
         let closed = mode == "closed" || mode == "closed-e2ee"
+        let videoDemo = mode == "video"
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let now = Date()
@@ -2385,6 +2611,19 @@ struct FeedbackView: View {
                 FBMessage(id: 12, sender: "admin", body: "", attachmentUrl: "", attachmentName: "", attachmentType: "", createdAt: t1, userReadAt: nil, ciphertext: "ZGVtby1jaXBoZXJ0ZXh0", nonce: "ZGVtby1ub25jZQ==", decryptIssue: .missingKey),
                 FBMessage(id: 13, sender: "user", body: "", attachmentUrl: "", attachmentName: "", attachmentType: "", createdAt: t2, userReadAt: nil, ciphertext: "ZGVtby1jaXBoZXJ0ZXh0", nonce: "ZGVtby1ub25jZQ==", decryptIssue: .mismatch)
             ]
+        }
+        if videoDemo {
+            // 内联视频缩略图 + 全屏播放演示：管理员与用户消息各一条视频，使用 App 内置样例 mp4（不访问网络）。
+            messages = [
+                FBMessage(id: 31, sender: "admin", body: "这是管理员发送的视频：", attachmentUrl: "", attachmentName: "", attachmentType: "", createdAt: t0, userReadAt: nil, ciphertext: "", nonce: ""),
+                FBMessage(id: 32, sender: "admin", body: "", attachmentUrl: "https://example.invalid/demo-video.mp4", attachmentName: "demo-video.mp4", attachmentType: "video", createdAt: t1, userReadAt: nil, ciphertext: "", nonce: ""),
+                FBMessage(id: 33, sender: "user", body: "", attachmentUrl: "https://example.invalid/demo-video-user.mp4", attachmentName: "demo-video-user.mp4", attachmentType: "video", createdAt: t2, userReadAt: nil, ciphertext: "", nonce: "")
+            ]
+            if let videoURL = Bundle.main.url(forResource: "demo-video", withExtension: "mp4"),
+               let videoData = try? Data(contentsOf: videoURL) {
+                attachmentStates[32] = .ready(FBPlainAttachment(name: "demo-video.mp4", mime: "video/mp4", type: "video", data: videoData, fileURL: videoURL))
+                attachmentStates[33] = .ready(FBPlainAttachment(name: "demo-video-user.mp4", mime: "video/mp4", type: "video", data: videoData, fileURL: videoURL))
+            }
         }
         if closed { messages = Array(messages.prefix(2)) }
         showNew = false
